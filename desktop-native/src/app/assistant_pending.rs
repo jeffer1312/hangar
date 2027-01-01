@@ -2,6 +2,7 @@
 //! que abre embaixo de cada uma (citação, rascunho de resposta, tarefa numa sessão, Dispensar e Lembrar amanhã), a linha
 //! "Deixei de fora" e as chamadas `/api/assistant/pendings`.
 use super::*;
+use super::board::{Weight, page_button, page_field, page_off};
 use gpui_kit::base::Button as Press;
 use crate::i18n::tr_shared;
 use hangar_api::assistant::{Filtered, FilteredReason, Integration, Pending, PendingKind, PendingState, editable_field, source_name};
@@ -311,12 +312,12 @@ impl Hangar {
         let actions = if card_open(card) {
             let (edit, approve) = (card.id.clone(), card.id.clone());
             let row = match editing {
-                Some(_) => actions_row().child(pill(id("save"), tr("assistant_pending_edit_save"), true).loading(busy).disabled(busy)
+                Some(_) => actions_row().child(page_off(page_button(pill(id("save"), tr("assistant_pending_edit_save"), true), Weight::Full, cx), busy).loading(busy)
                     .on_click(cx.listener(move |this, _, _, cx| this.save_reply_edit(edit.clone(), cx)))),
                 None => actions_row()
-                    .when(editable, |row| row.child(Button::new(id("edit")).xsmall().ghost().rounded(px(99.)).label(tr("assistant_pending_edit")).disabled(busy)
+                    .when(editable, |row| row.child(page_off(page_button(Button::new(id("edit")).xsmall().ghost().rounded(px(99.)).label(tr("assistant_pending_edit")), Weight::Quiet, cx), busy)
                         .on_click(cx.listener(move |this, _, window, cx| this.start_reply_edit(edit.clone(), window, cx)))))
-                    .when(send, |row| row.child(pill(id("send"), tr("assistant_pending_send"), true).loading(busy).disabled(busy)
+                    .when(send, |row| row.child(page_off(page_button(pill(id("send"), tr("assistant_pending_send"), true), Weight::Full, cx), busy).loading(busy)
                         .on_click(cx.listener(move |this, _, _, cx| this.assistant_card_action(approve.clone(), "approve", cx))))),
             };
             Some(row)
@@ -428,6 +429,7 @@ impl Hangar {
         let key = format!("pending:{id}");
         if !self.assistant.busy.insert(key.clone()) { return; }
         self.assistant.card_errors.remove(&key);
+        let decided = self.decision_of(&id);
         run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "pendings", &id, action], body, TIMEOUT).await }, cx,
             move |this: &mut Self, result, cx| {
                 this.assistant.busy.remove(&key);
@@ -437,7 +439,10 @@ impl Hangar {
                         // A releitura em voo é anterior a esta resposta.
                         this.assistant.pendings_seq += 1;
                         match serde_json::from_value::<Pending>(value) {
-                            Ok(pending) => this.absorb_pendings(vec![pending]),
+                            Ok(pending) => {
+                                if let Some(decided) = decided.filter(|_| pending.state != PendingState::Open) { this.assistant.inbox.decisions.add(decided); }
+                                this.absorb_pendings(vec![pending]);
+                            }
                             Err(_) => { this.assistant.card_errors.insert(key, tr("assistant_pending_action_failed").replace("{erro}", &tr("invalid_response"))); }
                         }
                     }
@@ -506,7 +511,7 @@ pub(super) fn draft_box(input: Option<&Entity<TextareaState>>, preview: &str, la
     let field = div().p(px(8.)).rounded(px(8.)).text_size(px(13.)).text_color(theme::text());
     match input {
         Some(input) => field.bg(theme::elevated()).border_1().border_color(theme::border_strong())
-            .child(Textarea::new(input).appearance(false).disabled(disabled).aria_label(label)),
+            .child(page_field(Textarea::new(input).appearance(false).disabled(disabled).aria_label(label))),
         None => field.bg(theme::hover()).whitespace_normal().child(preview.to_owned()),
     }
 }

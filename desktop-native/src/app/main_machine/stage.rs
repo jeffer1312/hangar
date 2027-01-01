@@ -265,21 +265,26 @@ pub(in crate::app) fn halo(color: Hsla, blur: f32, spread: f32, down: f32) -> Bo
     BoxShadow { color, offset: point(px(0.), px(down)), blur_radius: px(blur), spread_radius: px(spread), inset: false }
 }
 
-pub(super) fn node(node: Node) -> Div {
-    let Node { at, size: side_px, icon, opacity, lit, ring, label, side, badge } = node;
-    let (half, scale) = (side_px / 2., side_px / TILE);
+/// O quadrado em volta do ponto `at`, sem nome nem selo; `mark` é o desenho do meio. Os menus da conversa nova usam o mesmo.
+pub(in crate::app) fn plate(at: Spot, side: f32, opacity: f32, lit: f32, ring: f32, mark: impl IntoElement) -> Div {
+    let (half, scale) = (side / 2., side / TILE);
     let radius = px(16. * scale);
     let accent = theme::accent();
     let mut shadow = theme::card_shadow();
     if ring > 0.01 { shadow.push(halo(accent.opacity(0.14 * ring), 0., 5. * scale, 0.)); }
-    div().absolute().left(px(at.0 - half)).top(px(at.1 - half)).size(px(side_px)).opacity(opacity)
+    div().absolute().left(px(at.0 - half)).top(px(at.1 - half)).size(px(side)).opacity(opacity)
         .child(div().absolute().inset_0().rounded(radius).border_1().border_color(theme::glass_border())
             .bg(linear_gradient(180., linear_color_stop(theme::elevated(), 0.), linear_color_stop(theme::raised(), 1.))).shadow(shadow))
         .when(ring > 0.01, |el| el.child(div().absolute().inset_0().rounded(radius).border_2().border_color(accent.opacity(ring))))
         .when(lit > 0.01, |el| el.child(div().absolute().inset_0().rounded(radius).opacity(lit).bg(accent_fill())
             .shadow(vec![halo(accent.opacity(0.16), 0., 6. * scale, 0.), halo(accent.opacity(0.5), 34. * scale, 0., 10. * scale)])))
-        .child(div().absolute().inset_0().flex().items_center().justify_center()
-            .child(chrome::small_icon(icon, 25. * scale, if lit > 0.5 { theme::on_accent() } else { theme::body_text() })))
+        .child(div().absolute().inset_0().flex().items_center().justify_center().child(mark))
+}
+
+pub(super) fn node(node: Node) -> Div {
+    let Node { at, size: side_px, icon, opacity, lit, ring, label, side, badge } = node;
+    let (half, scale) = (side_px / 2., side_px / TILE);
+    plate(at, side_px, opacity, lit, ring, chrome::small_icon(icon, 25. * scale, if lit > 0.5 { theme::on_accent() } else { theme::body_text() }))
         .children(label.filter(|(_, _, shown)| *shown > 0.01).map(|(text, width, shown)| div().absolute().top(px(half + 35. * scale.max(0.8) - 1.))
             .left(px(half - width / 2.)).w(px(width)).opacity(shown).truncate().text_center().text_size(px(13.)).font_weight(FontWeight::MEDIUM)
             .text_color(theme::body_text()).child(text)))
@@ -304,14 +309,19 @@ pub(super) fn node(node: Node) -> Div {
 
 /// O ícone que viaja.
 pub(super) fn parcel(at: Spot, scale: f32, opacity: f32, icon: IconName) -> Div {
+    carrier(at, scale, opacity, chrome::small_icon(icon, 16. * scale, theme::raised()))
+}
+
+/// O quadradinho claro que leva `mark` de um lado a outro.
+pub(in crate::app) fn carrier(at: Spot, scale: f32, opacity: f32, mark: impl IntoElement) -> Div {
     let side = 28. * scale;
     div().absolute().left(px(at.0 - side / 2.)).top(px(at.1 - side / 2.)).size(px(side)).rounded(px(9. * scale)).opacity(opacity)
         .bg(theme::text()).shadow(vec![halo(theme::accent().opacity(0.85), 22., 0., 0.)]).flex().items_center().justify_center()
-        .child(chrome::small_icon(icon, 16. * scale, theme::raised()))
+        .child(mark)
 }
 
 /// Onde o ícone que partiu em `at` está, com a opacidade e o tamanho; `None` antes de partir e depois de pousar.
-pub(super) fn flight(clock: Clock, at: f32, half: bool, curve: &Curve) -> Option<(Spot, f32, f32)> {
+pub(in crate::app) fn flight(clock: Clock, at: f32, half: bool, curve: &Curve) -> Option<(Spot, f32, f32)> {
     if clock.still || clock.now < at { return None; }
     let far = GLIDE.ease(((clock.now - at) / HOP).clamp(0., 1.)) * if half { 0.5 } else { 1. };
     let gone = if half { clock.run(at + 0.7, SHOW.lasting(300)) } else { clock.run(at + 0.72, SHOW.lasting(100)) };

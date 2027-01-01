@@ -14,7 +14,7 @@ continua rodando mesmo com o app fechado.
 
 1. Toque no botão de nova conversa. No computador, Ctrl+N faz o mesmo.
 2. O título pergunta "O que vamos fazer em…?" com o nome da pasta. Clique no nome da pasta para
-   trocar de projeto.
+   trocar de projeto: tocar numa pasta escolhe, e **Abrir** mostra o que tem dentro dela.
 3. Escreva o pedido e envie. A conversa nasce com a primeira mensagem.
 
 Para uma conversa que não é de projeto nenhum, toque em **ou comece sem projeto**, logo abaixo do
@@ -26,11 +26,12 @@ Toque na branch, junto da caixa de mensagem. O menu pergunta **Onde o agente vai
 
 - **Direto na sua pasta**: o agente mexe nos seus arquivos.
 - **Numa cópia nova (worktree)**: o agente trabalha numa cópia da pasta, numa branch própria. Sua
-  pasta não muda; as mudanças voltam quando você mesclar. **Parte de** mostra de qual branch a cópia
-  sai.
+  pasta não muda; as mudanças voltam quando você mesclar. Ela começa da
+  branch principal; **Começa da branch** abre a lista para trocar, com busca.
 - **Numa cópia que já existe (worktree)**: continua numa cópia aberta antes.
 
-No mesmo menu dá para atualizar a pasta e trocar ou criar branch antes de começar.
+Em **Git desta pasta**, no fim do menu, dá para atualizar a pasta e trocar ou criar branch antes de
+começar.
 
 ## Conta e modelo
 

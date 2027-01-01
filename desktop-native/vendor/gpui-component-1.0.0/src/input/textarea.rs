@@ -5,7 +5,7 @@ use gpui::{
     Window, prelude::FluentBuilder as _,
 };
 
-use super::{Input, TextareaState};
+use super::{Input, InputColors, TextareaState};
 use crate::native_menu::NativeMenu;
 use crate::{RoleOverride, Sizable, Size, StyledExt as _};
 
@@ -34,6 +34,9 @@ pub struct Textarea {
     context_menu_builder: Option<Rc<dyn Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu>>,
 
     paste_handler: Option<Rc<dyn Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool>>,
+
+    /// Cores no lugar das do tema; ver [`Input::colors`].
+    colors: Option<InputColors>,
 }
 
 impl Textarea {
@@ -86,7 +89,14 @@ impl Textarea {
             token_renderer: None,
             token_click_listener: None,
             token_hover_listener: None,
+            colors: None,
         }
+    }
+
+    /// Texto, texto apagado, cursor e seleção no lugar das cores do tema.
+    pub fn colors(mut self, colors: InputColors) -> Self {
+        self.colors = Some(colors);
+        self
     }
 
     pub fn h(mut self, height: impl Into<DefiniteLength>) -> Self {
@@ -212,6 +222,7 @@ impl Textarea {
             .when_some(self.paste_handler, |this, handler| {
                 this.on_paste(move |item, window, cx| handler(item, window, cx))
             })
+            .when_some(self.colors, |this, colors| this.colors(colors))
             .refine_style(&self.style)
     }
 }

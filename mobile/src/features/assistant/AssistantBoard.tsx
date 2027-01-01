@@ -203,7 +203,7 @@ function BoardFrame({ server, look, active, balloon, notices, pieces, onTalk, on
 /** O arquivo quebrado e o que não gravou, com a saída de cada um. */
 export function LookNotices({ server, view, error }: { server: Server; view: AssistantLookView; error: string }) {
   return <>
-    {view.error ? <LookNotice text={m.assistant_look_broken({ line: view.error.line, error: view.error.message })} action={m.assistant_look_use_last_good()}
+    {view.error ? <LookNotice text={m.assistant_look_broken({ line: view.error.line, reason: view.error.message })} action={m.assistant_look_restore()}
       onPress={() => { haptic.selection(); fixAssistantLook(server); }} /> : null}
     {error ? <LookNotice text={m.assistant_look_failed({ error })} failed action={m.assistant_retry()} a11yLabel={m.assistant_look_retry()}
       onPress={() => retryAssistantLook(server)} /> : null}

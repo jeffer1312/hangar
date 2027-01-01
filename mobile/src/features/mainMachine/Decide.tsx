@@ -21,7 +21,8 @@ import { haptic } from '../../ui/haptics';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { Notice } from '../machines/parts';
-import { GhostButton, Glow, MainButton, useMachineIcons } from './MainMachineGate';
+import { GhostButton, MainButton } from './Buttons';
+import { Glow, useMachineIcons } from './MainMachineGate';
 import { DECIDE_HEIGHT, DecideStage, IN_OUT, OUT, SHRINK_MS, STAGE_HEIGHT, TRIP_MS, useClock, type DecideStop, type StageBadge } from './Stage';
 import {
   batchOf, closeDecision, movingSince, pickCard, pickItem, runDecision, runProgress, tapStates, undoDecision, undoState, useMainMachine, useMainMachineFollow, type LineProgress, type RunProgress, type TapState,

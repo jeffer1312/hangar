@@ -345,10 +345,11 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   - O histórico continua no `.jsonl` do Claude ou no rollout do Codex e pode ser retomado depois.
   - Login e confiança na pasta precisam estar preparados para a conta escolhida; sem isso a sessão
     mostra no chat por que não conseguiu subir.
-- **Numa worktree:** na Nova sessão, marque **Trabalhar numa cópia separada (worktree)** e escolha
-  **+ Branch nova a partir de** uma base. Com a branch atrás da remota, a base já vem pela remota
-  (`origin/main`), sem Pull na sua pasta; os commits que só a local tem ficam de fora, com aviso, e
-  dá para voltar para a local em **Parte de**. O agente trabalha numa cópia da pasta, numa branch
+- **Numa worktree:** na conversa nova, toque na branch e escolha **Numa cópia nova**. Ela começa da
+  branch principal do remoto (`main` ou, onde é ela que anda na frente, `develop`), sem Pull na sua
+  pasta. **Começa da branch** abre a lista com busca, inclusive das que só existem no remoto.
+  Partindo da versão do remoto, os commits que só a sua tem ficam de fora, com aviso; para levá-los,
+  escolha a sua branch local na lista. O agente trabalha numa cópia da pasta, numa branch
   própria, e a sua pasta principal só muda quando você mesclar. A tela **Worktrees** lista cada
   uma (mesclada ou quantos commits à frente, o que não foi commitado) e apaga as mescladas e
   limpas; as conversas dela continuam e podem ser retomadas na pasta principal.

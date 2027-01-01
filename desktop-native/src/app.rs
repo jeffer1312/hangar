@@ -168,6 +168,7 @@ pub(crate) use org_photo::person_photo;
 pub(crate) use costs::{limit_news, renewal_button, renewal_strip, week_news, week_overview};
 pub(crate) use assistant::{and_list, card_view as assistant_card_view, engine_chip as assistant_engine_chip, engine_row as assistant_engine_row,
     topbar_button as assistant_topbar_button};
+pub(crate) use assistant::{BoardWeight, CharacterFace, board_item, mix_colors as mix_board_colors, page_button as board_button, piece_card as board_piece, speech as board_speech};
 pub(crate) use quotes::ref_chip;
 pub(crate) use steps_look::sample_block as steps_sample_block;
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
@@ -195,7 +196,7 @@ pub(crate) use vault_requests::{approve_body, approve_title, request_button, req
 pub(crate) use whatsapp_outbox::{Draft as WhatsAppDraft, TextBlock as WhatsAppTextBlock, avatar_image as whatsapp_avatar_image,
     countdown_label as whatsapp_countdown_label, draft_card as whatsapp_draft_card, edit_button as whatsapp_edit_button,
     mark_invisibles as whatsapp_mark_invisibles};
-pub(crate) use create::{base_button, base_row, line_button, menu_row_marked, mode_menu, mode_row, provider_segment, provider_track, quiet_button, worktree_field_label, worktree_warning};
+pub(crate) use create::{StageSample, base_button, base_row, line_button, menu_row_marked, mode_menu, mode_row, provider_segment, provider_track, quiet_button, worktree_field_label, worktree_warning};
 pub(crate) use placement::reason_text as placement_reason_text;
 pub(crate) use reviews::{Comment as ReviewComment, Summary as ReviewSummary, Thread as ReviewThread,
     row_view as review_row_view, thread_actions as review_thread_actions, thread_box as review_thread_box, thread_buttons as review_thread_buttons};
@@ -363,10 +364,10 @@ pub(crate) fn composer_card(focused: bool) -> Div {
 /// Botão na cor do Enviar, e a cor do conteúdo dele. Colado: botão claro com a tinta na cor do fundo; caixa solta:
 /// destaque, como nos mocks.
 fn send_colored(id: &'static str, enabled: bool, cx: &App) -> (Button, Hsla) {
-    let (fill, ink) = match (enabled, theme::is_floating()) {
-        (false, _) => theme::send_idle(),
-        (true, true) => (theme::accent(), theme::on_accent()),
-        (true, false) => (theme::text(), theme::background()),
+    let (fill, ink) = match enabled {
+        false => theme::send_idle(),
+        true if theme::is_floating() || theme::in_page() => (theme::accent(), theme::on_accent()),
+        true => (theme::text(), theme::background()),
     };
     let button = Button::new(id)
         .custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(fill.opacity(0.88)).active(fill.opacity(0.8)))
@@ -2562,6 +2563,8 @@ impl Hangar {
             self.open_settings_from_env(cx);
             #[cfg(debug_assertions)]
             self.open_session_from_env(window, cx);
+            #[cfg(debug_assertions)]
+            self.open_assistant_from_env(window, cx);
             #[cfg(debug_assertions)]
             self.dictation_from_env(window, cx);
             self.refresh_default_account(cx);
@@ -13693,7 +13696,7 @@ impl Render for Hangar {
                 if this.assistant.open {
                     // O Peek de menção e o menu da frase de um cartão fecham antes da página.
                     if this.mention_peek.take().is_some() { cx.notify(); }
-                    else if !this.close_suggestion_menu(window, cx) { this.close_assistant(window, cx); }
+                    else if !this.close_suggestion_menu(window, cx) && !this.board_escape(window, cx) { this.close_assistant(window, cx); }
                     cx.stop_propagation();
                     return;
                 }
@@ -13777,7 +13780,9 @@ impl Render for Hangar {
                 _ if self.worktrees.view.is_some() => el.child(self.render_worktrees(window, cx)),
                 _ if costs_page => el.child(self.render_costs(window, cx)),
                 _ if self.mission.open => el.child(self.render_mission(window, cx)),
-                _ if self.assistant.open => el.child(self.render_assistant(window, cx)),
+                // O personagem do quadro é pintado depois da página guardada, no lugar que ela deixa.
+                _ if self.assistant.open => el.child(self.pane_element(panes::Area::Assistant, StyleRefinement::default().w_full().h_full()))
+                    .child(self.working_mark_float(panes::Area::Assistant, WORKING_FADE, cx.reduce_motion())),
                 _ if self.night_page_open() => el.child(self.render_night(window, cx)),
                 _ if self.memory_map.open => el.child(self.render_memory_map(cx)),
                 (Some(page), _) => el.child(self.render_settings(page, window, cx)),

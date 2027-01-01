@@ -40,6 +40,7 @@ mod compact_limit;
 mod computer_steps;
 mod context_chips;
 mod expanded_top_actions;
+mod assistant_board;
 mod assistant_engines;
 mod composer_history;
 mod connect_approval;
@@ -66,6 +67,7 @@ mod model_mention;
 mod my_messages;
 mod music_player;
 mod claude_providers;
+mod new_chat_menus;
 mod new_chat_mode;
 mod new_conversation;
 mod no_project;
@@ -194,6 +196,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "adormecer-ocultas" => Some(sleep_hidden::render),
         "sem-projeto" => Some(no_project::render),
         "nova-pasta-raiz" => Some(new_folder_root::render),
+        "menus-da-conversa-nova" => Some(new_chat_menus::render),
         "modo-da-conversa" => Some(new_chat_mode::render),
         "pilula-do-ditado" => Some(dictation_pill::render),
         "pausar-fala" => Some(speech_pause::render),
@@ -293,6 +296,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "api-keys" => Some(api_keys::render),
         "aviso-login-vencendo" => Some(login_expiring::render),
         "assistente" => Some(assistant::render),
+        "assistente-do-seu-jeito" => Some(assistant_board::render),
         "numero-de-agente" => Some(agent_number::render),
         "ligacao-do-assistente" => Some(agent_call::render),
         "ordem-das-contas" => Some(account_order::render),

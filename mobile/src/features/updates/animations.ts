@@ -111,6 +111,7 @@ import { VoiceProvidersAnimation } from './VoiceProvidersAnimation';
 import { ShareIntoAnimation } from './ShareIntoAnimation';
 import { MainMachineAnimation } from './MainMachineAnimation';
 import { AssistantLookAnimation } from './AssistantLookAnimation';
+import { NewChatMenusAnimation } from './NewChatMenusAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -234,6 +235,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'compartilhar-para-o-hangar': ShareIntoAnimation,
   'maquina-principal': MainMachineAnimation,
   'assistente-do-seu-jeito-celular': AssistantLookAnimation,
+  'menus-da-conversa-nova': NewChatMenusAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

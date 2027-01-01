@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
-import { FlatList, Pressable, Text, TextInput, View, ScrollView } from 'react-native';
+import { FlatList, Keyboard, Pressable, Text, TextInput, View, ScrollView } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { addRootForServer, getRootsForServer, makeDir, relativeTime, scanDirForServer } from '@hangar/core';
 import type { FsRoot, FsEntry, FsScanError, Server, WorktreeRepo, WorktreeStatus } from '@hangar/core';
-import { groupFolders, type FolderRow } from './folderGroups';
+import { folderCrumbs, groupFolders, itemKey, type FolderItem, type FolderRow } from './folderGroups';
+import { FolderMenu, type FolderMenuMachine } from './FolderMenu';
+import { FOLDER_PICK_MS } from './ChoiceStage';
 import { displayTitle } from '../worktrees/worktreeUi';
 import { readProject } from '../../stores/createPreferences';
 import { addRootError } from './addRootError';
@@ -39,10 +41,6 @@ function parentOf(path: string): string {
   return cut > 0 ? path.slice(0, cut) : path;
 }
 
-type Item =
-  | { kind: 'folder'; entry: FsEntry; group?: FolderRow }
-  | { kind: 'worktree'; entry: FsEntry; status: WorktreeStatus }
-  | { kind: 'merged'; repo: string; count: number };
 // O servidor recusa nome vazio, começado por ponto ou com barra: nem manda o pedido.
 const folderNameOk = (name: string) => !!name && !name.startsWith('.') && !/[/\\]/.test(name);
 
@@ -54,7 +52,6 @@ function mkdirError(cause: unknown): string {
   return m.arquivo_criar_pasta_erro({ erro: loadErrorText(cause, String(cause)) });
 }
 
-const itemKey = (it: Item) => (it.kind === 'merged' ? `merged:${it.repo}` : it.entry.path);
 const NO_REPOS: WorktreeRepo[] = [];
 
 export function CwdPicker({
@@ -63,7 +60,9 @@ export function CwdPicker({
   selected,
   autoSelect = true,
   onDone,
+  onStay,
   compact = false,
+  machine,
   repos = NO_REPOS,
 }: {
   server: Server;
@@ -71,10 +70,14 @@ export function CwdPicker({
   onPick: (path: string, root?: string) => void;
   selected?: string | null;
   autoSelect?: boolean;
-  // Escolha final (linha, "Usar esta pasta", caminho digitado): quem abriu o painel o fecha.
-  onDone?: () => void;
-  // Painel preso à pílula da tela inicial: menu enxuto que encolhe ao conteúdo.
+  // Escolha final (linha, "Usar esta pasta", caminho digitado): quem abriu o painel o fecha, depois da animação.
+  onDone?: (afterMs: number) => void;
+  // A pessoa continuou no menu depois de escolher: o fechamento marcado não vale mais.
+  onStay?: () => void;
+  // Menu enxuto que encolhe ao conteúdo, para abrir no meio de um formulário.
   compact?: boolean;
+  // O menu da conversa nova: o palco com o caminho, a partir desta máquina.
+  machine?: FolderMenuMachine;
   // Worktrees do servidor, para agrupá-las sob o repositório; vazio = lista plana.
   repos?: WorktreeRepo[];
 }) {
@@ -88,6 +91,9 @@ export function CwdPicker({
   const [path, setPath] = useState('');
   const [entries, setEntries] = useState<FsEntry[]>([]);
   const [scanning, setScanning] = useState(false);
+  // De qual pasta é a lista: ao abrir outra, a antiga não entra no lugar dela.
+  const [scanned, setScanned] = useState('');
+  const [chosen, setChosen] = useState<{ root: FsRoot; path: string } | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   // Falha de rede tem "tentar de novo"; recusa do backend (permissão, pasta sumida) é só o motivo.
   const [scanFailed, setScanFailed] = useState(false);
@@ -212,7 +218,11 @@ export function CwdPicker({
         setEntries([]);
         retry.failed(e);
       })
-      .finally(() => { if (!controller.signal.aborted) setScanning(false); });
+      .finally(() => {
+        if (controller.signal.aborted) return;
+        setScanning(false);
+        setScanned(path || activeRoot.path);
+      });
     return () => { retry.cancel(); controller.abort(); };
   }, [activeRoot, path, server, rootsLoading, scanTry, listTry, startScanRetry]);
 
@@ -236,20 +246,26 @@ export function CwdPicker({
     return () => controller.abort();
   }, [searching, rootsLoading, roots, server, searchTry]);
 
+  const stay = () => { setChosen(null); onStay?.(); };
   // Raiz escolhida já é a pasta, como no menu do PC; o painel continua aberto para descer nela.
   const selectRoot = (r: FsRoot) => {
+    stay();
     setActiveRoot(r);
     setPath(r.path);
     onPick(r.path, r.path);
   };
   const drill = (p: string, root = activeRoot) => {
+    stay();
     setActiveRoot(root);
     setPath(p);
     setQuery('');
   };
   const choose = (p: string, root?: string) => {
     onPick(p, root);
-    onDone?.();
+    // O palco mostra a pasta escolhida entrando no caminho antes de fechar; a que já está aberta não tem o que mostrar.
+    const from = machine && p !== listed ? roots.find((r) => r.path === root) : undefined;
+    if (from) { Keyboard.dismiss(); setChosen({ root: from, path: p }); }
+    onDone?.(from ? FOLDER_PICK_MS : 0);
   };
   const useTyped = () => {
     const p = manualPath.trim();
@@ -352,12 +368,12 @@ export function CwdPicker({
   const listLoading = searching ? searchLoading && !filtered.length : scanning;
   const listError = searching ? null : scanError;
   // Buscando, a lista é plana: o nome da worktree precisa aparecer mesmo com o grupo fechado.
-  const items = useMemo((): Item[] => q ? filtered.map((entry) => ({ kind: 'folder', entry })) : groupFolders(filtered, repos).flatMap((row) => {
+  const items = useMemo((): FolderItem[] => q ? filtered.map((entry) => ({ kind: 'folder', entry })) : groupFolders(filtered, repos).flatMap((row) => {
     const sized = row.visible.length + row.merged.length > 0;
-    const out: Item[] = [{ kind: 'folder', entry: row.entry, group: sized ? row : undefined }];
+    const out: FolderItem[] = [{ kind: 'folder', entry: row.entry, group: sized ? row : undefined }];
     if (!sized || !openGroups.has(row.entry.path)) return out;
-    out.push(...row.visible.map((w): Item => ({ kind: 'worktree', entry: w.entry, status: w.status })));
-    if (openMerged.has(row.entry.path)) out.push(...row.merged.map((w): Item => ({ kind: 'worktree', entry: w.entry, status: w.status })));
+    out.push(...row.visible.map((w): FolderItem => ({ kind: 'worktree', entry: w.entry, status: w.status })));
+    if (openMerged.has(row.entry.path)) out.push(...row.merged.map((w): FolderItem => ({ kind: 'worktree', entry: w.entry, status: w.status })));
     else if (row.merged.length) out.push({ kind: 'merged', repo: row.entry.path, count: row.merged.length });
     return out;
   }), [q, filtered, repos, openGroups, openMerged]);
@@ -406,7 +422,7 @@ export function CwdPicker({
     );
   };
   // Linhas que não são pasta comum, iguais nas duas listas.
-  const special = (item: Item) => item.kind === 'worktree' ? worktreeRow(item.entry, item.status)
+  const special = (item: FolderItem) => item.kind === 'worktree' ? worktreeRow(item.entry, item.status)
     : item.kind === 'merged' ? mergedRow(item.repo, item.count) : null;
   const mergedRow = (repo: string, count: number) => (
     <Pressable onPress={() => toggle(setOpenMerged, repo)} accessibilityRole="button"
@@ -415,16 +431,36 @@ export function CwdPicker({
     </Pressable>
   );
 
-  const crumbs = (() => {
-    if (!activeRoot) return [] as { label: string; path: string }[];
-    const base = activeRoot.path;
-    const rest = path.startsWith(base) ? path.slice(base.length) : '';
-    const out = [{ label: activeRoot.name, path: base }];
-    for (const match of rest.matchAll(/[^/\\]+/g)) {
-      out.push({ label: match[0], path: path.slice(0, base.length + match.index + match[0].length) });
-    }
-    return out;
-  })();
+  const crumbs = activeRoot ? folderCrumbs(activeRoot, path) : [];
+
+  if (machine) {
+    return (
+      <FolderMenu
+        machine={machine}
+        crumbs={chosen ? folderCrumbs(chosen.root, chosen.path) : crumbs}
+        repos={repos}
+        roots={{ list: roots, active: activeRoot, loading: rootsLoading, error: rootsError, onRetry: () => setRootsTry((n) => n + 1), onPick: selectRoot }}
+        addRoot={{ open: rootOpen, onToggle: () => { stay(); toggleAddRoot(); }, form: addRootForm }}
+        query={query}
+        onQuery={(text) => { stay(); setQuery(text); }}
+        list={{
+          key: listed, items, loading: listLoading || (!searching && !!activeRoot && scanned !== listed), error: listError,
+          onRetry: scanFailed ? () => setScanTry((n) => n + 1) : undefined,
+          searchErrors, onRetrySearch: () => setSearchTry((n) => n + 1), searchingMore: searching && searchLoading && !!filtered.length,
+        }}
+        selected={chosen?.path ?? selected}
+        rootFor={rootFor}
+        onChoose={choose}
+        onOpen={drill}
+        openName={crumbs[crumbs.length - 1]?.label}
+        onUse={() => { if (activeRoot) choose(listed, activeRoot.path); }}
+        badge={copiesBadge}
+        special={special}
+        newFolder={{ onToggle: () => { stay(); toggleNewFolder(); }, form: newFolderForm }}
+        typed={{ open: manualOpen, onToggle: () => { stay(); setManualOpen((v) => !v); }, value: manualPath, onChange: setManualPath, onUse: useTyped }}
+      />
+    );
+  }
 
   if (compact) {
     const textRetry = (onPress: () => void) => (

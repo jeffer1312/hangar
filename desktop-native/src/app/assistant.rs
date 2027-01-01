@@ -7,6 +7,8 @@ use super::*;
 use super::costs::page_frame;
 #[path = "assistant_cards.rs"]
 mod cards;
+#[path = "assistant_board/mod.rs"]
+mod board;
 #[path = "assistant_done.rs"]
 mod done;
 #[path = "assistant_feed.rs"]
@@ -30,13 +32,14 @@ mod round_steps;
 mod page;
 pub(crate) use page::{engine_chip, engine_row};
 pub(crate) use page::{radio_dot, tag};
+pub(crate) use board::{CharacterFace, Weight as BoardWeight, board_item, mix_colors, page_button, piece_card, speech};
 use feed::{Block, cited_ids, split_cited, summary_frame};
 use mark::{AssistantMark, MarkMode};
 use std::time::Instant;
 use super::device::Remote;
 use chrono::{Local, NaiveTime};
 use gpui_kit::base::AccordionTrigger;
-use hangar_api::assistant::{CARDS_INBOX_API, Card, CardBody, CardState, ListEvent, MAX_ATTACHMENTS, MENTIONS_API, Message, MessageKind, Pending, Round, SessionMention, Settings, Status, owner_key};
+use hangar_api::assistant::{CARDS_INBOX_API, Card, CardBody, CardState, DismissReason, ListEvent, MAX_ATTACHMENTS, MENTIONS_API, Message, MessageKind, Pending, Round, SessionMention, Settings, Status, owner_key};
 use serde::Deserialize;
 use std::rc::Rc;
 
@@ -44,6 +47,8 @@ const TIMEOUT: u64 = 15;
 /// O Aprovar da resposta pelo WhatsApp só volta com o desfecho do envio, em até 90 s no servidor.
 const APPROVE_TIMEOUT: u64 = 100;
 const PAGE: &str = "200";
+/// Abaixo desta largura o cabeçalho não cabe com o nome dos botões.
+const HEADER_LABELS: f32 = 900.;
 /// As esperas (em segundos) até perguntar de novo à máquina que não respondeu; depois delas, `RETRY_STEADY`.
 const RETRY_WAITS: [u64; 3] = [3, 10, 30];
 const RETRY_STEADY: u64 = 60;
@@ -270,6 +275,8 @@ pub(super) struct Assistant {
     pub(super) cards_inbox: cards::CardsInbox,
     /// "Esperando você": as pendências abertas da dona e os envios que ainda dá para desfazer.
     pub(super) inbox: inbox::Inbox,
+    /// O quadro: a aparência que a pessoa escolheu e as peças.
+    pub(super) board: board::Board,
     /// O que espera o dono por máquina, do evento (`None` em servidor antigo → vale `open_cards`).
     inbox_counts: HashMap<String, Option<usize>>,
     /// O estado da página Configurações › Assistente.
@@ -543,6 +550,17 @@ fn beta_body(on: bool) -> Value { json!({ "beta": on }) }
 /// Só o cartão aberto tem botões; `uncertain` nunca ganha um reenviar.
 fn card_open(card: &Card) -> bool { card.state == CardState::Open }
 
+/// `Some(true)`: o dono decidiu a pergunta da sessão pelo cartão ligado a ela; `Some(false)`: desfez. Só "Já resolvi" responde por ela:
+/// os outros descartes deixam a sessão esperando.
+fn card_decides(card: &Card) -> Option<bool> {
+    match card.state {
+        CardState::Hidden => (card.dismissed == Some(DismissReason::Done)).then_some(true),
+        CardState::Approved | CardState::Sent | CardState::Started => Some(true),
+        CardState::Open => Some(false),
+        CardState::Failed | CardState::Uncertain => None,
+    }
+}
+
 fn state_text(card: &Card) -> Option<String> {
     if card.is_expired() {
         return Some(tr("assistant_card_expired"));
@@ -705,7 +723,8 @@ impl Hangar {
         if is_owner && event.unseen_cards.is_some_and(|n| n > 0) {
             self.mark_assistant_seen(cx);
         }
-        if self.assistant.open && self.assistant.cards_inbox.open && is_owner && (list_moved || event.messages_changed) && !self.inbox_sending() { self.reload_inbox(true, cx); }
+        if is_owner { self.look_moved(event.look_rev.as_ref(), cx); }
+        if self.inbox_in_sight() && is_owner && (list_moved || event.messages_changed) && !self.inbox_sending() { self.reload_inbox(true, cx); }
         if event.messages_changed && watching && is_owner {
             if self.assistant.open { self.load_assistant_news(cx); }
             // O evento não diz se a rodada começou ou acabou (o "lendo…"): o estado é relido a cada um.
@@ -726,6 +745,8 @@ impl Hangar {
         self.close_popups();
         self.command_panel = false;
         (self.assistant.open, self.assistant.selected, self.assistant.notice) = (true, self.assistant_selected(), None);
+        let board = &mut self.assistant.board;
+        (board.conversation, board.talk, board.sheet) = (false, None, false);
         if self.assistant.input.is_none() {
             // O mesmo campo do compositor das sessões: cresce até 10 linhas, Enter envia e Shift+Enter quebra a linha.
             let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true).placeholder(tr("assistant_placeholder")));
@@ -748,10 +769,18 @@ impl Hangar {
         if self.assistant.owner.is_some() {
             self.load_assistant_news(cx);
             self.mark_assistant_seen(cx);
-            if self.assistant.cards_inbox.open { self.reload_inbox(true, cx); }
+            if self.assistant.cards_inbox.open && !self.assistant_supports_look() { self.reload_inbox(true, cx); }
         }
+        self.load_board(cx);
         self.sync_assistant_pendings(cx);
         cx.notify();
+    }
+
+    /// "Abrir conversa" e "Ver tudo" das Configurações: a conversa, não o quadro.
+    fn open_assistant_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_assistant(window, cx);
+        self.assistant.board.conversation = self.assistant.open;
+        self.assistant.scroll.scroll_to_bottom();
     }
 
     pub(super) fn close_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -771,6 +800,7 @@ impl Hangar {
 
     /// Pergunta a cada máquina própria; a dona é a ligada primeiro. A resposta anterior de cada uma segue valendo até a nova.
     pub(super) fn discover_assistant(&mut self, cx: &mut Context<Self>) {
+        self.recall_look(cx);
         self.assistant.seq += 1;
         let mut before: HashMap<String, Machine> = self.assistant.machines.drain(..).map(|m| (m.key.clone(), m)).collect();
         self.assistant.machines = self.worktree_sources().into_iter()
@@ -840,6 +870,7 @@ impl Hangar {
     /// mantém a dona atual (para não apagar a conversa à toa), mas já adota uma máquina ativa se não havia dona
     /// (ou se a anterior desligou) sem travar a tela em "Desligado" pelo timeout dos demais.
     fn assistant_settle_owner(&mut self, cx: &mut Context<Self>) {
+        self.forget_moved_look();
         let has_pending = !self.assistant.pending.is_empty();
         let old_owner = self.assistant.owner.clone();
         let owner = resolve_owner(&self.assistant.machines, old_owner.as_deref(), &self.assistant.pending);
@@ -857,6 +888,7 @@ impl Hangar {
             a.rounds.clear();
             a.cards_inbox.reset();
             a.inbox.reset();
+            a.board.reset(cx);
             a.mention.retarget_for_owner(old_owner.as_deref(), new_owner.as_deref(), &ids);
             (a.pendings, a.pendings_rev, a.pendings_read_rev, a.pending_menu, a.reply_edit) = (HashMap::new(), None, None, None, None);
         }
@@ -869,7 +901,9 @@ impl Hangar {
             else { self.forget_assistant_uploads(&self.assistant_attachment_ids()); }
         }
         if !has_pending {
-            let beta = self.assistant_beta_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.beta);
+            let beta = self.assistant_beta_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.beta)
+                // A dona conhecida fora do ar: a página diz qual é, no lugar de sumir.
+                || self.board_away().is_some();
             self.assistant.beta = beta;
             // Fora do Beta a página não fica aberta; servidor antigo, sem o campo, conta como fora.
             if !beta { self.assistant.open = false; }
@@ -879,7 +913,12 @@ impl Hangar {
         }
         if self.assistant.owner.is_some() {
             if read && self.assistant.open { self.load_assistant_messages(cx); }
+            // Sem troca, a versão dela pode ter chegado só agora.
+            if (changed || self.assistant.board.unread()) && self.assistant.open { self.load_board(cx); }
             self.mark_assistant_seen(cx);
+        } else if self.assistant.open && self.board_away().is_some() {
+            // A troca soltou os desenhos da dona que caiu: os dela voltam pela cópia em disco.
+            self.load_look_pictures(cx);
         }
         cx.notify();
     }
@@ -1055,6 +1094,7 @@ impl Hangar {
             }
         }
         self.assistant.busy.insert("send".into());
+        self.assistant.board.talk = self.assistant_board_shown().then_some(board::Talk::Sending);
         self.assistant.notice = None;
         self.action_feedback.remove(&key);
         let chosen = super::mention::reconcile_mentions(&text, std::mem::take(&mut self.assistant.mention.chosen));
@@ -1075,7 +1115,11 @@ impl Hangar {
     /// nada sai pela metade e o texto volta ao campo.
     pub(super) fn finish_assistant_uploads(&mut self, api: Api, text: String, mentions: Vec<(SessionMention, Option<String>)>, supports_mentions: bool, origin_owner: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let key = assistant_key();
-        let Some(batch) = self.uploading.get(&key) else { self.assistant.busy.remove("send"); return };
+        let Some(batch) = self.uploading.get(&key) else {
+            self.assistant.busy.remove("send");
+            self.assistant.board.talk = None;
+            return;
+        };
         let files: Option<Vec<String>> = self.attachments.get(&key).and_then(|list| list.iter().filter(|a| batch.contains(&a.id))
             .map(|a| match &a.state { AttachState::Uploaded(up) => Some(up.path.clone()), _ => None }).collect());
         match files {
@@ -1111,8 +1155,10 @@ impl Hangar {
                 match result {
                     Ok(value) => {
                         this.drop_assistant_attachments(&ids, window, cx);
+                        let message = serde_json::from_value::<Message>(value).ok();
+                        this.assistant.board.follow(message.as_ref().map(|m| m.id.clone()));
                         if this.assistant.owner == owner
-                            && let Ok(message) = serde_json::from_value::<Message>(value)
+                            && let Some(message) = message
                             && let Some(Ok(list)) = this.assistant.messages.value.as_mut()
                             && !list.iter().any(|m| m.id == message.id)
                         {
@@ -1150,9 +1196,10 @@ impl Hangar {
         run(&self.runtime, async move { api.server_read(&["assistant", "messages"], &[("limit", PAGE)], TIMEOUT).await }, window, cx,
             move |this: &mut Self, result, window, cx| {
                 this.assistant.busy.remove("send");
-                let arrived = result.as_ref().ok().and_then(|v| parse_messages(v).ok()).is_some_and(|list| list.iter().any(|m| sent.matches(m)));
+                let arrived = result.as_ref().ok().and_then(|v| parse_messages(v).ok()).and_then(|list| list.into_iter().rev().find(|m| sent.matches(m))).map(|m| m.id);
                 if let Some(seq) = seq { this.finish_assistant_messages(seq, rev, result, cx); }
-                if arrived {
+                if arrived.is_some() {
+                    this.assistant.board.follow(arrived);
                     this.assistant.notice = None;
                     this.drop_assistant_attachments(&sent.ids, window, cx);
                 } else { this.restore_assistant_text(sent.draft_text, sent.mentions, sent.owner, window, cx); }
@@ -1184,6 +1231,7 @@ impl Hangar {
     /// O texto (e as menções) que não saíram voltam ao campo, se nada foi escrito nele desde o Enter.
     /// Se a máquina dona mudou enquanto o envio estava em curso, recalcula os alvos (ou marca `unresolved`).
     fn restore_assistant_text(&mut self, text: String, mentions: Vec<(SessionMention, Option<String>)>, origin_owner: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.assistant.board.talk = None;
         let Some(input) = self.assistant.input.clone() else { return };
         if input.read(cx).value().is_empty() {
             input.update(cx, |input, cx| input.set_value(text, window, cx));
@@ -1305,6 +1353,14 @@ impl Hangar {
     }
 
     fn assistant_replace_card(&mut self, updated: Card) {
+        if let Some(pending) = self.known_pending(|p| p.ask.is_some() && [&p.reply_card, &p.task_card].into_iter().flatten().any(|card| *card == updated.id)) {
+            let (id, decided) = (pending.id.clone(), self.decision(pending));
+            match card_decides(&updated) {
+                Some(true) => if let Some(decided) = decided { self.assistant.inbox.decisions.add(decided); },
+                Some(false) => self.assistant.inbox.decisions.cancel(&id),
+                None => {}
+            }
+        }
         // O cartão da gaveta pode ser de uma mensagem que a conversa ainda não carregou.
         if let Some(Ok(items)) = self.assistant.cards_inbox.items.value.as_mut() {
             for item in items.iter_mut().filter(|item| item.card.id == updated.id) { item.card = updated.clone(); }
@@ -1331,10 +1387,17 @@ impl Hangar {
     /// "Abrir sessão": a sessão na máquina `server`, como o clique na lista; a página sai com a troca.
     pub(super) fn open_assistant_session_on(&mut self, server: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let target = super::sidebar::Target::new(&server, &name);
-        if self.target_session(&target).is_some() { self.open_target(&target, window, cx); }
-        else if self.is_active_key(&server) { window.push_notification(Notification::warning(tr("search_session_gone").replace("{name}", &name)), cx); }
+        // A página fecha antes: com a sessão já aberta por trás não há troca que a tire, e o foco iria para um campo coberto.
+        if self.target_session(&target).is_some() {
+            self.assistant.open = false;
+            self.open_target(&target, window, cx);
+            cx.notify();
+        } else if self.is_active_key(&server) { window.push_notification(Notification::warning(tr("search_session_gone").replace("{name}", &name)), cx); }
         // Lista de outra máquina ainda não lida: abre quando ela chegar.
-        else { self.open_remote(&server, name, window, cx); }
+        else {
+            self.assistant.open = false;
+            self.open_remote(&server, name, window, cx);
+        }
     }
 
     /// Abre ou fecha a faixa de rodadas sem novidade; aberta, pede as chamadas das rodadas que ainda não vieram.
@@ -1446,9 +1509,12 @@ impl Hangar {
             cx.defer_in(window, |this, window, cx| this.open_assistant_onboarding(false, window, cx));
         }
         let view = self.assistant_view();
-        let header = self.render_assistant_header(&view, cx);
+        let drawer = if self.assistant.cards_inbox.open { board::DRAWER } else { 0. };
+        let header = self.render_assistant_header(&view, f32::from(window.viewport_size().width) - drawer < HEADER_LABELS, cx);
         let retry = cx.listener(|this, _, _, cx| this.discover_assistant(cx));
+        let away = self.board_away();
         let (body, ready) = match &view {
+            _ if away.is_some() => (None, None),
             // Texto parado, como o "Carregando" da conversa: sem peça animada que siga girando depois.
             View::Loading => (Some(in_column(div().py_2().text_sm().text_color(theme::muted()).child(tr("loading"))).into_any_element()), None),
             View::NoMachine => (Some(assistant_error(tr("assistant_err_no_machine"), retry).into_any_element()), None),
@@ -1463,19 +1529,22 @@ impl Hangar {
         let view_ready = matches!(view, View::Ready(..));
         let (body, bottom) = match (body, ready) {
             (Some(body), _) => (body, None),
+            (None, Some((_, _, composer))) if self.assistant_board_shown() => (self.render_board(Some(composer), None, window, cx), None),
             (None, Some((apps, typing, composer))) => (self.render_assistant_feed(apps, typing, window, cx), Some(composer)),
-            (None, None) => (div().into_any_element(), None),
+            (None, None) => (self.render_board(None, away, window, cx), None),
         };
         let drawer = if view_ready { self.render_assistant_cards_drawer(window, cx) } else { None };
         let main = div().flex_1().min_w_0().h_full().flex().flex_col().child(header)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .children(bottom);
-        page_frame(div().size_full().flex().flex_row().child(main).children(drawer))
+        let sheet = if view_ready { self.render_look_sheet(window, cx) } else { None };
+        page_frame(div().relative().size_full().overflow_hidden().flex().flex_row().child(main).children(drawer).children(sheet))
     }
 
     /// O cabeçalho da sessão: avatar ✦, nome, máquina, a descrição embaixo e, à direita, o selo de estado, Rodar agora
-    /// e as configurações.
-    fn render_assistant_header(&self, view: &View, cx: &mut Context<Self>) -> Div {
+    /// e as configurações. `narrow`: os botões ficam só com o ícone, e o nome deles na dica.
+    fn render_assistant_header(&self, view: &View, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let named = |button: Button, label: String| if narrow { button.accessibility_label(label.clone()).tooltip(label).w(px(28.)).h(px(28.)).px_0() } else { button.label(label) };
         let beta = appearance::conversation_beta();
         let ready = match view { View::Ready(machine, status) => Some((*machine, *status)), _ => None };
         let running = ready.is_some_and(|(_, s)| s.running) || self.assistant.busy.contains("run");
@@ -1503,28 +1572,37 @@ impl Hangar {
         let inbox_open = self.assistant.cards_inbox.open;
         let inbox_btn = (ready.is_some() && self.assistant_supports_cards_inbox() && (waiting.is_some() || inbox_open)).then(|| {
             let label = waiting.unwrap_or_else(|| crate::i18n::tr_shared(if self.assistant_supports_inbox() { "assistant_inbox_title" } else { "assistant_cards_inbox_title" }, &[]));
-            Button::new("assistant-open-cards-btn").ghost().small().selected(inbox_open)
-                .icon(IconName::Lightbulb).label(label)
+            named(Button::new("assistant-open-cards-btn").ghost().small().selected(inbox_open).icon(IconName::Lightbulb), label)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_assistant_cards_inbox(cx)))
                 .into_any_element()
         });
         let actions = ready.map(|_| [
-            Button::new("assistant-run").ghost().small().icon(IconName::RefreshCw).label(tr("assistant_run_now")).loading(running).disabled(running)
+            named(Button::new("assistant-run").ghost().small().icon(IconName::RefreshCw), tr("assistant_run_now")).loading(running).disabled(running)
                 .on_click(cx.listener(|this, _, _, cx| this.run_assistant(cx))).into_any_element(),
             chrome::icon_button("assistant-settings", IconName::Settings, tr("assistant_settings_title"), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(super::settings::Page::Assistant, window, cx))).into_any_element(),
         ]);
+        let look = (ready.is_some() && self.assistant_supports_look()).then(|| {
+            let (conversation, sheet) = (self.assistant.board.conversation, self.assistant.board.sheet);
+            let open = Button::new("assistant-look").outline().h(px(34.)).px(px(13.)).rounded(px(10.)).selected(sheet).icon(Icon::new(IconName::Palette).size(px(18.)));
+            let open = named(open, tr_shared("assistant_look_open", &[]))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_look_sheet(window, cx)));
+            [named(Button::new("assistant-conversation").ghost().small().icon(IconName::MessageSquare), tr_shared("assistant_board_conversation", &[])).selected(conversation)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_board_conversation(cx))).into_any_element(),
+                popup::anchor(div().flex_shrink_0(), crate::tour::anchors::ASSISTANT_LOOK).child(open).into_any_element()]
+        });
         div().h(px(SESSION_HEADER_HEIGHT)).pl(px(20.)).pr(px(12.)).flex_shrink_0().flex().items_center().gap(px(12.))
             .when(theme::is_floating(), |el| el.mx(px(4.)))
             .child(avatar)
             .child(div().flex_1().min_w_0().flex().flex_col().justify_center()
                 .child(div().min_w_0().flex().items_center().gap(px(10.))
-                    .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).when(beta, |el| el.text_size(px(17.))).child(tr("assistant_title")))
+                    .child(div().map(|el| if narrow { el.min_w_0().truncate() } else { el.flex_shrink_0() }).font_weight(FontWeight::SEMIBOLD).when(beta, |el| el.text_size(px(17.))).child(tr("assistant_title")))
                     .children(place))
                 .child(description))
             .children(chip)
             .children(inbox_btn)
             .children(actions.into_iter().flatten())
+            .children(look.into_iter().flatten())
     }
 
     fn render_assistant_notice(&self) -> Option<Stateful<Div>> {
@@ -1813,6 +1891,7 @@ impl Hangar {
         let Some(input) = self.assistant.input.clone() else { return div().into_any_element() };
         let key = assistant_key();
         let beta = appearance::conversation_beta();
+        let board = self.assistant_board_shown();
         let sending = self.assistant.busy.contains("send");
         let uploading = self.uploading.contains_key(&key);
         let attached = self.attachments.get(&key).is_some_and(|list| !list.is_empty());
@@ -1837,38 +1916,50 @@ impl Hangar {
         let [_, attach, _] = composer_icons(cx);
         let attach = attach.disabled(sending || uploading).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)));
         let use_pill_button = match appearance::get().composer_button {
-            appearance::ComposerButton::Auto => beta,
+            appearance::ComposerButton::Auto => beta && !board,
             appearance::ComposerButton::Pill => true,
             appearance::ComposerButton::Circle => false,
         };
         let ready = !empty && !sending && !uploading && !mic.recording && !mic.transcribing;
         let label = tr(if sending { "sending" } else { "send" });
-        let action = if use_pill_button { beta_send_button(ready, label, cx) } else { send_button("assistant-send", ready, label, cx) }
+        let send = || if use_pill_button { beta_send_button(ready, label, cx) } else { send_button("assistant-send", ready, label, cx).when(board, |el| el.size(px(38.))) };
+        // No quadro, o Enviar tem a cor que a pessoa escolheu.
+        let action = match self.board_paint().filter(|_| ready) { Some(colors) => theme::with_page(&colors, send), None => send() }
             .on_click(cx.listener(|this, _, window, cx| this.send_assistant_message(window, cx)));
         let mention_popup = self.render_assistant_mention_popup(window, cx);
+        let (above, inline) = if board { (None, Some(field)) } else { (Some(field), None) };
         let card = composer_card(focused)
             .when(beta, |el| el.rounded(px(16.)).pl(px(19.)).pr(px(10.)))
+            .when(board, |el| el.rounded(px(18.)).pl(px(19.)).pr(px(10.)).py(px(10.)))
             .children(self.render_attachments(&key, cx))
             .children(self.render_assistant_mention_tray(sending, window, cx))
-            .child(field)
+            .children(above)
             .children(self.render_voices(&key, cx))
-            .child(composer_control_row([attach.into_any_element(), microphone.into_any_element()], Vec::<AnyElement>::new(), action));
+            .child(if board {
+                // Baixo, para sobrar quadro: os botões ficam na linha do texto e no pé dele quando ele cresce.
+                div().flex().items_end().gap(px(6.)).child(div().flex_1().min_w_0().min_h(px(38.)).flex().flex_col().justify_center().children(inline))
+                    .child(div().h(px(38.)).flex_shrink_0().flex().items_center().gap(px(6.)).child(attach).child(microphone).child(action))
+            } else { composer_control_row([attach.into_any_element(), microphone.into_any_element()], Vec::<AnyElement>::new(), action) });
         let panel = chrome::glass_panel(card, px(if beta { 16. } else { 18. }));
         // O aviso dos anexos (o que não entrou, onde o Baixar salvou) e a falha do ditado deste campo, junto do aviso da página.
-        let problems = [self.action_feedback.get(&key).cloned(), mic.error.map(|error| (error, true))].into_iter().flatten()
-            .map(|(text, error)| div().py_1().text_xs().text_color(if error { theme::warning() } else { theme::muted() }).whitespace_normal().child(text));
-        div().id("assistant-composer").relative().flex_shrink_0().w_full().px(px(12.)).pb(px(10.)).flex().justify_center()
+        let problems: Vec<Div> = [self.action_feedback.get(&key).cloned(), mic.error.map(|error| (error, true))].into_iter().flatten()
+            .map(|(text, error)| div().py_1().text_xs().text_color(if error { theme::warning() } else { theme::muted() }).whitespace_normal().child(text)).collect();
+        let notice = self.render_assistant_notice();
+        // Sobre o quadro o aviso precisa de fundo próprio: a cor e a imagem de trás são da pessoa.
+        let notices = (notice.is_some() || !problems.is_empty()).then(|| div().when(board, |el| el.mb(px(8.)).px(px(12.)).rounded(px(10.)).bg(theme::surface()))
+            .children(notice).children(problems));
+        let column = if board { div().w_full() } else { column_box() };
+        div().id("assistant-composer").relative().flex_shrink_0().w_full().map(|el| if board { el.px(px(40.)).pb(px(24.)) } else { el.px(px(12.)).pb(px(10.)) }).flex().justify_center()
             .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::accent_dim()))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.read_paths(paths.paths().to_vec(), cx)))
             // A pílula da gravação se põe acima desta âncora, como sobre o compositor da sessão.
-            .child(popup::anchor(column_box().relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
+            .child(popup::anchor(column.relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
                 .when_some(mention_popup, |el, popup| {
-                    el.child(div().absolute().left_0().bottom(relative(1.)).pb_2().occlude().child(popup))
+                    el.child(div().absolute().left_0().bottom(relative(1.)).pb_2().occlude().child(self.mark_cover(panes::Area::Assistant)).child(popup))
                 })
-                .children(self.render_assistant_notice())
-                .children(problems)
+                .children(notices)
                 .child(panel)
-                .child(self.render_assistant_footer(status, cx)))
+                .when(!board, |el| el.child(self.render_assistant_footer(status, cx))))
             .into_any_element()
     }
 
@@ -2199,8 +2290,8 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, Api, Card, CardBody, CardState, Entry, Failure, HashMap, HashSet, Machine, Message, MessageKind, Probe, SILENT_LIMIT, Settings, SettingsCapabilities, Status, Value, and_list,
-        append_after, beta_body, beta_machine, card_open, entries, hangar_preview_parts, known_provider, owner_open_cards, page_fallback, parse_quota, parse_times,
+    use super::{Answer, Api, Card, CardBody, CardState, DismissReason, Entry, Failure, HashMap, HashSet, Machine, Message, MessageKind, Probe, SILENT_LIMIT, Settings, SettingsCapabilities, Status, Value, and_list,
+        append_after, beta_body, beta_machine, card_decides, card_open, entries, hangar_preview_parts, known_provider, owner_open_cards, page_fallback, parse_quota, parse_times,
         resolve_owner, retry_wait, state_text, tr, unreachable_machines};
     use serde_json::json;
 
@@ -2486,6 +2577,16 @@ mod tests {
         assert_eq!(state_text(&card(CardState::Hidden, true, false)), Some(tr("assistant_card_expired")));
         assert_eq!(state_text(&card(CardState::Hidden, false, true)), Some(tr("assistant_card_superseded")));
         assert!(state_text(&card(CardState::Failed, false, false)).unwrap().ends_with("timeout"));
+    }
+
+    #[test]
+    fn only_a_card_marked_as_done_answers_for_the_session() {
+        let card = |state: CardState, dismissed: Option<DismissReason>| card_decides(&serde_json::from_value(json!({ "id": "c", "type": "task", "state": state,
+            "title": "t", "context": "c", "dismissed": dismissed })).expect("cartão válido"));
+        assert_eq!(card(CardState::Hidden, Some(DismissReason::Done)), Some(true));
+        for left in [None, Some(DismissReason::Later), Some(DismissReason::Never)] { assert_eq!(card(CardState::Hidden, left), None, "{left:?}"); }
+        assert_eq!(card(CardState::Started, None), Some(true));
+        assert_eq!(card(CardState::Open, None), Some(false), "Desfazer");
     }
 
     #[test]

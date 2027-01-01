@@ -150,6 +150,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Pastas da nova conversa ficam em Configurações › Pastas de projetos**, a primeira página de "Sessões e projetos" nos dois
   apps, e o menu de pastas do nativo leva até ela. Adicionar e tirar valem na hora, por `/api/fs/roots`, sem rascunho nem Salvar;
   a pasta que sumiu do disco aparece avisada, nunca some calada. [Motivo](#pastas-de-projetos-têm-página-própria-27122026).
+- **Pasta, máquina, conta e onde o agente trabalha, na conversa nova, abrem um menu com palco:** o desenho de cima mostra a escolha e se
+  mexe com ela, com as peças da tela da máquina principal (`mainMachine/Stage.tsx` no Expo, `main_machine/stage.rs` no nativo). No celular é
+  folha; onde a tela já é folha, o mesmo conteúdo abre preso à linha. Lista longa (branch de partida, cópias, Git da pasta) é página do
+  mesmo menu, com busca. [Motivo](#menus-da-conversa-nova-com-palco-01012027).
+- **A cópia nova parte da branch principal do remoto (`main_base`), não da branch aberta na pasta**, e a escolha da pessoa nunca é trocada.
+  Sugestões, busca e branches só do remoto saem de `branchChoices` (`packages/core/src/api.ts`), repetida no nativo em `branch_choices`
+  (`create.rs`): as duas mudam juntas. [Motivo](#menus-da-conversa-nova-com-palco-01012027).
 
 ### Desktop nativo
 
@@ -199,7 +206,22 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Aparência relê. Validação recusa texto abaixo de 4,5:1. Cor nova de interface entra como token do tema, não como
   constante. [Decisão](plataforma.md#temas-do-nativo-como-dado-05122026). Exceção: as nove cores de área dos selos e
   ícones das Configurações (`settings/page_seal.rs`, `mobile/src/features/config/settingsPages.ts`) são da marca, iguais
-  em todo tema e nos dois apps; o tema só escolhe o tom da lista (claro no escuro, escuro no claro).
+  em todo tema e nos dois apps; o tema só escolhe o tom da lista (claro no escuro, escuro no claro). Segunda exceção: o
+  quadro do Assistente, com as cores que a pessoa escolheu nele (próxima regra).
+- **No quadro do Assistente valem as cores de `hangar-assistant-look`, e só nele.** O que se monta dentro de
+  `theme::with_page` lê os mesmos tokens (`theme::text()`, `theme::surface()`) já nas cores da página; cabeçalho, folha
+  Aparência, compositor (menos o Enviar) e avisos ficam nas do app. Botão do kit lê o tema ao desenhar, depois do
+  `with_page`: peça que entra no quadro passa os dela por `page_button`. Cor nova entra em `Colors`, no crate, para os dois
+  apps terem a mesma. Botão desligado passa por `page_off`, e campo de texto, por `page_field`. [Motivo](#quadro-do-assistente-31122026).
+- **A página do Assistente é uma área guardada (`Area::Assistant`), e o personagem é pintado pela raiz** (`Floating::Character`), no lugar
+  que a página deixa. O que abre por cima dele põe `mark_cover` como primeiro filho. [Motivo](#quadro-do-assistente-31122026).
+- **O quadro e a gaveta "Esperando você" mostram as mesmas pendências pelo mesmo código** (`inbox_words`, `render_inbox_ends`,
+  `render_inbox_under`): ação nova entra lá e vale nos dois. Sessão parada só sai da peça quando
+  uma pendência traz a pergunta atual dela, ou quando a pessoa acabou de decidir essa pergunta neste aparelho (`Decisions`), até a pergunta ou a atividade mudar. Cada toque da folha Aparência vale na tela na hora e entra numa fila que guarda a intenção
+  ("ligar tal peça", "mover para tal lugar") e a aplica sobre a aparência recém-lida, nunca a lista inteira de antes. Se outro aparelho mudou o mesmo campo depois do toque, vale o dele; a gravação daqui que ficou sem resposta certa não conta como de outro aparelho, e o toque dado antes de a leitura chegar vale sobre ela; o que falha
+  continua na tela, com "Tentar de novo". Com a dona fora do ar aparece a última aparência guardada no aparelho e o nome da máquina; servidor anterior a `LOOK_API`
+  fica na conversa. Peça que ainda não funciona não aparece (`KNOWN`, em `assistant_board/model.rs`).
+  [Motivo](#quadro-do-assistente-31122026).
 - **Mods no nativo começam minimizados e têm altura estável entre abas; Minimizar é local.**
   Perguntas ocupam o mesmo espaço do mod e só devolvem o painel quando a interação termina. Minimização manual, aba e
   rolagem pertencem à sessão. Evidência em [frontend.md](#mods-altura-estável-e-pergunta-no-mesmo-espaço-16102026).
@@ -272,10 +294,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   mensagem), no "⋯" (o que abre um painel) ou no cartão do anel de contexto (medida da sessão); na linha, só enquanto pede atenção. Nota, grupo,
   mods, tarefas e agentes dividem a bandeja acima da caixa. Central, conversa nova, prévias e o visual anterior ficam fora.
   [Motivo](#rodapé-de-uma-linha-e-o--na-caixa-de-mensagem-31122026).
-- **A orbe da voz tem dois lugares, o pé da lista e o do painel da direita (`voice_orb`), e a área cede a altura.** As áreas só deixam
+- **A orbe da voz tem dois lugares que a pessoa escolhe, o pé da lista e o do painel da direita (`voice_orb`), e a área cede a altura;
+  no quadro do Assistente ela fica no lugar do personagem enquanto a chamada dura, recortada pelo quadro; rolado para fora ou coberto
+  pela folha Aparência, vale a pílula.** As áreas só deixam
   o lugar vazio (`orb_room`); quem pinta é a `OrbStage`, na raiz, para a animação não redesenhar área nenhuma. O estado sai de
   `orb_state`, função pura do retrato da chamada; ao vivo só com o áudio daqui e a voz do servidor (`phase`) prontos, e a falha de uma
-  ação é o último estado. Sem lugar com altura (trilho, abas, página, janela baixa, faixa do assistente próprio de pé) vale a pílula da barra de cima.
+  ação é o último estado. Sem lugar com altura (trilho, abas, outra página, janela baixa, faixa do assistente próprio de pé) vale a pílula da barra de cima.
   A orbe fica embaixo de tudo o que flutua. Retrato, nível e relógio da chamada redesenham só a barra de cima e a raiz (`notify_areas`).
   A luz sai com `doing`, no começo da ação, e a linha fica acesa enquanto ela dura, em vermelho quando a ação é fechar (`action: "close"`);
   servidor antigo não manda `doing`, e a luz sai com o item novo de `done`. Forma parada não pede
@@ -574,6 +598,34 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Menus da conversa nova com palco (01/01/2027)
+
+O dono mostrou o menu "Onde o agente vai trabalhar?" do celular e disse que ele confundia quem é novo. Três causas apareceram na tela:
+
+- **A branch de partida não se achava nem se buscava.** "Parte de" era uma lista aberta dentro do painel, sem busca, só com as branches locais
+  e cortada pela altura do painel.
+- **Cada opção era um texto sem consequência visível.** Nada mostrava que a cópia é outra pasta e que a original fica como está.
+- **O Git da pasta vinha antes da escolha**, com Fetch e Pull no topo de um menu que pergunta outra coisa.
+
+O desenho aprovado, em vídeo do celular e do computador, leva para os menus de onde trabalhar, máquina, conta e pasta o palco da tela da máquina
+principal: o agente vai da pasta até a cópia, a conversa vai até a máquina, cada conta mostra o uso da semana em volta dela, e abrir uma pasta
+acrescenta um quadrado ao caminho. O Git virou uma página, aberta por um botão no pé.
+
+- **Base padrão.** A cópia nova partia da branch aberta na pasta, e um trabalho novo nascia em cima de outro não publicado. O dono escolheu a
+  principal. O servidor a informa em `main_base`: a `HEAD` do remoto ou, quando a `develop` do mesmo remoto tem commit que a principal não
+  tem, a `develop`, que é de onde se parte nos repositórios que a usam. Comparar só a data falhava com uma correção urgente na principal;
+  `develop` parada há mais de 30 dias em relação à principal é abandonada e não vale. Sem remoto ou com servidor antigo, vale a regra anterior (a branch aberta).
+- **A tela diz "main", e o pedido leva "origin/main".** O nome com remoto só importa para o git.
+- **Commit que só existe no computador fica de fora, com aviso.** Como a base é a do remoto, a `main` local com commits por publicar também
+  precisa do aviso. Ela vem em `unpushed`, e não em `upstreams`, que os apps antigos leem como "a remota é mais nova".
+- **Branch que dois remotos têm aparece com o remoto no nome.** `remotes` traz só o nome curto, e com ele a criação recusava a base como
+  ambígua. O servidor manda os nomes completos em `ambiguous_remotes`, fora de `remotes`, que os apps antigos continuam lendo igual.
+- **Falha do Fetch automático não vira aviso.** O menu busca sozinho ao abrir; se falhar, só falta o "atualizada agora". Aviso é para o Fetch
+  ou Pull que a pessoa pediu.
+- **Folha não abre sobre folha no Expo.** Por isso a máquina mora fora do formulário, que remonta quando ela muda, e no formulário de Nova
+  sessão e no aceite de par o menu abre preso à linha.
+- **A escolha vale na hora.** O menu só espera o desenho terminar para fechar (até 1 s); com movimento reduzido fecha no toque.
 
 ## Base do texto da conversa no nativo (30/12/2026)
 
@@ -4155,6 +4207,33 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   atrás, então na folha ele é opaco.
 - **Cantos da folha.** O GPUI só recorta em retângulo: `chrome::sheet_edge` cobre as pontas com a cor da moldura.
 - **Fora desta entrega.** O interior da conversa e o app do celular.
+
+## Quadro do Assistente (31/12/2026)
+
+A página do Assistente abria na conversa, e o que esperava a pessoa ficava numa gaveta. O dono aprovou o quadro: personagem com
+balão no meio, peças dos lados, cor, fundo e ordem escolhidos por ele. A aparência mora na máquina dona (`look.json`).
+
+**Cor.** O quadro pode ser claro num app escuro, e o contraste do texto é garantido por `Colors::of`, não pelo tema. Copiar linhas,
+detalhe e rascunho da gaveta com cores por parâmetro daria duas versões de cada uma; por isso a troca fica nos tokens, presa ao
+desenho do quadro (`with_page` desfaz ao sair, também em erro). O limite é o kit: `Button` resolve a cor no desenho, quando a troca
+já acabou, e aí entram `page_button` e `page_off`; o campo de texto ganhou `colors` na cópia do kit, usado por `page_field`.
+
+**Personagem.** A respiração, a 15 quadros por segundo, redesenhava a página inteira e, com ela, a janela. A página virou área
+guardada e a raiz pinta só o personagem. Fora da vista ele não pede quadro.
+
+**Gravação.** O `PATCH` exige o `rev` lido e leva a lista inteira de peças. Dois toques seguidos com o mesmo `rev` dariam 409 no
+segundo; a fila manda um e usa o `rev` da resposta. Ela guarda a intenção, e não a lista: reenviar a lista de antes do 409 apagava o
+que outro aparelho tinha acabado de mudar. Em `look_changed` ela relê e tenta a mesma mudança uma vez; na segunda recusa,
+avisa.
+
+**Dona fora do ar.** Na abertura do app, a máquina que não responde nunca chega a ser escolhida como dona, e o botão do Assistente
+sumia. A última aparência guardada diz qual era ela. Quando essa máquina responde com o Assistente desligado, a cópia é apagada.
+
+**Arraste.** A GPUI não gira nem escala uma `div`: a peça no ar fica 3% mais larga, com sombra e borda na cor escolhida, no lugar da
+inclinação do mock.
+
+**Orbe da chamada.** A regra anterior mandava usar a pílula em qualquer página. No quadro o personagem dá o lugar, e a orbe encolhe
+para as palavras caberem embaixo dela (`Seat::Board`).
 
 ## Orbe da voz (31/12/2026)
 

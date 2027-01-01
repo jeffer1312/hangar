@@ -20,7 +20,8 @@ import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { closeMainMachine, nextPace, retryMainMachine, saveChoice, settle, skipMainMachine, startPace, useMainMachine, useMainMachineFollow, type Pace } from './store';
-import { OUT, Reveal, Stage, STAGE_HEIGHT, useAccentRamp, useClock, type StageMachine, type StagePhase } from './Stage';
+import { GhostButton, MainButton } from './Buttons';
+import { OUT, Reveal, Stage, STAGE_HEIGHT, useClock, type StageMachine, type StagePhase } from './Stage';
 
 const SHEET = Easing.bezierFn(0.32, 0.72, 0, 1);
 // Enquanto espera a pessoa: outra tela dela pode ter escolhido.
@@ -387,33 +388,6 @@ function Trouble({ machine, onLink }: { machine: MachineProgress; onLink: () => 
   </View>;
 }
 
-export type ButtonLook = 'off' | 'accent' | 'busy' | 'plain' | 'done';
-
-/** O botão cheio do mock: o fundo troca de tom por baixo do rótulo. */
-export function MainButton({ label, look, onPress, compact = false }: { label: string; look: ButtonLook; onPress?: () => void; compact?: boolean }) {
-  const c = useSettingsColors();
-  const { theme } = useUnistyles();
-  const ramp = useAccentRamp();
-  const success = theme.tokens.status.success;
-  const color = look === 'off' ? c.faint : look === 'accent' ? theme.ink.onAction : look === 'busy' ? c.accentText : look === 'done' ? success : theme.tokens.text.inverse;
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !onPress, busy: look === 'busy' }} disabled={!onPress} onPress={onPress}
-    style={({ pressed }) => [styles.button, compact && styles.compact, { backgroundColor: theme.tokens.fillSubtle, transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
-    <Reveal on={look === 'accent'} from={1} style={StyleSheet.absoluteFill}><LinearGradient colors={ramp} style={styles.flex} /></Reveal>
-    <Reveal on={look === 'busy'} from={1} style={[StyleSheet.absoluteFill, { backgroundColor: c.accentDim }]} />
-    <Reveal on={look === 'plain'} from={1} style={[StyleSheet.absoluteFill, { backgroundColor: theme.tokens.text.primary }]} />
-    <Reveal on={look === 'done'} from={1} style={[StyleSheet.absoluteFill, { backgroundColor: withAlpha(success, 0.18) }]} />
-    <Text style={[styles.buttonText, { color }]}>{label}</Text>
-  </Pressable>;
-}
-
-export function GhostButton({ label, onPress, disabled = false }: { label: string; onPress: () => void; disabled?: boolean }) {
-  const c = useSettingsColors();
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
-    style={({ pressed }) => [styles.ghost, { borderColor: c.borderStrong, opacity: disabled ? 0.35 : 1 }, pressed && { backgroundColor: c.hover }]}>
-    <Text style={[styles.ghostText, { color: c.text }]}>{label}</Text>
-  </Pressable>;
-}
-
 const styles = StyleSheet.create((theme) => ({
   flex: { flex: 1 },
   column: { flex: 1, alignSelf: 'center' },
@@ -448,11 +422,4 @@ const styles = StyleSheet.create((theme) => ({
   error: { marginBottom: theme.base.space[2], fontSize: theme.base.text.xs, lineHeight: 18, textAlign: 'center' },
   actions: { flexDirection: 'row', gap: theme.base.space[3] },
   hint: { marginTop: theme.base.space[3], fontSize: theme.base.text.xs, textAlign: 'center' },
-  button: { flex: 1.4, minHeight: 50, alignItems: 'center', justifyContent: 'center', paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2],
-    borderRadius: theme.base.radius.md, borderCurve: 'continuous', overflow: 'hidden' },
-  compact: { minHeight: 46 },
-  buttonText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, textAlign: 'center' },
-  ghost: { flex: 1, minHeight: 46, alignItems: 'center', justifyContent: 'center', paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2],
-    borderWidth: 1, borderRadius: theme.base.radius.md, borderCurve: 'continuous' },
-  ghostText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium, textAlign: 'center' },
 }));

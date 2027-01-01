@@ -24,6 +24,8 @@ type Props = {
   scrollable?: boolean;
   /** `false`: nem arrastar nem o voltar fecham; quem fecha é o botão da própria folha. */
   dismissible?: boolean;
+  /** Cor da faixa da alça, quando o conteúdo continua nela (o brilho do topo). */
+  headerColor?: string;
 };
 
 // true-sheet exige New Arch (ligada: app.json newArchEnabled). Teto de 3 detents: Android trunca em 3.
@@ -34,7 +36,7 @@ type Props = {
 const alphaFolha = (theme: Parameters<typeof alphaDoVidro>[0]) =>
   Platform.OS === 'android' ? 1 : alphaDoVidro(theme, 'modal');
 
-export const Sheet = forwardRef<TrueSheet, Props>(function Sheet({ sizes = ['auto'], open, children, onDismiss, onDidPresent, onPresentError, scrollable, dismissible }, ref) {
+export const Sheet = forwardRef<TrueSheet, Props>(function Sheet({ sizes = ['auto'], open, children, onDismiss, onDidPresent, onPresentError, scrollable, dismissible, headerColor }, ref) {
   const { theme, rt } = useUnistyles();
   const reduzir = useReduceTransparency();
   const innerRef = useRef<TrueSheet>(null);
@@ -82,7 +84,7 @@ export const Sheet = forwardRef<TrueSheet, Props>(function Sheet({ sizes = ['aut
       // A alça sobe e ganha uma faixa própria: no padrão (16 dp do topo) ela caía em cima do título
       // de toda folha, que começa logo ali.
       grabberOptions={{ topMargin: 8, color: theme.tokens.text.muted }}
-      header={<View style={{ height: SHEET_HEADER }} />}
+      header={<View style={{ height: SHEET_HEADER, backgroundColor: headerColor, borderTopLeftRadius: theme.base.radius.xl, borderTopRightRadius: theme.base.radius.xl }} />}
       scrollable={scrollable}
       dismissible={dismissible}
       onDidPresent={onDidPresent}

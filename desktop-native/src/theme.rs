@@ -221,10 +221,48 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
     look
 }
 
+// A página do Assistente tem as cores que a pessoa escolheu nela; fora dela ninguém as vê.
+thread_local! { static PAGE: std::cell::RefCell<Option<std::sync::Arc<Look>>> = const { std::cell::RefCell::new(None) }; }
+
+fn page() -> Option<std::sync::Arc<Look>> { PAGE.with(|page| page.borrow().clone()) }
+
+/// O que se monta agora é da página do Assistente (`with_page`).
+pub fn in_page() -> bool { PAGE.with(|page| page.borrow().is_some()) }
+
+/// Monta `draw` com as cores da página do Assistente no lugar das do tema. Vale para a cor lida na montagem: o componente
+/// do kit, que lê o tema ao desenhar, recebe a cor pronta.
+pub fn with_page<R>(colors: &hangar_assistant_look::Colors, draw: impl FnOnce() -> R) -> R {
+    struct Restore(Option<std::sync::Arc<Look>>);
+    impl Drop for Restore {
+        fn drop(&mut self) { let before = self.0.take(); PAGE.with(|page| *page.borrow_mut() = before); }
+    }
+    let look = std::sync::Arc::new(page_look(colors));
+    let _restore = Restore(PAGE.with(|page| page.borrow_mut().replace(look)));
+    draw()
+}
+
+fn page_look(page: &hangar_assistant_look::Colors) -> Look {
+    let (bg, text, muted) = (page.background, page.text, page.muted);
+    let step = |t: f32| mix(bg, text, t);
+    let opaque = |color: u32| Some((color << 8) | 0xff);
+    let colors = Colors { dark: luminance(bg) < luminance(text), bg, chrome: bg, boxed: bg, inset: step(0.05), hover: step(0.08), bubble: step(0.08),
+        selected: step(0.12), elevated: step(0.06), raised: step(0.1), float_bg: bg, float_chrome: bg, float_boxed: bg, float_bubble: step(0.08),
+        text, muted, faint: muted, line: text, line_strong: text, accent: page.button, on_accent: page.button_text };
+    Look { colors, legacy: false, classic: false, neutral: false, border: opaque(page.border), border_strong: opaque(mix(bg, muted, 0.55)),
+        accent_soft: None, accent_text: Some(text), link: Some(text), glow: None, tab_text: None, logo_middle: None, logo_inner: None,
+        tab_active_background: None, tab_active_border: None, tab_background: None, tab_border: None,
+        composer_background: None, composer_border: None, input_background: None, code_background: None, code_text: None,
+        semantic: std::array::from_fn(|at| (at == State::Warning as usize).then_some(Semantic { color: page.warning, text: None, fill: None })), ..(*look()).clone() }
+}
+
+/// O fundo atrás das peças: um degrau mais escuro que elas.
+pub fn page_floor() -> Hsla { let c = colors(); rgb(if c.dark { mix(c.bg, 0x000000, 0.3) } else { mix(c.bg, c.text, 0.06) }).into() }
+
 type LookKey = (u64, &'static str, bool, Option<u32>, Option<u32>, bool);
 
 /// O tema ativo resolvido; refeito só quando muda tema, pasta de temas, modo, destaque ou Desktop.
 fn look() -> std::sync::Arc<Look> {
+    if let Some(page) = page() { return page; }
     let a = appearance::get();
     let dark = is_dark();
     look_for(&a, dark, chosen_accent(&a, dark), desktop_active().is_some())
@@ -250,7 +288,7 @@ fn theme_colors(dark: bool) -> Colors { look_for(&appearance::get(), dark, None,
 /// Desktop sem paleta (fora do ar, outro servidor, sem rice) desenha como Automático.
 fn desktop_active() -> Option<Colors> {
     let a = appearance::get();
-    if a.theme != ThemeMode::Desktop { return None; }
+    if a.theme != ThemeMode::Desktop || in_page() { return None; }
     let mut colors = desktop()?;
     if a.desktop_text == DesktopText::App {
         let app = theme_colors(colors.dark);
@@ -260,6 +298,7 @@ fn desktop_active() -> Option<Colors> {
 }
 
 pub fn is_dark() -> bool {
+    if let Some(page) = page() { return page.colors.dark; }
     match appearance::get().theme {
         ThemeMode::Dark => true,
         ThemeMode::Light => false,
@@ -489,7 +528,7 @@ fn hex(value: u32, alpha: f32) -> Hsla { Hsla::from(rgb(value)).alpha(alpha) }
 
 /// Tinta do modo atual já resolvida; o Desktop não tem tinta, a cor vem do papel de parede.
 fn tint_color() -> Option<(u32, f32)> {
-    if desktop_painting() { return None; }
+    if desktop_painting() || in_page() { return None; }
     let a = appearance::get();
     let dark = is_dark();
     let mode = a.colors(dark);
@@ -505,7 +544,7 @@ fn tinted(base: u32, alpha: f32) -> Hsla {
     hex(tint_color().map_or(base, |(t, strength)| mix(base, t, strength)), alpha)
 }
 
-fn mix(a: u32, b: u32, t: f32) -> u32 {
+pub(crate) fn mix(a: u32, b: u32, t: f32) -> u32 {
     let channel = |shift: u32| {
         let (x, y) = (((a >> shift) & 0xff) as f32, ((b >> shift) & 0xff) as f32);
         ((x + (y - x) * t).round() as u32) << shift

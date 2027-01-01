@@ -2099,11 +2099,11 @@ it('a aparência que mudou em outro lugar é relida; o arquivo quebrado diz a li
   await mount(); await boardShown();
   routes['GET /api/assistant/look'] = () => json(lookView({ rev: 'r2', error: { line: 4, message: 'vírgula sobrando' } }));
   await act(async () => applyAssistantEvent('casa', JSON.stringify({ messages_changed: false, open_cards: 0, look_rev: 'x2' })));
-  await until(() => expect(host.textContent).toContain(m.assistant_look_broken({ line: 4, error: 'vírgula sobrando' })));
+  await until(() => expect(host.textContent).toContain(m.assistant_look_broken({ line: 4, reason: 'vírgula sobrando' })));
   routes['POST /api/assistant/look/restore'] = () => json(lookView({ rev: 'r3' }));
   await tap(button(m.assistant_look_title()));
-  await tap(inSheet(m.assistant_look_use_last_good()));
-  await until(() => expect(button(m.assistant_look_use_last_good())).toBeUndefined());
+  await tap(inSheet(m.assistant_look_restore()));
+  await until(() => expect(button(m.assistant_look_restore())).toBeUndefined());
   expect(sent('/api/assistant/look/restore', 'POST')).toEqual([{ rev: 'r2' }]);
 });
 
