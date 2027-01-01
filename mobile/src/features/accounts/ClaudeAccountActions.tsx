@@ -110,7 +110,8 @@ export function ClaudeAccountActions({ server, credential, onChanged }: ClaudeAc
     {login ? <ClaudeAccountLogin server={server} label={credential.nome_natural} email={credential.login?.email} onComplete={onChanged} onClose={() => {
       setLogin(false);
       // Lida com a tentativa aberta, a conta vem sem estado do login: sem reler, ela pareceria desconectada.
-      if (credential.login?.loggedIn == null) void onChanged();
+      // A falha da releitura já aparece no topo de Contas.
+      if (credential.login?.loggedIn == null) void Promise.resolve(onChanged()).catch(() => {});
     }} /> : null}
   </View>;
 }
