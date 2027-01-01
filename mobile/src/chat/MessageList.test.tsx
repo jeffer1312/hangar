@@ -86,7 +86,7 @@ type ListProps = {
   alignItemsAtEnd?: boolean;
   maintainScrollAtEnd?: boolean;
   initialScrollAtEnd?: boolean;
-  maintainVisibleContentPosition?: boolean;
+  maintainVisibleContentPosition?: { data: boolean; size: boolean; anchor: string };
   nestedScrollEnabled?: boolean;
   recycleItems?: boolean;
   onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
@@ -467,7 +467,8 @@ it('defaults preservam acompanhamento e virtualização; nested scroll é opt-in
   expect(latestList().maintainScrollAtEnd).toBe(true);
   expect(latestList().onContentSizeChange).toBeUndefined();
   expect(latestList().initialScrollAtEnd).toBe(true);
-  expect(latestList().maintainVisibleContentPosition).toBe(true);
+  // A linha tocada não sai do lugar quando um grupo abre no meio da leitura.
+  expect(latestList().maintainVisibleContentPosition).toMatchObject({ data: true, size: true, anchor: 'start' });
   expect(latestList().recycleItems).toBe(false);
   expect(latestList().onStartReached).toBe(onLoadOlder);
 });
@@ -960,21 +961,32 @@ it('página antiga só com ferramentas escondidas pede a seguinte até chegar co
   expect(onLoadOlder).toHaveBeenCalledTimes(1);
 });
 
-it('o lugar do aviso de histórico não aparece nem some a cada página antiga', () => {
+it('o aviso de histórico guarda o lugar entre uma página e outra, com o mesmo conteúdo', () => {
   const talk = [event({ id: 'u2' })];
   const { root } = mount(createElement(MessageList, props(talk, { olderLoading: true })));
-  const draw = (extra: Partial<Props>) => act(() => root.render(createElement(MessageList, props(talk, extra))));
-  const header = () => latestList().ListHeaderComponent;
-  const loading = header();
-  expect(loading).toBeTruthy();
-  draw({ hasOlder: true, olderLoading: false });
-  // O mesmo bloco, com a mesma altura: só o conteúdo muda.
-  expect(header()?.type).toBe(loading?.type);
-  expect((header()?.props as { style?: unknown }).style).toEqual((loading?.props as { style?: unknown }).style);
-  draw({ hasOlder: true, olderLoading: true });
-  expect(header()?.type).toBe(loading?.type);
-  draw({ hasOlder: false, olderLoading: false });
-  expect(header()).toBeNull();
+  const header = (extra: Partial<Props>) => {
+    act(() => root.render(createElement(MessageList, props(talk, extra))));
+    const node = latestList().ListHeaderComponent;
+    return node ? mount(node).container.textContent : '';
+  };
+  const label = m.chat_carregando_historico();
+  expect(header({ hasOlder: true, olderLoading: true })).toContain(label);
+  expect(header({ hasOlder: true, olderLoading: false })).toContain(label);
+  expect(header({ hasOlder: true, olderLoading: false, olderFailed: 'failed' })).toContain(m.chat_historico_antigo());
+  expect(header({ hasOlder: false, olderLoading: false })).toBe('');
+});
+
+it('conversa que só passa da tela por causa do lugar do aviso pede a página antiga sozinha', () => {
+  vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => { run(0); return 0; });
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  list.geometry = { contentLength: 430, scroll: 30, scrollLength: 400 };
+  const onLoadOlder = vi.fn();
+  const talk = [event({ id: 'u2' })];
+  const { root } = mount(createElement(MessageList, props(talk, { onLoadOlder, olderLoading: true })));
+  const slot = latestList().ListHeaderComponent as ReactElement<{ onLayout: (e: unknown) => void }>;
+  slot.props.onLayout({ nativeEvent: { layout: { height: 44 } } });
+  act(() => root.render(createElement(MessageList, props(talk, { onLoadOlder, hasOlder: true }))));
+  expect(onLoadOlder).toHaveBeenCalledTimes(1);
 });
 
 it('o pulo para uma mensagem que ainda não chegou acontece quando ela chega', () => {

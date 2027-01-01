@@ -3870,6 +3870,8 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   enquanto há histórico por carregar.
 - **Sobreposição.** As mensagens entram acima sem medida, com a lista no fim. O `@legendapp/list` corrigiu isso para listas presas ao fim na 3.9.2
   (#597), e o cabeçalho que muda de altura na 3.10.0 (#607); o app estava na 3.7.3.
+- **Âncora explícita.** A 3.10.0 passou a segurar a última linha à vista nas listas presas ao fim. Lendo longe do fim, um grupo de ferramentas
+  aberto subiria e sairia do lugar; por isso a conversa passa `anchor: 'start'`.
 - **Sem prova ainda.** A causa da sobreposição vem do vídeo e das notas da biblioteca. O resultado não foi visto em aparelho.
 
 ## Conversa que abre com o servidor reiniciando (29/12/2026)

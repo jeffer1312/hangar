@@ -79,6 +79,9 @@ const RowLiveContext = createContext<RowLive>({ letteredId: null, working: false
 // A linha ao vivo e o trecho em que ela mora. Contexto próprio: a ação que troca redesenha só esse trecho.
 const WorkContext = createContext<{ host: string; work: Work } | null>(null);
 
+// Sem `anchor`, a lista presa ao fim segura a última linha à vista, e um grupo aberto no meio da leitura subia e saía do lugar.
+const KEEP_FIRST_VISIBLE = { data: true, size: true, anchor: 'start' } as const;
+
 function FoldGroup({ id, ...props }: Omit<ComponentProps<typeof ToolGroup>, 'work'> & { id: string }) {
   const live = useContext(WorkContext);
   return <ToolGroup {...props} work={live?.host === id ? live.work : undefined} />;
@@ -806,6 +809,7 @@ export function MessageList({
   }, [serverId, sessionName]);
   // A lista só pede a parte antiga ao rolar: não pede quando a conversa não enche a tela, nem de novo quando a página que
   // chegou só tinha ferramentas escondidas (servidor que não resume) e a leitura segue no alto.
+  const olderSlotHeight = useRef(0);
   const olderPage = useRef<{ loading: boolean; top?: string }>({ loading: false });
   useEffect(() => {
     const top = data[0]?.id;
@@ -816,7 +820,8 @@ export function MessageList({
     const frame = requestAnimationFrame(() => {
       const state = lista.current?.getState?.();
       if (!state || !(state.scrollLength > 0)) return;
-      if (state.contentLength <= state.scrollLength || (nothingNew && state.scroll < state.scrollLength)) onLoadOlder();
+      // O lugar vazio do aviso não conta: por ele a conversa que cabe na tela pareceria cheia.
+      if (state.contentLength - olderSlotHeight.current <= state.scrollLength || (nothingNew && state.scroll < state.scrollLength)) onLoadOlder();
     });
     return () => cancelAnimationFrame(frame);
   }, [data, hasOlder, olderLoading, olderFailed, onLoadOlder]);
@@ -860,7 +865,7 @@ export function MessageList({
       alignItemsAtEnd={alignItemsAtEnd}
       initialScrollAtEnd
       maintainScrollAtEnd={!toolGroupPaused}
-      maintainVisibleContentPosition
+      maintainVisibleContentPosition={KEEP_FIRST_VISIBLE}
       keyboardShouldPersistTaps="handled"
       // Android: o toque longo que seleciona texto foca o TextView, e o ScrollView do RN rolava até
       // ele (requestChildFocus → scrollToChild); numa resposta mais alta que a tela a lista pulava
@@ -875,19 +880,20 @@ export function MessageList({
       // O histórico antigo carrega pelo topo: o aviso da falha fica lá, não perto do composer.
       // O lugar do aviso fica enquanto há o que carregar: entrando e saindo a cada página, ele empurrava a conversa.
       ListHeaderComponent={
-        olderFailed === 'failed' && !olderLoading ? (
+        olderLoading || (hasOlder && !olderFailed) ? (
+          <View style={styles.olderLoading} onLayout={(e) => { olderSlotHeight.current = e.nativeEvent.layout.height; }}
+            accessibilityElementsHidden={!olderLoading} importantForAccessibility={olderLoading ? 'auto' : 'no-hide-descendants'}>
+            <View style={[styles.olderLine, !olderLoading && styles.olderIdle]}>
+              <ActivityIndicator size="small" animating={!!olderLoading} hidesWhenStopped={false} />
+              <Text style={styles.notice}>{m.chat_carregando_historico()}</Text>
+            </View>
+          </View>
+        ) : olderFailed === 'failed' ? (
           <Text style={styles.gap} onPress={onLoadOlder} accessibilityRole="button">
             {m.chat_historico_antigo()}
           </Text>
-        ) : olderFailed === 'unjoinable' && !olderLoading ? (
+        ) : olderFailed === 'unjoinable' ? (
           <Text style={styles.gap}>{m.chat_sem_historico_anterior()}</Text>
-        ) : olderLoading || hasOlder ? (
-          <View style={styles.olderLoading}>
-            {olderLoading ? <>
-              <ActivityIndicator size="small" />
-              <Text style={styles.notice}>{m.chat_carregando_historico()}</Text>
-            </> : null}
-          </View>
         ) : null
       }
       ListFooterComponent={
@@ -1032,7 +1038,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.base.text.xs,
     color: theme.tokens.status.warning,
     textAlign: 'center',
-    paddingVertical: theme.base.space[1],
     minHeight: 44,
     lineHeight: 44,
   },
@@ -1043,12 +1048,16 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.base.space[1],
   },
   olderLoading: {
+    justifyContent: 'center',
+    minHeight: 44,
+  },
+  olderLine: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: theme.base.space[2],
-    minHeight: 44,
   },
+  olderIdle: { opacity: 0 },
   handoff: {
     gap: theme.base.space[1],
     paddingVertical: theme.base.space[2],
