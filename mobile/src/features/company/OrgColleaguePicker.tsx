@@ -175,7 +175,8 @@ export function OrgColleaguePicker({ server, sessionName, kind, level = 'view', 
   };
 
   return (
-    <KeyboardAvoidingView behavior="padding" automaticOffset>
+    // No convite de par, a rolagem da folha já abre o espaço do teclado; aqui ele contaria duas vezes.
+    <KeyboardAvoidingView behavior="padding" automaticOffset enabled={kind !== 'pair'}>
       <View style={[styles.box, { borderColor: theme.tokens.border.default }]}>
       <Text style={[styles.title, { color: theme.tokens.text.primary }]}>{m.company_share_colleagues()}</Text>
       {orgs.length > 1 ? (

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   cancelPairAccessRequest, checkExternalPairs, declinePairAccess, distinctPeople, errorText, pairChipGroups, pairExternals, pairShownName, personName,
@@ -152,7 +152,7 @@ function PairAccessSheet({ open, serverId, name, pair: livePair, people: livePeo
   if (!pair && people) {
     return (
       <Sheet open={open} sizes={['auto', 'large']} onDismiss={onClose} scrollable>
-        <View style={styles.sheet}>
+        <ScrollView contentContainerStyle={styles.sheet}>
           <Text style={[styles.title, { color: theme.tokens.text.primary }]} accessibilityRole="header">{m.pair_people_title()}</Text>
           {people.map((p) => (
             <Pressable key={pairKey(p)} accessibilityRole="button" accessibilityLabel={m.pair_access_title({ dono: pairShownName(p) })}
@@ -166,7 +166,7 @@ function PairAccessSheet({ open, serverId, name, pair: livePair, people: livePeo
               <Icon name="ChevronRight" size={16} color={theme.tokens.text.muted} />
             </Pressable>
           ))}
-        </View>
+        </ScrollView>
       </Sheet>
     );
   }

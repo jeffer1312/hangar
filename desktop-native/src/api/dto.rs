@@ -698,6 +698,9 @@ pub fn read_events(list: &Value) -> Option<Vec<ChatEvent>> {
 /// O que o desktop tira de uma mensagem; o formato em si é o do `hangar-api`.
 pub trait ChatEventExt {
     fn queued(&self) -> bool;
+    /// Não marca posição no transcript: a fila e a nota local não são dele, e os outros ids ele repete em linhas novas
+    /// (`UNANCHORED_ID` do core).
+    fn unanchored(&self) -> bool;
     fn body(&self) -> String;
     /// Skill de um notice `skill_loaded`; sem `name` em texto fica sem skill, sem derrubar a mensagem.
     fn loaded_skill(&self) -> Option<SkillLoaded>;
@@ -707,6 +710,9 @@ pub trait ChatEventExt {
 
 impl ChatEventExt for ChatEvent {
     fn queued(&self) -> bool { self.id.starts_with("queued-") }
+    fn unanchored(&self) -> bool {
+        ["queued-", "local-", "held:", "delivery:", "repl-eval:"].iter().any(|prefix| self.id.starts_with(prefix))
+    }
     fn body(&self) -> String {
         self.text.clone().or_else(|| self.result.clone()).unwrap_or_else(|| {
             self.tool_input.as_ref().map(|v| serde_json::to_string_pretty(v).unwrap_or_default()).unwrap_or_default()

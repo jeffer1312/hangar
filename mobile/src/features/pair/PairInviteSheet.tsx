@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, Share, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Share, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Clipboard from 'expo-clipboard';
 import { createPairInvite, type PairLevel, type Server } from '@hangar/core';
@@ -110,7 +110,7 @@ export function PairInviteSheet({ target, onClose }: { target: PairTarget | null
 
   return (
     <Sheet open={!!target} sizes={['auto', 'large']} onDismiss={onClose} scrollable>
-      <View style={styles.inner}>
+      <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.inner}>
         <Text style={[styles.titulo, { color: theme.tokens.text.primary }]} accessibilityRole="header">
           {m.native_par_titulo_sessao({ sessao: target?.name ?? '' })}
         </Text>
@@ -153,7 +153,7 @@ export function PairInviteSheet({ target, onClose }: { target: PairTarget | null
             )}
           </>
         )}
-      </View>
+      </ScrollView>
     </Sheet>
   );
 }

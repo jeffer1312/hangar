@@ -493,6 +493,30 @@ impl Chat {
         self.restore_live(live);
     }
 
+    /// O evento mais antigo da tela que marca posição no transcript: a página anterior é pedida e emendada por ele.
+    pub fn page_seam(&self) -> Option<&ChatEvent> { self.events.iter().find(|e| !e.unanchored()) }
+
+    /// A página anterior, que termina na emenda (`page_seam`), entra antes dela e traz algo que a tela não tem. Vazia também
+    /// serve: é o começo da conversa.
+    pub fn older_page_fits(&self, page: &[ChatEvent]) -> bool {
+        let Some((seam, older)) = page.split_last() else { return false };
+        self.index.contains_key(&seam.id) && (older.is_empty() || older.iter().any(|e| !self.index.contains_key(&e.id)))
+    }
+
+    /// Põe a página anterior antes da emenda, o último evento dela. O que já está na tela fica como está: refazer a conversa
+    /// toda a cada página trava a tela numa conversa longa.
+    pub fn prepend_page(&mut self, mut page: Vec<ChatEvent>) -> MergeResult {
+        let Some(at) = page.pop().and_then(|seam| self.index.get(&seam.id).copied()) else { return MergeResult::Unchanged };
+        // Os eventos do transcript logo antes da emenda, sem cursor próprio, também são mais novos que o resto da página.
+        let at = self.events[..at].iter().rposition(|e| e.queued() || e.id.starts_with("local-")).map_or(0, |local| local + 1);
+        page.retain(|e| !self.removed.contains(&e.id) && !self.index.contains_key(&e.id));
+        if page.is_empty() { return MergeResult::Unchanged; }
+        self.events.splice(at..at, page);
+        self.reindex();
+        self.changed_at(at);
+        MergeResult::Events
+    }
+
     /// Confere se a página recebida compartilha ao menos um evento com o histórico atual em tela.
     pub fn overlaps_history(&self, history: &[ChatEvent]) -> bool {
         history.iter().any(|e| self.index.contains_key(&e.id))
@@ -867,6 +891,24 @@ mod tests {
 
     fn event(kind: &str, id: &str, text: &str) -> ChatEvent {
         ChatEvent { kind: kind.into(), id: id.into(), text: Some(text.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn an_older_page_goes_in_before_its_seam_and_keeps_the_rest_of_the_screen() {
+        let mut chat = Chat::default();
+        for id in ["queued-1", "held:x", "c", "d"] { chat.apply(event("user_msg", id, id)); }
+        let seam = chat.page_seam().cloned().unwrap();
+        assert_eq!(seam.id, "c", "a bolha da fila não existe no transcript, e a retida se repete nele");
+        let page = vec![event("user_msg", "a", "1"), event("assistant_msg", "b", "2"), event("user_msg", "held:x", "held:x"), seam.clone()];
+        assert!(chat.older_page_fits(&page));
+        chat.take_unsynced();
+        assert_eq!(chat.prepend_page(page.clone()), MergeResult::Events);
+        let ids: Vec<&str> = chat.events.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["queued-1", "a", "b", "held:x", "c", "d"]);
+        assert_eq!(chat.peek_unsynced(), 1, "as linhas se refazem a partir da página");
+        assert!(!chat.older_page_fits(&page), "só com o que a tela já tem");
+        assert!(chat.older_page_fits(std::slice::from_ref(&seam)), "começo da conversa");
+        assert!(!chat.older_page_fits(&[event("user_msg", "z", "z"), event("user_msg", "sumiu", "s")]), "sem a emenda");
     }
 
     #[test]
