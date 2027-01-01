@@ -1,5 +1,5 @@
 //! As variáveis que acompanham o comando: só as que mudam compilação ou teste, e nunca uma com cara de senha.
-const PREFIXES: [&str; 6] = ["CARGO_", "RUST_", "NEXTEST_", "PROPTEST_", "INSTA_", "LC_"];
+const PREFIXES: [&str; 5] = ["CARGO_", "RUST_", "NEXTEST_", "PROPTEST_", "LC_"];
 const NAMES: [&str; 9] = ["TZ", "RUSTFLAGS", "RUSTDOCFLAGS", "CI", "LANG", "CLAUDECODE", "CP_SESSION_NAME", "HANGAR_TEST_TIMEOUT", "HANGAR_CHECK_AUTORIZADO"];
 /// Falam das pastas, dos programas ou do tamanho desta máquina.
 const HERE: [&str; 8] = ["CARGO_BUILD_JOBS", "CARGO_HOME", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "CARGO_BUILD_RUSTC_WRAPPER",
@@ -23,9 +23,10 @@ pub fn select(vars: impl Iterator<Item = (String, String)>) -> Vec<(String, Stri
 
 /// O próprio shell muda.
 const SHELL: [&str; 8] = ["PATH", "PWD", "OLDPWD", "SHLVL", "_", "TERM", "COLUMNS", "LINES"];
-/// Mudam o resultado mesmo que o projeto não as cite: quem as lê é o compilador ou uma dependência.
+/// Mudam o resultado mesmo que o projeto não as cite: quem as lê é o compilador ou uma dependência. O `insta` grava
+/// arquivos do projeto, que não voltam de lá.
 const ALWAYS_READ: [&str; 8] = ["HOME", "CC", "CXX", "AR", "CFLAGS", "CXXFLAGS", "LDFLAGS", "DATABASE_URL"];
-const ALWAYS_READ_PREFIXES: [&str; 6] = ["XDG_", "RUSTC", "SQLX_", "LD_", "PKG_CONFIG", "OPENSSL_"];
+const ALWAYS_READ_PREFIXES: [&str; 7] = ["INSTA_", "XDG_", "RUSTC", "SQLX_", "LD_", "PKG_CONFIG", "OPENSSL_"];
 
 /// A variável posta para este comando (diferente em algum ambiente de `bases`) que não iria: o teste que depende dela
 /// passaria lá sem testar nada. `read`: o projeto a cita.

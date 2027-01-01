@@ -88,24 +88,29 @@ fn prepare(machine: &str, argv: &[String]) -> Result<Outgoing, String> {
     })
 }
 
-/// Os ambientes com que nasceram os shells acima deste processo, até o primeiro programa que não é shell nem só passa o
-/// comando adiante (o agente ou o terminal). Sem shell no meio, vale o desse programa.
+/// Os ambientes com que nasceram o primeiro processo acima e os shells até o agente ou o terminal, que é o primeiro
+/// programa depois de um shell que não só passa o comando adiante. Sem conseguir ler, a base é vazia e a dúvida fica aqui.
 #[cfg(target_os = "linux")]
 fn shells_above() -> Vec<Vec<(String, String)>> {
     const SHELLS: [&str; 7] = ["bash", "dash", "fish", "ksh", "nu", "sh", "zsh"];
     const PASSES: [&str; 14] = ["env", "ionice", "just", "make", "nice", "nohup", "rtk", "script", "setsid", "stdbuf", "strace", "time", "timeout", "xargs"];
-    let (mut pid, mut found) = (std::os::unix::process::parent_id(), Vec::new());
-    while pid > 1 {
+    let (mut pid, mut found, mut inside_shell) = (std::os::unix::process::parent_id(), Vec::new(), false);
+    while pid > 0 {
         let (Ok(raw), Ok(stat)) = (std::fs::read(format!("/proc/{pid}/environ")), std::fs::read_to_string(format!("/proc/{pid}/stat"))) else { break };
         // `pid (nome) estado pai …`, e o nome pode ter espaço e parêntese.
         let Some((name, rest)) = stat.split_once('(').and_then(|(_, rest)| rest.rsplit_once(')')) else { break };
-        let (shell, passes) = (SHELLS.contains(&name), PASSES.contains(&name));
-        if shell || (!passes && found.is_empty()) {
+        // Um script leva o nome do arquivo dele; o executável é que diz que é um shell.
+        let program = std::fs::read_link(format!("/proc/{pid}/exe")).ok().and_then(|exe| Some(exe.file_name()?.to_string_lossy().into_owned()));
+        let program = program.as_deref().unwrap_or(name);
+        let shell = SHELLS.contains(&program);
+        if inside_shell && !shell && !PASSES.contains(&program) { return found; }
+        inside_shell |= shell;
+        if shell || found.is_empty() {
             found.push(String::from_utf8_lossy(&raw).split('\0').filter_map(|pair| pair.split_once('=')).map(|(name, value)| (name.to_owned(), value.to_owned())).collect());
         }
-        if !shell && !passes { break; }
         pid = rest.split_whitespace().nth(1).and_then(|pid| pid.parse().ok()).unwrap_or(0);
     }
+    if found.is_empty() { found.push(Vec::new()); }
     found
 }
 #[cfg(not(target_os = "linux"))]
