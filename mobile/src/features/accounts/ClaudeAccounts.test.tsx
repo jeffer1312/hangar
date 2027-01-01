@@ -174,6 +174,15 @@ describe('ClaudeAccountActions', () => {
     expect(calls.start).toHaveBeenCalledExactlyOnceWith(server, 'Natural'); expect(calls.logout).not.toHaveBeenCalled();
   });
 
+  it('cancelar com o estado do login desconhecido relê a conta', async () => {
+    const { root, container } = mount(); const changed = vi.fn();
+    await act(async () => root.render(createElement(ClaudeAccountActions, { server, credential: { ...credential,
+      login: { estado: 'indisponivel', loggedIn: null } }, onChanged: changed })));
+    await click(container, m.contas_entrar());
+    await click(container, m.comum_cancelar());
+    expect(calls.cancel).toHaveBeenCalledWith(server, 'Natural'); expect(changed).toHaveBeenCalledTimes(1);
+  });
+
   it.each([undefined, FIXED_NOW_S + 86400])('cota expirada permite renovar com prazo de refresh %s sem exigir logout', async refreshExpiresAt => {
     const { root, container } = mount();
     await act(async () => root.render(createElement(ClaudeAccountActions, { server, credential: { ...credential,
