@@ -1435,7 +1435,7 @@ fn has_git_component(path: &Path) -> bool {
     })
 }
 
-fn is_sensitive_dir_name(normalized: &str) -> bool {
+pub(crate) fn is_sensitive_dir_name(normalized: &str) -> bool {
     SENSITIVE_DIRS.contains(&normalized)
         || SENSITIVE_DIR_PREFIXES.iter().any(|prefix| normalized.starts_with(prefix))
 }

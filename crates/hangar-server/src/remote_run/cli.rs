@@ -63,9 +63,11 @@ fn prepare(machine: &str, argv: &[String]) -> Result<Outgoing, String> {
     let tool = eligible::portable(argv).map_err(|stay| stay.to_string())?;
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
     let vars: Vec<(String, String)> = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
-    if let Some(name) = parent_vars().and_then(|parent| carried::left_behind(&vars, &parent)) { return Err(format!("a variável {name} não vai para outra máquina")); }
     let root = git::root_of(&cwd).map_err(|error| error.detail)?;
     if let Some(stay) = eligible::outside_path(argv, &root) { return Err(stay.to_string()); }
+    if let Some(name) = carried::left_behind(&vars, &session_vars(), |name| reads(&root, name)) { return Err(format!("a variável {name} não vai para outra máquina")); }
+    let cargo_home = std::env::var_os("CARGO_HOME").map_or_else(|| std::env::home_dir().unwrap_or_default().join(".cargo"), PathBuf::from);
+    if let Some(stay) = eligible::outside_config(&cargo_home, &root) { return Err(stay.to_string()); }
     git::check(&root).map_err(|error| error.detail)?;
     let folder = tool.folder(&root, &cwd);
     if let Some(stay) = eligible::outside_package(&metadata(argv, &folder)?, &root) { return Err(stay.to_string()); }
@@ -86,14 +88,32 @@ fn prepare(machine: &str, argv: &[String]) -> Result<Outgoing, String> {
     })
 }
 
-/// As variáveis com que nasceu quem chamou: o que falta nelas foi posto para este comando.
+/// O ambiente com que a sessão do Hangar abriu ou, fora de uma, o do processo mais antigo acima deste. Não o do pai: um
+/// `timeout` ou um script no meio já nasce com a variável posta para o comando.
 #[cfg(target_os = "linux")]
-fn parent_vars() -> Option<Vec<(String, String)>> {
-    let raw = std::fs::read(format!("/proc/{}/environ", std::os::unix::process::parent_id())).ok()?;
-    Some(String::from_utf8_lossy(&raw).split('\0').filter_map(|pair| pair.split_once('=')).map(|(name, value)| (name.to_owned(), value.to_owned())).collect())
+fn session_vars() -> Vec<(String, String)> {
+    let key = std::env::var("CP_SESSION_KEY").ok();
+    let (mut pid, mut base) = (std::os::unix::process::parent_id(), Vec::new());
+    while pid > 1 {
+        let (Ok(raw), Ok(stat)) = (std::fs::read(format!("/proc/{pid}/environ")), std::fs::read_to_string(format!("/proc/{pid}/stat"))) else { break };
+        let vars: Vec<(String, String)> = String::from_utf8_lossy(&raw).split('\0').filter_map(|pair| pair.split_once('='))
+            .map(|(name, value)| (name.to_owned(), value.to_owned())).collect();
+        if key.as_ref().is_some_and(|key| !vars.iter().any(|(name, value)| name == "CP_SESSION_KEY" && value == key)) { break; }
+        base = vars;
+        // O nome do programa vem entre parênteses e pode ter espaço; o pai é o segundo campo depois dele.
+        pid = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)?.parse().ok()).unwrap_or(0);
+    }
+    base
 }
 #[cfg(not(target_os = "linux"))]
-fn parent_vars() -> Option<Vec<(String, String)>> { None }
+fn session_vars() -> Vec<(String, String)> { Vec::new() }
+
+/// O projeto cita a variável. Procura que falhou conta como citada.
+fn reads(root: &Path, name: &str) -> bool {
+    let found = std::process::Command::new("git").arg("-C").arg(root).args(["grep", "-qwF", "--untracked", "-e", name, "--", "*.rs", "*.toml"])
+        .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    !found.is_ok_and(|status| status.code() == Some(1))
+}
 
 /// O `cargo metadata` do mesmo projeto que o comando compila.
 fn metadata(argv: &[String], folder: &Path) -> Result<Value, String> {

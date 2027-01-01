@@ -6,8 +6,9 @@ use crate::git::{FAILED, GitManifest, Result, VERIFY_FAILED, check_chain, fail, 
 
 /// O commit da origem no último pacote, que ela ainda tem: o próximo não leva de novo os que não foram publicados.
 const LAST: &str = "refs/hangar/copy/last";
-/// Commits oferecidos a quem monta o pacote, dos mais novos para os mais velhos.
+/// Oferecidos a quem monta o pacote: pontas de branch e commits recentes, porque a origem pode estar atrasada.
 const TIPS: &str = "--count=200";
+const RECENT: &str = "--max-count=1000";
 
 /// Cria `dest` a partir de `source`, um repositório desta máquina, com o `origin` de verdade.
 pub fn create(source: &Path, dest: &Path) -> Result<()> {
@@ -33,8 +34,9 @@ pub fn refresh(source: &Path, copy: &Path) -> Result<()> {
 /// Os commits que a cópia tem, para o `export_from` da origem.
 pub fn tips(copy: &Path) -> Result<Vec<String>> {
     let list = git_ok(copy, &["for-each-ref", "--sort=-committerdate", TIPS, "--format=%(objectname)", "refs/remotes/origin", LAST])?;
+    let recent = git_ok(copy, &["rev-list", RECENT, "--remotes=origin"])?;
     let mut seen = std::collections::HashSet::new();
-    Ok(list.lines().filter(|sha| seen.insert(*sha)).map(str::to_owned).collect())
+    Ok(list.lines().chain(recent.lines()).filter(|sha| seen.insert(*sha)).map(str::to_owned).collect())
 }
 
 /// O que sobra na cópia além do retrato.
@@ -163,6 +165,21 @@ mod tests {
         assert!(copy.join("target/x").exists() && !copy.join("cache/x").exists());
         case.send("quatro", Leftovers::Only(&[]));
         assert!(!copy.join("target").exists());
+    }
+
+    #[test]
+    fn an_origin_that_has_not_fetched_yet_still_sends() {
+        let case = Case::new();
+        sh(case.dir.path(), &["clone", "-q", "origin.git", "other"]);
+        let other = case.at("other");
+        fs::write(other.join("new.rs"), "novo").unwrap();
+        sh(&other, &["add", "new.rs"]);
+        sh(&other, &["commit", "-qm", "novo"]);
+        sh(&other, &["push", "-q", "origin", "main"]);
+        sh(&case.at("there"), &["fetch", "-q"]);
+        refresh(&case.at("there"), &case.at("copies/app")).unwrap();
+        case.send("um", BUILD);
+        assert!(!case.at("copies/app/new.rs").exists());
     }
 
     #[test]

@@ -28,6 +28,7 @@ pub enum Stay {
     Subcommand(String),
     Flag(String),
     OutsidePath(String),
+    OutsideConfig(String),
 }
 
 impl std::fmt::Display for Stay {
@@ -36,6 +37,7 @@ impl std::fmt::Display for Stay {
             Self::Program => f.write_str("só o cargo roda em outra máquina"),
             Self::Subcommand(name) => write!(f, "`cargo {name}` depende desta máquina"),
             Self::Flag(flag) => write!(f, "`{flag}` depende desta máquina"),
+            Self::OutsideConfig(path) => write!(f, "{path} muda o resultado e não vai para outra máquina"),
             Self::OutsidePath(path) => write!(f, "{path} fica fora do projeto"),
         }
     }
@@ -100,6 +102,39 @@ pub fn outside_package(metadata: &Value, root: &Path) -> Option<Stay> {
         .find(|manifest| !Path::new(manifest).starts_with(root)).map(|manifest| Stay::OutsidePath(manifest.to_owned()))
 }
 
+/// Configuração do cargo de fora do checkout que muda o resultado, e que a outra máquina não tem.
+pub fn outside_config(cargo_home: &Path, root: &Path) -> Option<Stay> {
+    let above = root.ancestors().skip(1).map(|folder| folder.join(".cargo"));
+    std::iter::once(cargo_home.to_owned()).chain(above).flat_map(|folder| [folder.join("config.toml"), folder.join("config")]).find(|path| {
+        match std::fs::read_to_string(path) {
+            Ok(text) => text.parse::<toml::Table>().map_or(true, |config| changes_result(&config)),
+            Err(error) => !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
+        }
+    }).map(|path| Stay::OutsideConfig(path.to_string_lossy().into_owned()))
+}
+
+/// Só o que fala de rede, de tela, de pastas ou do programa que liga o executável não muda.
+fn changes_result(config: &toml::Table) -> bool {
+    const HARMLESS: [&str; 10] = ["alias", "cache", "cargo-new", "credential-alias", "future-incompat-report", "http", "install", "net", "registry", "term"];
+    const HARMLESS_BUILD: [&str; 6] = ["build-dir", "incremental", "jobs", "rustc-wrapper", "rustc-workspace-wrapper", "target-dir"];
+    let only_links = |flags: &toml::Value| {
+        let flags: Vec<&str> = match flags {
+            toml::Value::String(text) => text.split_whitespace().collect(),
+            toml::Value::Array(list) => list.iter().filter_map(toml::Value::as_str).collect(),
+            _ => return false,
+        };
+        flags.iter().all(|flag| *flag == "-C" || flag.trim_start_matches("-C").starts_with("link-arg") || flag.trim_start_matches("-C").starts_with("linker"))
+    };
+    let links = |table: &toml::Value, harmless: &[&str]| table.as_table().is_some_and(|table| {
+        table.iter().all(|(key, value)| harmless.contains(&key.as_str()) || (key == "rustflags" && only_links(value)))
+    });
+    !config.iter().all(|(key, value)| match key.as_str() {
+        "build" => links(value, &HARMLESS_BUILD),
+        "target" => value.as_table().is_some_and(|targets| targets.values().all(|target| links(target, &["linker"]))),
+        key => HARMLESS.contains(&key),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +153,29 @@ mod tests {
             "cargo test --no-run", "cargo check --config=/x", "bash -c x", "/tmp/scripts/cargo-pinned test", "a/../../scripts/cargo-pinned test"] {
             assert!(of(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn cargo_settings_outside_the_project_keep_it_here_only_when_they_change_the_result() {
+        let home = tempfile::tempdir().unwrap();
+        let (cargo, root) = (home.path().join(".cargo"), home.path().join("work/app"));
+        std::fs::create_dir_all(&cargo).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(outside_config(&cargo, &root).is_none());
+        for (text, stays) in [
+            ("[net]\ngit-fetch-with-cli = true\n[build]\njobs = 4\n", false),
+            ("[target.x86_64-unknown-linux-gnu]\nlinker = \"clang\"\nrustflags = [\"-C\", \"link-arg=-fuse-ld=mold\"]\n", false),
+            ("[build]\nrustflags = [\"-D\", \"warnings\"]\n", true),
+            ("[env]\nRUN_DB_TESTS = \"1\"\n", true),
+            ("isto não é toml", true),
+        ] {
+            std::fs::write(cargo.join("config.toml"), text).unwrap();
+            assert_eq!(outside_config(&cargo, &root).is_some(), stays, "{text}");
+        }
+        std::fs::remove_file(cargo.join("config.toml")).unwrap();
+        std::fs::create_dir_all(home.path().join("work/.cargo")).unwrap();
+        std::fs::write(home.path().join("work/.cargo/config.toml"), "[build]\ntarget = \"wasm32-wasip1\"\n").unwrap();
+        assert!(outside_config(&cargo, &root).is_some());
     }
 
     #[test]

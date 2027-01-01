@@ -21,16 +21,19 @@ pub fn select(vars: impl Iterator<Item = (String, String)>) -> Vec<(String, Stri
     chosen
 }
 
-/// O que o shell e os agentes mudam sozinhos.
-const SHELL: [&str; 11] = ["PATH", "PWD", "OLDPWD", "SHLVL", "_", "TERM", "COLORTERM", "GIT_EDITOR", "COLUMNS", "LINES", "COREPACK_ENABLE_AUTO_PIN"];
-const AGENT: [&str; 6] = ["CLAUDE", "CODEX_", "TMUX", "CP_", "HANGAR_", "OTEL_"];
+/// O que o shell, o desktop e os agentes põem sozinhos.
+const AMBIENT: [&str; 20] = ["PATH", "PWD", "OLDPWD", "SHLVL", "_", "TERM", "COLORTERM", "COLUMNS", "LINES", "HOME", "USER", "LOGNAME", "SHELL",
+    "EDITOR", "VISUAL", "PAGER", "GIT_EDITOR", "DISPLAY", "WAYLAND_DISPLAY", "COREPACK_ENABLE_AUTO_PIN"];
+const AMBIENT_PREFIXES: [&str; 8] = ["CLAUDE_CODE_", "CODEX_", "OTEL_", "TMUX", "XDG_", "SSH_", "KITTY_", "DBUS_"];
 
-/// A variável posta para este comando que não iria: o teste que depende dela passaria lá sem testar nada.
-pub fn left_behind(mine: &[(String, String)], parent: &[(String, String)]) -> Option<String> {
-    mine.iter().find(|pair| {
-        let (name, value) = (pair.0.as_str(), &pair.1);
+/// A variável posta depois que a sessão abriu (`base`), que o projeto lê (`read`) e que não iria: o teste que depende
+/// dela passaria lá sem testar nada.
+pub fn left_behind(mine: &[(String, String)], base: &[(String, String)], read: impl Fn(&str) -> bool) -> Option<String> {
+    mine.iter().filter(|pair| !base.contains(pair)).find(|(name, value)| {
+        let name = name.as_str();
         let sent = travels(name) && !with_password(value);
-        !parent.contains(pair) && !sent && !HERE.contains(&name) && !SHELL.contains(&name) && !AGENT.iter().any(|prefix| name.starts_with(prefix))
+        let ambient = HERE.contains(&name) || AMBIENT.contains(&name) || AMBIENT_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
+        !sent && !ambient && read(name)
     }).map(|(name, _)| name.clone())
 }
 
@@ -47,13 +50,14 @@ mod tests {
     #[test]
     fn a_variable_set_for_the_command_that_would_not_travel_keeps_it_here() {
         let vars = |list: &[(&str, &str)]| list.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect::<Vec<_>>();
-        let parent = vars(&[("HOME", "/h"), ("EDITOR", "vi"), ("DB", "a")]);
-        let with = |name: &str, value: &str| [parent.clone(), vars(&[(name, value)])].concat();
-        for (name, value) in [("RUST_LOG", "debug"), ("PWD", "/h/app"), ("CLAUDECODE", "1"), ("CARGO_BUILD_JOBS", "2")] {
-            assert_eq!(left_behind(&with(name, value), &parent), None, "{name}");
+        let base = vars(&[("CP_SESSION_KEY", "k"), ("DB", "a")]);
+        let with = |name: &str, value: &str| [base.clone(), vars(&[(name, value)])].concat();
+        let read = |name: &str| name != "FNM_DIR";
+        for (name, value) in [("RUST_LOG", "debug"), ("PWD", "/h/app"), ("CLAUDECODE", "1"), ("CARGO_BUILD_JOBS", "2"), ("FNM_DIR", "/h/fnm")] {
+            assert_eq!(left_behind(&with(name, value), &base, read), None, "{name}");
         }
-        for (name, value) in [("RUN_DB_TESTS", "1"), ("DB", "b"), ("CARGO_REGISTRY_TOKEN", "x"), ("CARGO_HTTP_PROXY", "http://a:b@p")] {
-            assert_eq!(left_behind(&with(name, value), &parent).as_deref(), Some(name));
+        for (name, value) in [("RUN_DB_TESTS", "1"), ("HANGAR_CANO_BIN", "/x"), ("DB", "b"), ("CARGO_REGISTRY_TOKEN", "x"), ("CARGO_HTTP_PROXY", "http://a:b@p")] {
+            assert_eq!(left_behind(&with(name, value), &base, read).as_deref(), Some(name));
         }
     }
 

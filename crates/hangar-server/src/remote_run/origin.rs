@@ -134,8 +134,10 @@ async fn copy_ready(st: &AppState, machine: &str, id: &str) -> Result<Option<Vec
 
 /// Arquivo novo que não sai desta máquina, mesmo fora do `.gitignore`.
 fn secret_file(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-    !["example", "sample", "template"].iter().any(|end| name.ends_with(end)) && crate::remote_fs::is_sensitive_filename(&name)
+    let path = path.to_ascii_lowercase();
+    let (folders, name) = path.rsplit_once('/').unwrap_or(("", &path));
+    folders.split('/').any(crate::remote_fs::is_sensitive_dir_name)
+        || (!["example", "sample", "template"].iter().any(|end| name.ends_with(end)) && crate::remote_fs::is_sensitive_filename(name))
 }
 
 fn pack(root: &Path, id: &str, folder: &Path, have: &[String]) -> Result<(Vec<u8>, Package), OpenError> {
@@ -175,7 +177,7 @@ mod tests {
 
     #[test]
     fn a_new_file_with_credentials_stays() {
-        for path in [".env", "api/.env.local", "certs/Site.PEM", "a.key", ".npmrc"] { assert!(secret_file(path), "{path}"); }
+        for path in [".env", "api/.env.local", "certs/Site.PEM", "a.key", ".npmrc", "x/.kube/config"] { assert!(secret_file(path), "{path}"); }
         for path in [".env.example", "src/env.rs", "src/token.rs", "Cargo.toml"] { assert!(!secret_file(path), "{path}"); }
     }
 }
