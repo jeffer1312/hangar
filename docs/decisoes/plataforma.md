@@ -10764,7 +10764,13 @@ A busca do primeiro pedido não cobre a pergunta feita no meio da conversa. Com 
 `recall_message` de `POST /api/memory` responde na hora com até duas notas.
 
 - **Candidatas, sem IA:** três consultas ao índice (a mensagem, as seis palavras mais raras dela na memória, e quatro
-  delas com três raras da última fala do agente), até 14 notas, as do projeto na frente.
+  delas com três raras da última fala do agente), até 14 notas: 8 vagas do projeto, 3 da camada Pessoal e 3 de Conhecimento. A
+  vaga que uma camada não usa passa às outras.
+- **Por que há vagas por camada:** com as do projeto na frente, 435 de 612 mensagens reais não avaliavam nenhuma nota de
+  Conhecimento. Com as vagas, as notas de Conhecimento entregues foram de 3 para 26 e as pessoais, de 37 para 52; as
+  mensagens com nota, de 243 para 253. Das ajudas conhecidas ficaram 15 de 16, todas achadas quando quase só o projeto concorria.
+  Dez ou mais vagas para o projeto, com 16 ou 18 candidatas, não foram melhores. As duas divisões foram medidas na mesma rodada; os
+  totais não se comparam com os do corte, que são de outra.
 - **Escolha:** `google/gemini-decision-2` em `/api/v1/decisions` dá a cada nota a chance de servir à mensagem. Entram as
   duas melhores com 0,75 ou mais, e a mesma nota não volta na conversa até ela reabrir ou compactar.
 - **Corte:** medido em 612 mensagens reais, com 25 em que se sabia de uma nota útil; em 17 delas a nota chegava a ser
