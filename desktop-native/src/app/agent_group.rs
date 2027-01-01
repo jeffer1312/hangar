@@ -301,7 +301,7 @@ impl Hangar {
         let name = format!("{}. {summary}", line.task);
         let head = div().w_full().h_full().min_w_0().flex().items_center().gap(px(GAP))
             .child(div().w(px(ORB + GAP + task_w)).min_w_0().flex_shrink(1.).flex().child(lead))
-            .child(div().flex_1().min_w_0().pl(px(7.)).truncate().text_size(px(12.5)).map(|el| if steps {
+            .child(div().flex_1().min_w_0().pl(px(7.)).truncate().text_size(px(12.5)).map(|el| if steps && !preview {
                 el.text_color(theme::faint()).child([Some(line.kind.clone()), line.model.clone()].into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · "))
             } else { el.text_color(color).when(!open, |el| el.child(summary.clone())) }))
             .child(time)

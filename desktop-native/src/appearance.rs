@@ -172,7 +172,8 @@ pub enum SurfaceMaterial { Glass, Opaque }
 pub enum Reading { Auto, None, Text, Sheet }
 
 /// Como a chamada de ferramenta aparece na conversa: linha com nome e resumo, verbo e chip, árvore com o
-/// raciocínio dentro do grupo, o desenho do terminal do Claude Code ou a linha de resumo do Claude Desktop.
+/// raciocínio dentro do grupo, o desenho do terminal do Claude Code, a linha de resumo do Claude Desktop ou uma linha
+/// por etapa, em palavras.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolLook { Classic, Chips, Tree, Terminal, ClaudeDesktop, Steps }

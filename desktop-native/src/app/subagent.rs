@@ -131,6 +131,8 @@ fn prepended_anchor<'a>(old: &'a [ChatEvent], new: &[ChatEvent]) -> Option<&'a s
     new.iter().skip(1).any(|e| e.id == first.id).then_some(first.id.as_str())
 }
 
+fn calls_of(tools: &[ToolRow]) -> Vec<Tool> { tools.iter().map(|t| Tool { call: t.call, result: t.result }).collect() }
+
 impl SubConversation {
     pub fn new() -> Self {
         Self { events: Vec::new(), finished: false, started: None, rows: Vec::new(), expanded: HashSet::new(), rich: HashMap::new(),
@@ -286,15 +288,37 @@ impl SubConversation {
     fn render_steps_group(&mut self, id: &str, tools: &[ToolRow], cx: &mut Context<Self>) -> AnyElement {
         use super::steps_look as steps;
         if let [only] = tools { return div().w_full().px(px(5.)).child(self.render_step(only, true, cx)).into_any_element(); }
-        let calls: Vec<Tool> = tools.iter().map(|t| Tool { call: t.call, result: t.result }).collect();
+        let calls = calls_of(tools);
         let summary = super::capsule_look::summarize_capsule(&self.events, &calls, |_| false,
             |t| super::memory_card::saved_revision(&self.events[t.call], t.result.map(|r| &self.events[r])).is_some());
         let open = self.expanded.contains(id);
         let toggle = id.to_owned();
         let header = steps::header_button(format!("sub-steps-{id}"), &self.events, &calls, &summary, if open { 1. } else { 0. }, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx)));
-        let body = open.then(|| steps::track(tools.iter().enumerate().map(|(n, t)| self.render_step(t, n + 1 == tools.len(), cx).into_any_element()).collect()));
+        let body = open.then(|| {
+            let runs = steps::step_runs(&self.events, &calls);
+            steps::track(runs.iter().enumerate().map(|(n, run)| self.render_steps_run(&tools[run.clone()], n + 1 == runs.len(), cx).into_any_element()).collect())
+        });
         div().w_full().px(px(6.)).py(px(4.)).rounded(px(12.)).bg(theme::work_fill()).flex().flex_col().child(header).children(body).into_any_element()
+    }
+
+    /// Chamadas parecidas seguidas numa linha só, como em `Hangar::render_steps_run`.
+    fn render_steps_run(&mut self, tools: &[ToolRow], last: bool, cx: &mut Context<Self>) -> Div {
+        use super::{capsule_look, steps_look as steps};
+        let [first, .., end] = tools else { return self.render_step(&tools[0], last, cx) };
+        let calls = calls_of(tools);
+        let text = steps::run_text(&self.events, &calls);
+        let failed = tools.iter().filter(|t| t.tone == Tone::Warning).count();
+        let running = end.result.is_none() && end.tone == Tone::Accent;
+        let key = format!("{}:run", first.key);
+        let open = self.expanded.contains(&key);
+        let node = steps::step_node(&self.events[end.call], text.icon, false, failed == tools.len(), running, 1.);
+        let ending = steps::run_ending(&self.events, &calls, failed, running);
+        let button = steps::step_button(format!("sub-step-{key}"), &text, ending, if open { 1. } else { 0. }, cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)));
+        let body = open.then(|| div().w_full().pl(px(4.)).pt(px(6.)).flex().flex_col().gap(px(8.))
+            .children(tools.iter().enumerate().map(|(n, t)| self.render_step(t, n + 1 == tools.len(), cx)).collect::<Vec<_>>()));
+        capsule_look::timeline_step(last, node, div().flex_1().min_w_0().flex().flex_col().child(button).children(body))
     }
 
     fn render_step(&mut self, tool: &ToolRow, last: bool, cx: &mut Context<Self>) -> Div {
@@ -307,7 +331,7 @@ impl SubConversation {
         let id = format!("sub-step-{}", tool.key);
         if event.kind == "thinking" {
             let text = event.text.clone().unwrap_or_default();
-            let line = steps::StepText { icon: IconName::Brain, verb: String::new(), strong: conversation::thought_summary(&text), faint: String::new(), mono: false };
+            let line = steps::StepText::thought(&text);
             let button = steps::step_button(id, &line, None, turn, cx).on_click(toggle);
             let body = open.then(|| {
                 let view = self.text(format!("{}:thought", tool.key), safe_markdown(&text), cx);
@@ -321,13 +345,21 @@ impl SubConversation {
         let updated = super::memory_card::updated_note(event, result);
         let node = steps::step_node(event, line.icon, updated, failed, running, 1.);
         let button = steps::step_button(id, &line, steps::step_ending(event, result, failed, running), turn, cx).on_click(toggle);
-        let data = result.filter(|_| open).and_then(|r| readable::cached(&tool.key, r.result.as_deref().unwrap_or_default(), event.tool_name.as_deref() == Some("WebSearch")));
+        let data = result.filter(|_| open).and_then(|r| readable::cached(&tool.key, r.result.as_deref().unwrap_or_default(), event.tool_name.as_deref() == Some("WebSearch"), failed));
+        let (command, asked) = (steps::command_of(event).filter(|_| open), steps::asked(&format!("sub-{}", tool.key), event).filter(|_| open));
+        let raw_key = format!("{}:raw", tool.key);
+        let raw = self.expanded.contains(&raw_key);
         let body = open.then(|| {
-            let body = match data {
-                Some(data) => div().pt(px(6.)).child(steps::body_box().px(px(12.)).py(px(10.)).child(readable::view(&format!("sub-{}-data", tool.key), &data))),
-                None => self.tool_body(tool, cx),
+            let Some(data) = data else { return self.tool_body(tool, cx).pl(px(4.)).pr(px(20.)) };
+            let (icon, label) = if raw { (IconName::ListChecks, "steps_show_neat") } else { (IconName::Code, "steps_show_raw") };
+            let switch = steps::quiet(format!("sub-{raw_key}"), icon, tr(label), cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle(raw_key.clone(), cx)));
+            let shown = if raw { self.tool_body(tool, cx) } else {
+                let command = command.map(|command| { let view = self.text(format!("{}:command", tool.key), command, cx); chat_text(&view, cx) });
+                div().pt(px(6.)).flex().flex_col().gap(px(8.)).children(asked).children(command)
+                    .child(steps::data_box(&format!("sub-{}", tool.key), &data))
             };
-            body.pl(px(4.)).pr(px(20.))
+            shown.child(div().flex().ml(px(-7.)).child(switch)).pl(px(4.)).pr(px(20.))
         });
         capsule_look::timeline_step(last, node, div().flex_1().min_w_0().flex().flex_col().child(button).children(body))
     }

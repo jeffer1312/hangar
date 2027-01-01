@@ -9758,7 +9758,7 @@ impl RenderOnce for CopyButton {
         let value = self.value;
         Button::new(self.id).ghost().xsmall().tab_stop(false).tooltip(tr("copy_message"))
             .icon(if done { IconName::Check } else { IconName::Copy })
-            .when(self.labeled, |el| el.label(tr(if done { "capsule_copied" } else { "steps_copy" })))
+            .when(self.labeled, |el| el.label(tr(if done { "capsule_copied" } else { "copy" })))
             .when(!done, |el| el.on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 cx.write_to_clipboard(ClipboardItem::new_string(value(cx)));

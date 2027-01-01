@@ -15,6 +15,10 @@ pub(super) enum Shown {
     Flag(bool),
     Text(String),
     Fields(Vec<(String, Shown)>),
+    /// Endereços, um por linha: juntos numa linha só, o clique abriria um link quebrado. O número é o que ficou de fora.
+    Links(Vec<String>, usize),
+    /// Quantos campos ficaram de fora, no fim deles.
+    More(usize),
     /// Uma lista de objetos: o nome de cada um e o resto dos campos; o número é o que ficou de fora.
     Cards(Vec<(Option<String>, Vec<(String, Shown)>)>, usize),
 }
@@ -78,16 +82,14 @@ fn clipped(text: &str) -> String {
 
 /// Data em segundos ou milissegundos só quando a chave diz que é data: um total grande não vira dia.
 fn moment(key: &str, value: &Value) -> Option<String> {
-    use chrono::{Local, TimeZone};
-    let shown = |at: chrono::DateTime<Local>| at.format("%d/%m/%Y %H:%M").to_string();
     match value {
         Value::Number(n) if key.ends_with("_at") || matches!(key, "ts" | "timestamp" | "date") => {
             let n = n.as_f64()?;
             let secs = if n >= 1e11 { n / 1000. } else { n };
-            (secs >= 1e9).then(|| Local.timestamp_opt(secs as i64, 0).single()).flatten().map(shown)
+            (secs >= 1e9).then(|| super::git::date(secs as i64)).filter(|date| !date.is_empty())
         }
         Value::String(s) if s.len() >= 19 && s.as_bytes().get(10) == Some(&b'T') =>
-            chrono::DateTime::parse_from_rfc3339(s).ok().map(|at| shown(at.with_timezone(&Local))),
+            chrono::DateTime::parse_from_rfc3339(s).ok().map(|at| super::git::date(at.timestamp())),
         _ => None,
     }
 }
@@ -109,8 +111,17 @@ fn shown(key: &str, value: &Value, depth: usize) -> Shown {
             }).collect();
             Shown::Cards(cards, kept.len().saturating_sub(CARDS_MAX))
         }
+        Value::Array(list) if list.iter().filter_map(Value::as_str).any(is_link) => {
+            let kept: Vec<&Value> = list.iter().filter(|v| !blank(v)).collect();
+            Shown::Links(kept.iter().take(FIELDS_MAX).map(|link| clipped(&leaves(link))).collect(), kept.len().saturating_sub(FIELDS_MAX))
+        }
         other => Shown::Text(clipped(&leaves(other))),
     }
+}
+
+/// Um endereço e nada mais: uma frase que começa por um não é link.
+fn is_link(text: &str) -> bool {
+    (text.starts_with("https://") || text.starts_with("http://")) && !text.contains(char::is_whitespace)
 }
 
 /// Os valores soltos de um pedaço fundo demais para virar campo.
@@ -125,7 +136,10 @@ fn leaves(value: &Value) -> String {
 }
 
 fn fields(map: &Map<String, Value>, depth: usize) -> Vec<(String, Shown)> {
-    map.iter().filter(|(_, value)| !blank(value)).take(FIELDS_MAX).map(|(key, value)| (key.clone(), shown(key, value, depth))).collect()
+    let filled: Vec<(&String, &Value)> = map.iter().filter(|(_, value)| !blank(value)).collect();
+    let left = filled.len().saturating_sub(FIELDS_MAX);
+    filled.into_iter().take(FIELDS_MAX).map(|(key, value)| (key.clone(), shown(key, value, depth)))
+        .chain((left > 0).then(|| (String::new(), Shown::More(left)))).collect()
 }
 
 fn card(map: &Map<String, Value>, depth: usize) -> (Option<String>, Vec<(String, Shown)>) {
@@ -176,7 +190,9 @@ pub(super) fn read(text: &str) -> Option<Readable> {
     let code = desktop_look::exit_code(&lead);
     let lead = if code.is_some() { lead.split_once('\n').map_or("", |(_, rest)| rest).trim().to_owned() } else { lead };
     let data = of_value(lead, value);
-    Some(Readable { outcome: data.outcome.or(code.map(|code| code == 0)), tail: clipped(tail), ..data })
+    // O comando que saiu com erro falhou, diga o que disser o `ok` que ele escreveu.
+    let outcome = if code.is_some_and(|code| code != 0) { Some(false) } else { data.outcome.or(code.map(|_| true)) };
+    Some(Readable { outcome, tail: clipped(tail), ..data })
 }
 
 fn of_value(lead: String, mut value: Value) -> Readable {
@@ -192,20 +208,27 @@ fn of_value(lead: String, mut value: Value) -> Readable {
 /// Os campos do pedido de uma chamada.
 pub(super) fn of_input(input: &Map<String, Value>) -> Shown { Shown::Fields(fields(input, 1)) }
 
-/// Título e endereço de cada resultado de uma pesquisa na web, que vêm numa lista no meio do texto.
+/// Título e endereço de cada resultado de uma pesquisa na web, que vêm numa lista no meio do texto, e o resumo depois dela.
 pub(super) fn web_results(text: &str) -> Option<Readable> {
     let at = text.find("[{")?;
-    let list = serde_json::Deserializer::from_str(&text[at..]).into_iter::<Value>().next()?.ok()?;
-    list.as_array()?.iter().any(|item| item.get("url").is_some()).then(|| Readable { outcome: None, lead: String::new(), body: shown("", &list, 0), tail: String::new() })
+    let mut stream = serde_json::Deserializer::from_str(&text[at..]).into_iter::<Value>();
+    let list = stream.next()?.ok()?;
+    // Outra lista de páginas e o lembrete ao agente não são o resumo.
+    let rest = &text[at + stream.byte_offset()..];
+    let rest = ["\nLinks: [", "\nREMINDER"].iter().filter_map(|mark| rest.find(mark)).min().map_or(rest, |end| &rest[..end]);
+    list.as_array()?.iter().any(|item| item.get("url").is_some())
+        .then(|| Readable { outcome: None, lead: String::new(), body: shown("", &list, 0), tail: clipped(rest) })
 }
 
-/// `read` e `web_results` guardados por chamada: o desenho não relê o texto a cada quadro.
-pub(super) fn cached(call: &str, text: &str, web: bool) -> Option<Rc<Readable>> {
+/// `read` e `web_results` guardados por chamada: o desenho não relê o texto a cada quadro. A chamada que falhou nunca
+/// aparece como certa.
+pub(super) fn cached(call: &str, text: &str, web: bool, failed: bool) -> Option<Rc<Readable>> {
     type Kept = HashMap<(String, usize), Option<Rc<Readable>>>;
     thread_local! { static READ: RefCell<Kept> = RefCell::new(HashMap::new()); }
     let key = (call.to_owned(), text.len());
     if let Some(found) = READ.with(|kept| kept.borrow().get(&key).cloned()) { return found; }
-    let made = if web { web_results(text) } else { read(text) }.map(Rc::new);
+    let made = if web { web_results(text) } else { read(text) }
+        .map(|data| Rc::new(if failed { Readable { outcome: Some(false), ..data } } else { data }));
     READ.with(|kept| {
         let mut kept = kept.borrow_mut();
         if kept.len() >= 128 { kept.clear(); }
@@ -216,7 +239,7 @@ pub(super) fn cached(call: &str, text: &str, web: bool) -> Option<Rc<Readable>> 
 
 fn text_value(id: String, text: &str) -> AnyElement {
     let base = div().min_w_0().text_size(px(13.)).line_height(px(20.)).text_color(theme::text());
-    if text.starts_with("https://") || text.starts_with("http://") {
+    if is_link(text) {
         let url = SharedString::from(text.to_owned());
         return base.id(SharedString::from(id)).truncate().text_color(theme::accent_text()).cursor_pointer().hover(|el| el.underline())
             .on_click(move |event, window, cx| open_web_link(&url, event, window, cx)).child(text.to_owned()).into_any_element();
@@ -230,11 +253,14 @@ fn flag(on: bool) -> Div {
         .child(chrome::small_icon(icon, 13., color)).child(tr(if on { "data_yes" } else { "data_no" }))
 }
 
+fn left_out(count: usize) -> Div { div().text_size(px(12.)).text_color(theme::faint()).child(rows::counted("data_more", count)) }
+
 fn fields_view(id: &str, fields: &[(String, Shown)]) -> Div {
     div().w_full().flex().flex_col().gap(px(5.)).children(fields.iter().enumerate().map(|(n, (key, value))| {
         let (id, name) = (format!("{id}-{n}"), label(key));
         let name = div().w(px(LABEL_W)).flex_none().text_size(px(12.5)).line_height(px(20.)).text_color(theme::faint()).child(name);
         match value {
+            Shown::More(count) => left_out(*count),
             Shown::Flag(_) | Shown::Text(_) => div().w_full().flex().items_start().gap(px(12.)).child(name)
                 .child(div().flex_1().min_w_0().child(value_view(&id, value))),
             nested => div().w_full().flex().flex_col().gap(px(4.)).child(name.w_full())
@@ -248,13 +274,17 @@ pub(super) fn value_view(id: &str, value: &Shown) -> AnyElement {
         Shown::Flag(on) => flag(*on).into_any_element(),
         Shown::Text(text) => text_value(id.to_owned(), text),
         Shown::Fields(list) => fields_view(id, list).into_any_element(),
+        Shown::More(count) => left_out(*count).into_any_element(),
+        Shown::Links(links, more) => div().w_full().flex().flex_col()
+            .children(links.iter().enumerate().map(|(n, link)| text_value(format!("{id}-{n}"), link)))
+            .when(*more > 0, |el| el.child(left_out(*more))).into_any_element(),
         Shown::Cards(cards, more) => div().w_full().flex().flex_col()
             .children(cards.iter().enumerate().map(|(n, (title, rest))| div().w_full().py(px(7.)).flex().flex_col().gap(px(4.))
                 .when(n > 0, |el| el.border_t_1().border_color(theme::border()))
                 .when_some(title.clone(), |el, title| el.child(div().min_w_0().text_size(px(13.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM)
                     .text_color(theme::text()).child(title)))
                 .when(!rest.is_empty(), |el| el.child(fields_view(&format!("{id}-{n}"), rest)))))
-            .when(*more > 0, |el| el.child(div().pt(px(6.)).text_size(px(12.)).text_color(theme::faint()).child(rows::counted("data_more", *more))))
+            .when(*more > 0, |el| el.child(left_out(*more).pt(px(6.))))
             .into_any_element(),
     }
 }
@@ -274,7 +304,7 @@ pub(super) fn view(id: &str, data: &Readable) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{LABELS, Shown, label, read, web_results, words};
+    use super::{LABELS, Shown, cached, is_link, label, read, web_results, words};
 
     fn body(text: &str) -> Vec<(String, Shown)> {
         match read(text).expect("dado legível").body { Shown::Fields(list) => list, other => panic!("esperava campos: {other:?}") }
@@ -302,6 +332,27 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_failed_never_shows_as_worked() {
+        assert_eq!(read("Exit code 1\n{\"ok\":true,\"total\":4}").unwrap().outcome, Some(false));
+        assert_eq!(read("Exit code 0\n{\"ok\":false,\"total\":4}").unwrap().outcome, Some(false));
+        assert_eq!(cached("falhou", r#"{"ok":true,"total":4}"#, false, true).unwrap().outcome, Some(false));
+    }
+
+    #[test]
+    fn each_address_of_a_list_is_its_own_link_and_a_sentence_is_not_one() {
+        assert_eq!(body(r#"{"urls":["https://a.test","https://b.test"]}"#),
+            vec![("urls".into(), Shown::Links(vec!["https://a.test".into(), "https://b.test".into()], 0))]);
+        assert!(is_link("https://a.test/x") && !is_link("https://a.test fica fora do ar"));
+    }
+
+    #[test]
+    fn fields_past_the_limit_are_counted() {
+        let map: serde_json::Map<_, _> = (0..30).map(|n| (format!("campo{n}"), serde_json::json!(n))).collect();
+        let list = body(&serde_json::Value::Object(map).to_string());
+        assert_eq!((list.len(), list.last()), (25, Some(&(String::new(), Shown::More(6)))));
+    }
+
+    #[test]
     fn plain_text_and_code_are_not_data() {
         for text in ["", "Tudo certo", "{ let a = 1; }", "42", "[]", "Linha\n[aviso] nada", "[1]\nNota de rodapé", "{\"a\":1} solto"] { assert!(read(text).is_none(), "{text}"); }
     }
@@ -317,6 +368,7 @@ mod tests {
     #[test]
     fn a_web_search_lists_the_pages_found() {
         let found = web_results("Web search results\n\nLinks: [{\"title\":\"Guia\",\"url\":\"https://example.org\"}]\n\nResumo").unwrap();
+        assert_eq!(found.tail, "Resumo");
         assert_eq!(found.body, Shown::Cards(vec![(Some("Guia".into()), vec![("url".into(), Shown::Text("https://example.org".into()))])], 0));
     }
 

@@ -78,6 +78,10 @@ impl StepText {
         Self { icon, verb: tr(verb), strong, faint: String::new(), mono: false }
     }
 
+    pub fn thought(text: &str) -> Self {
+        Self { icon: IconName::Brain, verb: String::new(), strong: conversation::thought_summary(text), faint: String::new(), mono: false }
+    }
+
     fn faint(mut self, text: String) -> Self { self.faint = text; self }
     fn mono(mut self) -> Self { self.mono = true; self }
 
@@ -93,6 +97,27 @@ fn place(path: &str) -> (String, String) {
     ((*file).to_owned(), dirs[dirs.len().saturating_sub(3)..].join("/"))
 }
 
+/// A família da chamada, com a edição que chega por outro nome (o `apply_patch` do Codex).
+fn family_of(call: &ChatEvent) -> Family {
+    let name = call.tool_name.as_deref();
+    match conversation::family(name) {
+        Family::Other if name.is_some_and(|name| name.eq_ignore_ascii_case("write")) => Family::Create,
+        Family::Other if editdiff::is_edit(name) => Family::Edit,
+        family => family,
+    }
+}
+
+/// Os arquivos de uma edição; o `apply_patch` muda vários numa chamada só.
+fn edited_paths(call: &ChatEvent) -> Vec<String> {
+    let path = editdiff::input_path(call.tool_input.as_ref());
+    if !path.is_empty() { return vec![path.to_owned()]; }
+    let mut paths: Vec<String> = Vec::new();
+    for edit in editdiff::of(call).iter().flat_map(|edits| edits.iter()) {
+        if !paths.contains(&edit.path) { paths.push(edit.path.clone()); }
+    }
+    paths
+}
+
 pub(super) fn step_text(call: &ChatEvent) -> StepText {
     let name = call.tool_name.as_deref();
     let input = call.tool_input.as_ref();
@@ -102,10 +127,14 @@ pub(super) fn step_text(call: &ChatEvent) -> StepText {
         let (file, dir) = place(editdiff::input_path(input));
         StepText::new(icon, verb, file).faint(dir)
     };
-    match conversation::family(name) {
+    let edited = |icon, verb: &str| match edited_paths(call).as_slice() {
+        [only] => { let (file, dir) = place(only); StepText::new(icon, verb, file).faint(dir) }
+        paths => StepText::new(icon, verb, paths.iter().map(|path| place(path).0).collect::<Vec<_>>().join(", ")),
+    };
+    match family_of(call) {
         Family::Read if command_output(editdiff::input_path(input)) => StepText::new(IconName::Terminal, "steps_read_output", String::new()),
         Family::Read => {
-            let text = file(IconName::FileText, "steps_read");
+            let text = file(IconName::FileText, "chip_read");
             let number = |key: &str| input.and_then(|i| i.get(key)).and_then(Value::as_u64);
             match (number("offset"), number("limit")) {
                 (None, None) => text,
@@ -120,18 +149,17 @@ pub(super) fn step_text(call: &ChatEvent) -> StepText {
                 }
             }
         }
-        Family::Edit => file(IconName::FilePen, "steps_edited"),
-        Family::Create => file(IconName::FilePlus, "steps_created"),
+        Family::Edit => edited(IconName::FilePen, "chip_edit"),
+        Family::Create => edited(IconName::FilePlus, "chip_create"),
         Family::Search => match name {
             Some("WebSearch") => StepText::new(IconName::Globe, "steps_web", summary()),
             Some("WebFetch") => {
                 let url = field("url").unwrap_or_default();
-                let host = url.split("://").last().and_then(|rest| rest.split('/').next()).unwrap_or(url);
-                StepText::new(IconName::BookOpen, "steps_page", host.to_owned()).faint(conversation::one_line(url, 90))
+                StepText::new(IconName::BookOpen, "steps_page", accounts::host(url).to_owned()).faint(conversation::one_line(url, 90))
             }
             Some("ToolSearch") => StepText { icon: IconName::Wrench, verb: String::new(), strong: tr_shared("ferr_desktop_linha_ferramentas", &[]),
                 faint: String::new(), mono: false },
-            _ => StepText::new(IconName::Search, "steps_searched", field("pattern").map(|p| conversation::one_line(p, 80)).unwrap_or_else(summary))
+            _ => StepText::new(IconName::Search, "chip_search", field("pattern").map(|p| conversation::one_line(p, 80)).unwrap_or_else(summary))
                 .faint(field("path").map(|path| place(path).0).unwrap_or_default()),
         },
         Family::Run if name == Some("REPL") => match field("description") {
@@ -170,7 +198,9 @@ fn command_text(command: &str) -> String { conversation::one_line(&conversation:
 /// O comando sem o `cd <pasta>` da frente: a pasta é comprida e esconde o que foi rodado.
 fn after_cd(command: &str) -> &str {
     let command = command.trim();
-    let command = command.strip_prefix('(').and_then(|inner| inner.strip_suffix(')')).unwrap_or(command);
+    // Só quando os parênteses das pontas são um par: em "(a); (b)" eles são de grupos diferentes.
+    let command = command.strip_prefix('(').and_then(|inner| inner.strip_suffix(')'))
+        .filter(|inner| inner.find(')').is_none_or(|close| inner.find('(').is_some_and(|open| open < close))).unwrap_or(command);
     let Some(path) = command.strip_prefix("cd ") else { return command };
     let rest = path.find(['&', ';', '\n']).map_or("", |at| path[at..].trim_start_matches(['&', ';', '\n', ' ']));
     if rest.is_empty() { command } else { rest }
@@ -189,19 +219,21 @@ fn command_output(path: &str) -> bool {
 fn same(event: &ChatEvent) -> Option<Same> {
     if event.kind == "thinking" || conversation::is_agent_call(event.tool_name.as_deref()) { return None; }
     let name = event.tool_name.as_deref();
-    match conversation::family(name) {
+    match family_of(event) {
         Family::Read if command_output(editdiff::input_path(event.tool_input.as_ref())) => Some(Same::Command),
         Family::Read => Some(Same::Look),
-        Family::Edit => Some(Same::Edit(editdiff::input_path(event.tool_input.as_ref()).to_owned())).filter(|edit| *edit != Same::Edit(String::new())),
+        Family::Edit => match edited_paths(event).as_mut_slice() { [only] => Some(Same::Edit(std::mem::take(only))), _ => None },
         Family::Search if !matches!(name, Some("WebSearch" | "WebFetch" | "ToolSearch")) => Some(Same::Look),
         Family::Run if name != Some("REPL") => Some(Same::Command),
+        // Cada skill e cada pergunta é outra: juntas, só a última teria nome.
+        Family::Other if matches!(name, Some("Skill" | "AskUserQuestion")) => None,
         // A memória tem ícone e cartão por ação, e o arquivo enviado aparece na linha dele.
         Family::Other if memory_card::memory_action(name).is_none() && !sends_files(event) => name.map(|name| Same::Tool(name.to_owned())),
         _ => None,
     }
 }
 
-fn step_runs(events: &[ChatEvent], tools: &[Tool]) -> Vec<std::ops::Range<usize>> {
+pub(super) fn step_runs(events: &[ChatEvent], tools: &[Tool]) -> Vec<std::ops::Range<usize>> {
     let kinds: Vec<Option<Same>> = tools.iter().map(|t| same(&events[t.call])).collect();
     capsule_look::action_runs(&kinds).into_iter().flat_map(|run| {
         let min = if matches!(kinds[run.start], Some(Same::Look | Same::Edit(_))) { PAIR_MIN } else { SAME_MIN };
@@ -210,13 +242,12 @@ fn step_runs(events: &[ChatEvent], tools: &[Tool]) -> Vec<std::ops::Range<usize>
 }
 
 /// A linha que junta várias: "5 arquivos lidos e 2 buscas", "4 comandos".
-fn run_text(events: &[ChatEvent], tools: &[Tool]) -> StepText {
+pub(super) fn run_text(events: &[ChatEvent], tools: &[Tool]) -> StepText {
     let last = &events[tools[tools.len() - 1].call];
     let base = StepText { icon: IconName::Terminal, verb: String::new(), strong: String::new(), faint: String::new(), mono: false };
     match same(last) {
         Some(Same::Look) => {
-            let calls: Vec<Tool> = tools.to_vec();
-            let summary = summarize_capsule(events, &calls, |_| false, |_| false);
+            let summary = summarize_capsule(events, tools, |_| false, |_| false);
             let reads = (summary.reads > 0).then(|| rows::counted("steps_files_read", summary.reads));
             let strong = match (reads, summary.searches) {
                 (Some(reads), 0) => reads,
@@ -226,10 +257,7 @@ fn run_text(events: &[ChatEvent], tools: &[Tool]) -> StepText {
             StepText { icon: IconName::FolderSearch, strong, ..base }
         }
         Some(Same::Edit(_)) => StepText { faint: rows::counted("capsule_edits", tools.len()), ..step_text(last) },
-        Some(Same::Tool(_)) => {
-            let one = step_text(last);
-            StepText { icon: one.icon, verb: one.verb, strong: one.strong, faint: rows::counted("steps_times", tools.len()), mono: false }
-        }
+        Some(Same::Tool(_)) => StepText { faint: rows::counted("steps_times", tools.len()), ..step_text(last) },
         _ => {
             let commands: Vec<&ChatEvent> = tools.iter().map(|t| &events[t.call])
                 .filter(|call| conversation::family(call.tool_name.as_deref()) == Family::Run).collect();
@@ -254,13 +282,14 @@ fn without_numbers(text: &str) -> String {
 /// "+148 −37" das edições que valeram.
 pub(super) fn edit_totals(events: &[ChatEvent], tools: &[Tool]) -> (usize, usize) {
     tools.iter().filter(|t| t.result.is_none_or(|i| events[i].is_error != Some(true)))
-        .filter_map(|t| editdiff::of(&events[t.call])).map(|edits| editdiff::totals(&edits)).fold((0, 0), |sum, (a, r)| (sum.0 + a, sum.1 + r))
+        .filter_map(|t| editdiff::shown(&events[t.call], t.result.map(|i| &events[i]))).map(|edits| editdiff::totals(&edits)).fold((0, 0), |sum, (a, r)| (sum.0 + a, sum.1 + r))
 }
 
-fn totals_view((added, removed): (usize, usize)) -> Div {
-    div().flex_none().flex().gap(px(6.)).font_family(theme::CODE_MONO).text_size(px(12.))
-        .when(added > 0 || removed == 0, |el| el.child(div().text_color(theme::success()).child(format!("+{added}"))))
-        .when(removed > 0, |el| el.child(div().text_color(theme::removed()).child(format!("−{removed}"))))
+/// `None` quando não há linha a contar: falhou, ou o formato da edição é outro.
+fn totals_view((added, removed): (usize, usize)) -> Option<Div> {
+    (added + removed > 0).then(|| div().flex_none().flex().gap(px(6.)).font_family(theme::CODE_MONO).text_size(px(12.))
+        .when(added > 0, |el| el.child(div().text_color(theme::success()).child(format!("+{added}"))))
+        .when(removed > 0, |el| el.child(div().text_color(theme::removed()).child(format!("−{removed}")))))
 }
 
 /// O título do bloco fechado e, no fim da linha, quanto durou. Sem pensamento, a duração é o próprio título.
@@ -275,9 +304,12 @@ pub(super) fn header_button(id: String, events: &[ChatEvent], tools: &[Tool], su
     let (title, clock) = header_title(summary);
     let icon = if summary.thoughts > 0 { IconName::Brain } else { IconName::Layers2 };
     let edits = edit_totals(events, tools);
+    // O resumo é o de todos os estilos e conta como ação a edição que chega por outro nome.
+    let renamed = tools.iter().map(|t| &events[t.call]).filter(|call| conversation::family(call.tool_name.as_deref()) != family_of(call)).count();
+    let edited = summary.edits + renamed;
     let looked = [("capsule_files", summary.reads), ("capsule_searches", summary.searches)].into_iter().filter(|(_, n)| *n > 0)
         .map(|(key, n)| rows::counted(key, n)).collect::<Vec<_>>().join(" · ");
-    let fact = if summary.edits > 0 { rows::counted("capsule_edits", summary.edits) }
+    let fact = if edited > 0 { rows::counted("capsule_edits", edited) }
         else if summary.commands > 0 { rows::counted("capsule_commands", summary.commands) }
         else if !looked.is_empty() { looked }
         else { rows::counted("capsule_actions", summary.others.max(1)) };
@@ -291,7 +323,7 @@ pub(super) fn header_button(id: String, events: &[ChatEvent], tools: &[Tool], su
             .child(div().size(px(22.)).flex_none().flex().items_center().justify_center().child(chrome::small_icon(icon, 16., theme::faint())))
             .child(div().flex_1().min_w_0().pl(px(4.)).flex().items_center().gap(px(14.)).overflow_hidden()
                 .child(div().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
-                .child(div().flex_none().flex().items_center().gap(px(7.)).child(fact).when(summary.edits > 0, |el| el.child(totals_view(edits))))
+                .child(div().flex_none().flex().items_center().gap(px(7.)).child(fact).children(totals_view(edits)))
                 .when_some(memory, |el, memory| el.child(div().flex_none().text_color(theme::accent_text()).child(memory)))
                 .when_some(failed, |el, failed| el.child(div().flex_none().flex().items_center().gap(px(5.)).text_color(theme::danger())
                     .child(chrome::small_icon(IconName::CircleX, 14., theme::danger())).child(failed))))
@@ -333,7 +365,7 @@ pub(super) fn step_ending(call: &ChatEvent, result: Option<&ChatEvent>, failed: 
     let small = |text: String, color: Hsla| div().flex_none().text_size(px(12.)).text_color(color).child(text).into_any_element();
     if failed { return Some(small(tr("tool_failed"), theme::danger())); }
     if running { return Some(small(tr("steps_running"), theme::accent_text())); }
-    if let Some(edits) = result.and_then(|_| editdiff::of(call)) { return Some(totals_view(editdiff::totals(&edits)).into_any_element()); }
+    if let Some(edits) = result.and_then(|_| editdiff::shown(call, result)) { return totals_view(editdiff::totals(&edits)).map(IntoElement::into_any_element); }
     let took = result?.ts? - call.ts?;
     (took >= 1.).then(|| small(chrome::format_elapsed(Duration::from_secs_f64(took.min(1e9))), theme::faint()))
 }
@@ -343,7 +375,36 @@ pub(super) fn track(rows: Vec<AnyElement>) -> Div {
     div().w_full().mt(px(3.)).pt(px(7.)).pb(px(6.)).pl(px(5.)).pr(px(4.)).border_t_1().border_color(theme::border()).flex().flex_col().gap(px(8.)).children(rows)
 }
 
-fn quiet(id: String, icon: IconName, label: String, cx: &App) -> Button {
+/// Fim da linha que junta várias: quantas falharam, o que ainda roda, o tamanho da edição ou quanto levou.
+pub(super) fn run_ending(events: &[ChatEvent], tools: &[Tool], failed: usize, running: bool) -> Option<AnyElement> {
+    let small = |text: String, color: Hsla| div().flex_none().text_size(px(12.)).text_color(color).child(text).into_any_element();
+    let (first, end) = (tools.first()?, tools.last()?);
+    if failed > 0 { return Some(small(rows::failed_count(failed), theme::danger())); }
+    if running { return Some(small(tr("steps_running"), theme::accent_text())); }
+    if matches!(same(&events[end.call]), Some(Same::Edit(_))) { return totals_view(edit_totals(events, tools)).map(IntoElement::into_any_element); }
+    let took = events[end.result?].ts? - events[first.call].ts?;
+    (took >= 1.).then(|| small(chrome::format_elapsed(Duration::from_secs_f64(took.min(1e9))), theme::faint()))
+}
+
+/// O comando de terminal de uma chamada, cercado para o realce.
+pub(super) fn command_of(call: &ChatEvent) -> Option<String> {
+    if conversation::family(call.tool_name.as_deref()) != Family::Run || call.tool_name.as_deref() == Some("REPL") { return None; }
+    let input = call.tool_input.as_ref()?;
+    let command = ["command", "cmd", "code"].into_iter().find_map(|key| input.get(key)?.as_str())?.trim();
+    (!command.is_empty()).then(|| conversation::fenced_as(conversation::clip(command, 2_000).0, "bash"))
+}
+
+/// O pedido de uma ferramenta de vários campos; um campo só já está na linha da etapa.
+pub(super) fn asked(id: &str, call: &ChatEvent) -> Option<Div> {
+    let input = call.tool_input.as_ref().filter(|input| input.len() > 1 && conversation::family(call.tool_name.as_deref()) == Family::Other)?;
+    Some(body_box().px(px(12.)).py(px(9.)).child(readable::value_view(&format!("{id}-ask"), &readable::of_input(input))))
+}
+
+pub(super) fn data_box(id: &str, data: &readable::Readable) -> Div {
+    body_box().px(px(12.)).py(px(10.)).child(readable::view(&format!("{id}-data"), data))
+}
+
+pub(super) fn quiet(id: String, icon: IconName, label: String, cx: &App) -> Button {
     Button::new(SharedString::from(id))
         .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
         .h(px(24.)).px(px(7.)).rounded(px(6.)).accessibility_label(label.clone())
@@ -358,18 +419,33 @@ pub(super) fn body_box() -> Div {
 #[derive(Clone, Debug, PartialEq)]
 struct ChangedFile { path: String, added: usize, removed: usize, created: bool }
 
+/// Se a mensagem `at` abre um turno: o recado de outra sessão que chega com o agente ainda trabalhando entra no que já corre.
+fn opens_turn(events: &[ChatEvent], at: usize) -> bool {
+    let message = &events[at];
+    if message.kind != "user_msg" || !message.reached_agent() { return false; }
+    conversation::coord_message(message.text.as_deref().unwrap_or_default()).is_none()
+        || events[..at].iter().rev().find(|e| matches!(e.kind.as_str(), "assistant_msg" | "tool_use" | "tool_result" | "thinking"))
+            .is_none_or(|e| e.is_agent_speech() && !e.is_progress_update())
+}
+
+/// As edições que valeram no turno que a resposta `reply` fechou, cada uma com o resultado dela.
+fn turn_edits<'a>(events: &'a [ChatEvent], paired: &'a HashMap<usize, usize>, reply: usize) -> impl Iterator<Item = (&'a ChatEvent, &'a ChatEvent)> {
+    let start = (0..reply).rev().find(|&at| opens_turn(events, at)).map_or(0, |at| at + 1);
+    (start..reply).filter(|&at| events[at].kind == "tool_use" && matches!(family_of(&events[at]), Family::Edit | Family::Create))
+        .filter_map(move |at| Some((&events[at], &events[*paired.get(&at)?]))).filter(|(_, result)| result.is_error != Some(true))
+}
+
 fn changed_files(events: &[ChatEvent], paired: &HashMap<usize, usize>, reply: usize) -> Vec<ChangedFile> {
-    let start = events[..reply].iter().rposition(|e| e.kind == "user_msg").map_or(0, |at| at + 1);
     let mut files: Vec<ChangedFile> = Vec::new();
-    for at in start..reply {
-        let event = &events[at];
-        if event.kind != "tool_use" || !paired.get(&at).is_some_and(|&i| events[i].is_error != Some(true)) { continue; }
-        for edit in editdiff::of(event).iter().flat_map(|edits| edits.iter()) {
-            match files.iter_mut().find(|file| file.path == edit.path) {
-                Some(file) => { file.added += edit.added; file.removed += edit.removed; }
-                None => files.push(ChangedFile { path: edit.path.clone(), added: edit.added, removed: edit.removed,
-                    created: conversation::family(event.tool_name.as_deref()) == Family::Create }),
-            }
+    let mut add = |path: &str, added: usize, removed: usize, created: bool| match files.iter_mut().find(|file| file.path == path) {
+        Some(file) => { file.added += added; file.removed += removed; }
+        None => files.push(ChangedFile { path: path.to_owned(), added, removed, created }),
+    };
+    for (call, result) in turn_edits(events, paired, reply) {
+        match editdiff::shown(call, Some(result)) {
+            // O patch gravado no resultado compara com o que já havia: o arquivo não é novo.
+            Some(edits) => edits.iter().for_each(|edit| add(&edit.path, edit.added, edit.removed, !edit.patched && family_of(call) == Family::Create)),
+            None => edited_paths(call).iter().for_each(|path| add(path, 0, 0, false)),
         }
     }
     files
@@ -382,15 +458,18 @@ impl Hangar {
         let Some(Item::Event(at)) = items.get(index) else { return false };
         let events = &self.chat.events;
         if !events.get(*at).is_some_and(|e| e.kind == "assistant_msg" && e.is_error != Some(true)) { return false; }
-        items[index + 1..].iter().find(|item| !matches!(item, Item::Tasks { .. }) && !collapsed(item, events, |event| self.event_collapsed(event)))
-            .map_or(self.chat.state.state != "working", |next| matches!(next, Item::Event(i) if events[*i].kind == "user_msg"))
+        // A mensagem que ainda espera a vez não fecha nada.
+        let waits = |item: &Item| matches!(item, Item::Event(i) if events[*i].kind == "user_msg" && !events[*i].reached_agent());
+        items[index + 1..].iter().find(|item| !matches!(item, Item::Tasks { .. }) && !waits(item) && !collapsed(item, events, |event| self.event_collapsed(event)))
+            .map_or(!self.chat.in_turn(), |next| matches!(next, Item::Event(i) if opens_turn(events, *i)))
     }
 
-    /// Quantos arquivos o turno que esta resposta fechou mudou; entra na assinatura da linha, porque o cartão tem altura.
+    /// Quantas edições teve o turno que esta resposta fechou; entra na assinatura da linha, porque o cartão tem altura. Não
+    /// calcula diff: roda para a conversa inteira quando ela abre.
     pub(super) fn turn_end_size(&self, index: usize) -> Option<usize> {
         if !on() || !self.ends_turn(index) { return None; }
         let Some(Item::Event(at)) = self.prefix_items().get(index) else { return None };
-        Some(changed_files(&self.chat.events, &self.conversation.paired, *at).len())
+        Some(turn_edits(&self.chat.events, &self.conversation.paired, *at).count())
     }
 
     /// A linha já desenhada que passou a fechar o turno, ou deixou de fechar: ela precisa ser refeita.
@@ -418,7 +497,7 @@ impl Hangar {
             .child(div().w_full().min_w_0().flex().items_center().gap(px(10.)).text_size(px(13.))
                 .child(div().size(px(22.)).flex_none().flex().items_center().justify_center().child(chrome::small_icon(IconName::FileDiff, 16., theme::faint())))
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(title))
-                .child(totals_view(total).opacity(1. - fold.turn))
+                .children(totals_view(total).map(|total| total.opacity(1. - fold.turn)))
                 .child(agent_group::chevron(fold.turn)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx)));
         let body = fold.shown().then(|| {
@@ -434,7 +513,7 @@ impl Hangar {
                             .child(chrome::small_icon(if file.created { IconName::FilePlus } else { IconName::FilePen }, 15., theme::faint())))
                         .child(div().flex_none().max_w(relative(0.6)).truncate().child(name))
                         .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::faint()).child(dir))
-                        .child(totals_view((file.added, file.removed))))
+                        .children(totals_view((file.added, file.removed))))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_file(path.clone(), None, window, cx))))).into_any_element()
             }).collect();
             div().w_full().py(px(4.)).border_t_1().border_color(theme::border()).flex().flex_col().children(rows)
@@ -449,8 +528,9 @@ impl Hangar {
         let summary = summarize_capsule(&self.chat.events, parts, |call| self.agent_failed(call), |tool| self.memory_saved(tool));
         if summary.actions == 0 && summary.thoughts > 0 { return self.render_capsule_group(row, parts, cx); }
         self.deactivate_capsule_scrolls(row);
-        let live = self.work_line_host() == Some(row);
-        let absorbed = live && !self.chat.live_thinking.trim().is_empty();
+        let hosts = self.work_line_host() == Some(row);
+        let live = hosts || self.steps_in_turn(row);
+        let absorbed = live && self.live_group_at().is_some() && !self.chat.live_thinking.trim().is_empty();
         let mut visible: Vec<Tool> = parts.iter().copied().filter(|&tool| {
             let event = &self.chat.events[tool.call];
             if event.kind == "thinking" { conversation::is_visible_thinking(event) }
@@ -479,7 +559,7 @@ impl Hangar {
         let default_open = live || summary.thoughts > 0 && !appearance::get().thinking_collapsed;
         let open = default_open != self.expanded.contains(&toggle_key);
         let fold_state = fold(format!("{row}-fold"), open, still, window, cx);
-        let header = if live {
+        let header = if hosts {
             let done = capsule_look::done_so_far(&self.chat.events, parts, |call| self.agent_failed(call), |tool| self.memory_saved(tool));
             self.work_line_header(row, toggle_key, open, &done, cx)
         } else {
@@ -543,6 +623,13 @@ impl Hangar {
         div().w_full().flex().flex_col().child(header).children(body.map(|body| fold_state.wrap(body))).children(sent).into_any_element()
     }
 
+    /// Se esta linha é o bloco do turno em curso. Segue sendo à espera de uma permissão, ou com uma página mostrada abaixo dele.
+    fn steps_in_turn(&self, row: &str) -> bool {
+        let last = self.prefix_items().iter().rev().find(|item| !matches!(item, Item::Tasks { .. }));
+        self.chat.in_turn() && matches!(last, Some(item @ Item::Group { tools, .. }) if item.id(&self.chat.events) == row
+            && tools.last().is_some_and(|tool| self.conversation.nothing_said_after(tool.call)))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_steps_run(&mut self, tools: &[Tool], row: &str, start: Option<f64>, last: bool, sent: &mut HashSet<usize>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         sent.extend(tools.iter().filter(|t| sends_files(&self.chat.events[t.call])).map(|t| t.call));
@@ -552,18 +639,13 @@ impl Hangar {
         let text = run_text(events, tools);
         let failed = tools.iter().filter(|t| t.result.is_some_and(|i| events[i].is_error == Some(true))).count();
         let running = end.result.is_none() && self.running(end.call);
-        let took = events[first.call].ts.zip(end.result.and_then(|i| events[i].ts)).map(|(a, b)| b - a).filter(|took| *took >= 1.);
-        let small = |text: String, color: Hsla| div().flex_none().text_size(px(12.)).text_color(color).child(text);
-        let ending = if failed > 0 { Some(small(rows::failed_count(failed), theme::danger())) }
-            else if running { Some(small(tr("steps_running"), theme::accent_text())) }
-            else if matches!(same(&events[end.call]), Some(Same::Edit(_))) { Some(totals_view(edit_totals(events, tools))) }
-            else { took.map(|took| small(chrome::format_elapsed(Duration::from_secs_f64(took.min(1e9))), theme::faint())) };
+        let ending = run_ending(events, tools, failed, running);
         let key = format!("{row}#run-{id}");
         let open = self.expanded.contains(&key);
         let fold = fold(format!("{key}-fold"), open, self.in_tab_preview, window, cx);
         // Uma falha no meio não pinta a linha inteira: o contador ao lado já diz.
         let node = step_node(&self.chat.events[end.call], text.icon, false, failed == tools.len(), running, 1.);
-        let line = step_button(format!("steps-run-{id}"), &text, ending.map(IntoElement::into_any_element), fold.turn, cx)
+        let line = step_button(format!("steps-run-{id}"), &text, ending, fold.turn, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)));
         let body = fold.shown().then(|| {
             let mut inner = div().w_full().pl(px(4.)).pt(px(6.)).flex().flex_col().gap(px(8.));
@@ -617,34 +699,32 @@ impl Hangar {
         }
         let Some(at) = tool.result else { return self.tool_body_inner(tool, row, shown_outside, cx) };
         let failed = self.chat.events[at].is_error == Some(true);
-        let family = conversation::family(name.as_deref());
-        if family == Family::Read && !failed && let Some(body) = self.render_read_body(tool, at, row, cx) { return body; }
+        if conversation::family(name.as_deref()) == Family::Read && !failed {
+            // A miniatura da imagem é a do corpo de todos os estilos.
+            if files::is_image(editdiff::input_path(call.tool_input.as_ref())) { return self.tool_body_inner(tool, row, shown_outside, cx); }
+            if let Some(body) = self.render_read_body(tool, at, row, cx) { return body; }
+        }
         let script = name.as_deref() == Some("REPL");
         let mut body = div().w_full().flex().flex_col().gap(px(8.)).pt(px(6.));
-        let command = (family == Family::Run && !script).then(|| {
-            let input = self.chat.events[tool.call].tool_input.as_ref();
-            ["command", "cmd", "code"].into_iter().find_map(|key| input?.get(key)?.as_str()).unwrap_or_default().trim().to_owned()
-        }).filter(|command| !command.is_empty());
-        if let Some(command) = command {
-            let view = self.text_view(&format!("{key}:command"), row, conversation::fenced_as(conversation::clip(&command, 2_000).0, "bash"), cx);
+        body = body.children(asked(&key, &self.chat.events[tool.call]));
+        if let Some(command) = command_of(&self.chat.events[tool.call]) {
+            let view = self.text_view(&format!("{key}:command"), row, command, cx);
             body = body.child(chat_text(&view, cx));
-        } else if family == Family::Other && let Some(input) = self.chat.events[tool.call].tool_input.as_ref().filter(|input| input.len() > 1) {
-            body = body.child(body_box().px(px(12.)).py(px(9.)).child(readable::value_view(&format!("{key}-ask"), &readable::of_input(input))));
         }
-        let output = self.chat.events[at].result.clone().unwrap_or_default();
-        let web = name.as_deref() == Some("WebSearch");
-        if let Some(data) = readable::cached(&key, &output, web) {
-            body = body.child(body_box().px(px(12.)).py(px(10.)).when(failed, |el| el.border_color(theme::danger().alpha(0.35)))
-                .child(readable::view(&format!("{key}-data"), &data)));
+        // Só emprestada: uma saída grande seria copiada a cada quadro.
+        let output = self.chat.events[at].result.as_deref().unwrap_or_default();
+        if let Some(data) = readable::cached(&key, output, name.as_deref() == Some("WebSearch"), failed) {
+            body = body.child(data_box(&key, &data).when(failed, |el| el.border_color(theme::danger().alpha(0.35))));
         } else if name.as_deref() == Some("WebFetch") && !failed {
-            let view = self.text_view(&format!("{key}:page"), row, safe_markdown(conversation::clip(&output, DETAIL_MAX).0), cx);
+            let page = safe_markdown(conversation::clip(output, DETAIL_MAX).0);
+            let view = self.text_view(&format!("{key}:page"), row, page, cx);
             body = body.child(body_box().px(px(12.)).py(px(10.)).child(chat_text(&view, cx).text_size(px(13.))));
         } else if output.trim().is_empty() {
             body = body.child(div().text_size(px(12.5)).text_color(theme::faint()).child(tr("steps_no_output")));
         } else {
             let result_key = format!("{key}:result");
-            let detail = self.prepared_detail(&result_key, || output.clone());
-            body = body.children(desktop_look::exit_code_line(&output))
+            let detail = self.prepared_detail(&result_key, || output.to_owned());
+            body = body.children(desktop_look::exit_code_line(output))
                 .child(self.detail(row, &result_key, detail, tr("tool_output"), tr("copy_result"), failed, cx));
         }
         let label = tr(if script { "steps_show_code" } else { "steps_show_raw" });
@@ -659,7 +739,7 @@ impl Hangar {
         let call = &self.chat.events[tool.call];
         let (key, path) = (call.id.clone(), editdiff::input_path(call.tool_input.as_ref()).to_owned());
         let full = self.chat.events[result].result.as_deref().unwrap_or_default();
-        if path.is_empty() || full.trim().is_empty() || files::is_image(&path) { return None; }
+        if path.is_empty() || full.trim().is_empty() { return None; }
         let total = self.result_lines(&self.chat.events[result]);
         let head = full.lines().take(READ_LINES).map(|line| conversation::clip(line, READ_LINE_CHARS).0).collect::<Vec<_>>().join("\n");
         let head = without_numbers(&head);
@@ -681,7 +761,8 @@ impl Hangar {
     pub(super) fn render_steps_tasks(&mut self, row: &str, tasks: &[Task], window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let done = tasks.iter().filter(|t| matches!(t.status, TaskStatus::Completed | TaskStatus::Skipped)).count();
         let count = tr("steps_tasks_count").replace("{done}", &done.to_string()).replace("{total}", &tasks.len().to_string());
-        let now = tasks.iter().find(|t| t.status == TaskStatus::InProgress).map(|t| if t.active_form.is_empty() { t.subject.clone() } else { t.active_form.clone() })
+        let now = tasks.iter().find(|t| t.status == TaskStatus::InProgress)
+            .map(|t| [&t.active_form, &t.subject].into_iter().find(|text| !text.is_empty()).cloned().unwrap_or_else(|| tr("tasks_untitled")))
             .unwrap_or_else(|| if done == tasks.len() { tr("tasks_all_done") } else { String::new() });
         let key = format!("{row}#open");
         let open = self.expanded.contains(&key);
@@ -720,15 +801,14 @@ pub(crate) fn sample_block(id: &str, events: &[ChatEvent], open: bool, detail: O
             let (call, result) = (&events[tool.call], tool.result.map(|i| &events[i]));
             let thought = call.kind == "thinking";
             let text = if thought {
-                StepText { icon: IconName::Brain, verb: String::new(), strong: conversation::thought_summary(call.text.as_deref().unwrap_or_default()), faint: String::new(), mono: false }
+                StepText::thought(call.text.as_deref().unwrap_or_default())
             } else if run.len() > 1 { run_text(events, &tools[run.clone()]) } else { step_text(call) };
-            let node = if thought { capsule_look::thought_node() } else { step_node(call, text.icon.clone(), false, false, false, 1.) };
+            let node = if thought { capsule_look::thought_node() } else { step_node(call, text.icon, false, false, false, 1.) };
             let ending = if run.len() > 1 { None } else { step_ending(call, result, false, false) };
             let shown = fold(format!("{id}-{n}-fold"), detail == Some(n), false, window, cx);
             let line = step_button(format!("{id}-{n}"), &text, ending, shown.turn, cx).tab_stop(false);
             let data = result.filter(|_| shown.shown()).and_then(|r| readable::read(r.result.as_deref().unwrap_or_default()));
-            let body = data.map(|data| shown.wrap(div().pt(px(6.)).pr(px(20.))
-                .child(body_box().px(px(12.)).py(px(10.)).child(readable::view(&format!("{id}-{n}-data"), &data)))));
+            let body = data.map(|data| shown.wrap(div().pt(px(6.)).pr(px(20.)).child(data_box(&format!("{id}-{n}"), &data))));
             opening.row(n, timeline_step(n + 1 == count, node, div().flex_1().min_w_0().flex().flex_col().child(line).children(body))).into_any_element()
         }).collect())
     });
@@ -738,7 +818,7 @@ pub(crate) fn sample_block(id: &str, events: &[ChatEvent], open: bool, detail: O
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatEvent, Tool, changed_files, header_title, place, run_text, step_runs, step_text, summarize_capsule, without_numbers};
+    use super::{ChatEvent, StepText, Tool, changed_files, header_title, place, run_text, step_runs, step_text, summarize_capsule, without_numbers};
     use serde_json::json;
     use std::collections::HashMap;
 
@@ -784,6 +864,37 @@ mod tests {
         let tools = tools(&events);
         assert_eq!(step_runs(&events, &tools), vec![0..3, 3..4]);
         assert_eq!(run_text(&events, &tools[0..3]).strong, "2 comandos");
+    }
+
+    #[test]
+    fn a_codex_patch_is_an_edit_with_the_names_of_its_files() {
+        crate::i18n::english_in_this_thread(false);
+        let patch = |id: &str, files: &[&str]| call(id, "apply_patch", json!({"patch": files.iter()
+            .map(|file| format!("*** Update File: {file}\n-a\n+b\n")).collect::<String>()}));
+        assert_eq!(step_text(&patch("p1", &["src/a.rs"])), StepText { faint: "src".into(), ..step_text(&call("e", "Edit", json!({"file_path": "a.rs"}))) });
+        assert_eq!(step_text(&patch("p2", &["src/a.rs", "src/b.rs"])).strong, "a.rs, b.rs");
+        let events = [patch("p3", &["src/a.rs"]), patch("p4", &["src/a.rs"]), patch("p5", &["src/a.rs", "src/b.rs"])];
+        assert_eq!(step_runs(&events, &tools(&events)), vec![0..2, 2..3]);
+    }
+
+    #[test]
+    fn each_skill_keeps_its_own_line() {
+        let events = ["simplify", "code-review", "verify"].map(|skill| call(skill, "Skill", json!({"skill": skill})));
+        assert_eq!(step_runs(&events, &tools(&events)), vec![0..1, 1..2, 2..3]);
+    }
+
+    #[test]
+    fn a_note_that_arrives_mid_work_does_not_split_the_turn() {
+        let edit = |id: &str, path: &str| call(id, "Edit", json!({"file_path": path, "old_string": "a", "new_string": "b"}));
+        let note = || ChatEvent { kind: "user_msg".into(), id: "n".into(), text: Some("[de: filha] pronto".into()), ..Default::default() };
+        let said = || ChatEvent { kind: "assistant_msg".into(), text: Some("Pronto".into()), ..Default::default() };
+        let result = || ChatEvent { kind: "tool_result".into(), ..Default::default() };
+        let count = |events: &[ChatEvent]| {
+            let paired = (0..events.len()).filter(|&i| events[i].kind == "tool_use").map(|i| (i, i + 1)).collect();
+            changed_files(events, &paired, events.len() - 1).len()
+        };
+        assert_eq!(count(&[edit("t1", "/a"), result(), note(), edit("t2", "/b"), result(), said()]), 2);
+        assert_eq!(count(&[edit("t3", "/a"), result(), said(), note(), edit("t4", "/b"), result(), said()]), 1);
     }
 
     #[test]
