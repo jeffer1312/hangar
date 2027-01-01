@@ -35,8 +35,10 @@ impl Drawing {
                 let room = f32::from(area.size.width.min(area.size.height)) / 2. - HALO.0 - HALO.1;
                 let radius = room.min(ORB_RADIUS) * grow * (1. + BREATHE * breath);
                 let halo = radius + HALO.0 + HALO.1 * breath;
-                let ring = Bounds::centered_at(area.center(), size(px(halo * 2.), px(halo * 2.)));
-                window.paint_quad(fill(ring, Hsla::from(rgb(*accent)).opacity(0.13)).corner_radii(px(halo)));
+                // Uma luz que some antes da borda, e não um disco com contorno.
+                let core = halo * 0.5;
+                let light = BoxShadow { color: Hsla::from(rgb(*accent)).opacity(0.2), offset: Point::default(), blur_radius: px(core), spread_radius: px(0.), inset: false };
+                window.paint_drop_shadows(Bounds::centered_at(area.center(), size(px(core * 2.), px(core * 2.))), Corners::all(px(core)), &[light]);
                 paint_rest_orb(area.center(), radius, *accent, *dark, window);
             }
             Self::Picture(image) => {

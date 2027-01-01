@@ -170,7 +170,7 @@ pub(crate) fn piece_card(title: String, count: usize, handle: impl FnOnce(Div) -
         .when(count > 0, |el| el.child(div().font_weight(FontWeight::MEDIUM).text_color(theme::muted()).font_features(chrome::tabular()).child(count.to_string())))
         .child(div().flex_1()).children(menu);
     div().w_full().flex_shrink_0().flex().flex_col().pb(px(14.)).rounded(px(16.)).border_1().border_color(theme::border()).bg(theme::surface())
-        .shadow(vec![halo(gpui_kit::black().opacity(0.2), 30., 0., 10.)]).child(handle(head))
+        .shadow(vec![halo(gpui_kit::black().opacity(0.2), 16., 0., 5.)]).child(handle(head))
         .children(body.into_iter().enumerate().map(|(at, row)| div().mx(px(16.))
             .map(|el| if at == 0 { el.mt(px(4.)) } else { el.mt(px(11.)).pt(px(11.)).border_t_1().border_color(theme::muted().opacity(0.26)) }).child(row)))
 }
@@ -178,7 +178,7 @@ pub(crate) fn piece_card(title: String, count: usize, handle: impl FnOnce(Div) -
 /// A fala do Assistente em cima do personagem.
 pub(crate) fn speech(text: impl IntoElement) -> Div {
     div().w_full().min_h(px(50.)).px(px(16.)).py(px(13.)).flex().items_center().rounded(px(16.)).border_1().border_color(theme::border()).bg(theme::surface())
-        .shadow(vec![halo(gpui_kit::black().opacity(0.2), 30., 0., 10.)]).text_size(px(15.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
+        .shadow(vec![halo(gpui_kit::black().opacity(0.2), 16., 0., 5.)]).text_size(px(15.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
         .child(div().flex_1().min_w_0().whitespace_normal().child(text))
 }
 
@@ -419,7 +419,7 @@ impl Hangar {
                 .child(page_button(Button::new("assistant-board-see-conversation").small().label(tr_shared("assistant_board_see_conversation", &[])), Weight::Full, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_board_conversation(cx))))).into_any_element(),
         };
-        Press::new("assistant-board-speech").w_full().rounded(px(16.)).cursor_pointer().text_left()
+        Press::new("assistant-board-speech").w_full().rounded(px(16.)).cursor_pointer().text_left().line_height(phi())
             .hover(|s| s.opacity(0.92)).focus_visible(|s| s.border_2().border_color(theme::accent()))
             .accessibility_label(tr_shared("assistant_board_open_conversation", &[]))
             .child(speech(said)).on_click(cx.listener(|this, _, _, cx| this.toggle_board_conversation(cx))).into_any_element()
@@ -673,7 +673,8 @@ impl Hangar {
                 .on_click(cx.listener(move |_, _, window, cx| open_link_later(window.window_handle(), link.clone(), false, false, cx))).into_any_element());
         }
         let toggle = pending.id.clone();
-        let text = Press::new(id("row")).flex_1().min_w_0().flex().text_left().rounded(px(6.)).cursor_pointer().hover(|s| s.opacity(0.85)).focus_visible(|s| s.bg(theme::hover()))
+        // O botão de base centraliza e aperta a linha: aqui são palavras como as das outras linhas.
+        let text = Press::new(id("row")).flex_1().min_w_0().flex().justify_start().text_left().line_height(phi()).rounded(px(6.)).cursor_pointer().hover(|s| s.opacity(0.85)).focus_visible(|s| s.bg(theme::hover()))
             .accessibility_label(title.clone()).aria_expanded(self.inbox_expanded(pending)).child(board_words(title, place, words.line))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle_inbox_row(slot, &toggle, window, cx)));
         div().flex().flex_col().child(board_line(text, ends)).children(self.render_inbox_under(slot, pending, window, cx))
@@ -693,7 +694,19 @@ impl Hangar {
         let sheet = extra == "#look";
         cx.defer_in(window, move |this, window, cx| {
             this.open_assistant(window, cx);
-            if sheet { this.toggle_look_sheet(window, cx); }
+            if !sheet { return; }
+            // A dona achada fecha a folha: só abre com a aparência dela lida.
+            cx.spawn_in(window, async move |this, cx| {
+                for _ in 0..60 {
+                    cx.background_executor().timer(Duration::from_millis(200)).await;
+                    let opened = this.update_in(cx, |this, window, cx| {
+                        let read = this.assistant.board.view.is_some();
+                        if read { this.toggle_look_sheet(window, cx); }
+                        read
+                    });
+                    if !matches!(opened, Ok(false)) { return; }
+                }
+            }).detach();
         });
     }
 }
