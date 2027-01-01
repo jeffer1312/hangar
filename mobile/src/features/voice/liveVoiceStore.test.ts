@@ -160,8 +160,8 @@ describe('Codex ou Google', () => {
     expect(api.models).not.toHaveBeenCalled();
   });
 
-  test.each([['codex', false], ['google', true]] as const)('com %s a oferta leva os endereços do aparelho: %s', async (provider, toServer) => {
-    api.settings.mockResolvedValue(both(provider, null));
+  test.each([['codex', 'google_missing', false], ['codex', null, true], ['google', null, true]] as const)('com %s e Google %s a oferta leva os endereços do aparelho: %s', async (provider, google, toServer) => {
+    api.settings.mockResolvedValue(both(provider, google));
     openA(); await settle();
     await useLiveVoice.getState().start();
     expect(calls[0].start).toHaveBeenCalledWith(a, expect.anything(), expect.any(Number), toServer);

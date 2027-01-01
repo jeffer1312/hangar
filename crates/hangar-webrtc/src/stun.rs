@@ -1,20 +1,38 @@
 //! O endereço desta máquina na internet, que ela mesma não conhece atrás do roteador: um servidor STUN público responde de onde
-//! o pacote chegou. A pergunta sai pelo socket da chamada, porque a porta que o roteador abriu é a dele.
+//! o pacote chegou. A pergunta sai pelo socket da chamada, porque a porta que o roteador abriu é a dele. O leitor do str0m não
+//! serve aqui: ele recusa resposta sem assinatura, e a de um servidor público vem sem.
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
+use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const SERVERS: [&str; 2] = ["stun.cloudflare.com:3478", "stun.l.google.com:19302"];
+const NAMES_FOR: Duration = Duration::from_millis(700);
 const TRIES: usize = 3;
 const TRY_FOR: Duration = Duration::from_millis(300);
 const COOKIE: [u8; 4] = [0x21, 0x12, 0xA4, 0x42];
 const BINDING_SUCCESS: [u8; 2] = [0x01, 0x01];
 const XOR_MAPPED_ADDRESS: [u8; 2] = [0x00, 0x20];
 
-/// Espera até [`TRIES`] × [`TRY_FOR`]; `None` sem internet ou com UDP bloqueado.
+/// Os servidores achados até [`NAMES_FOR`]: sem rede, o sistema segura a busca do nome por muitos segundos.
+fn servers() -> Vec<SocketAddr> {
+    let (found, names) = mpsc::channel();
+    for name in SERVERS {
+        let found = found.clone();
+        std::thread::spawn(move || {
+            let address = name.to_socket_addrs().ok().and_then(|mut all| all.find(SocketAddr::is_ipv4));
+            let _ = found.send(address);
+        });
+    }
+    let until = Instant::now() + NAMES_FOR;
+    SERVERS.iter().map_while(|_| names.recv_timeout(until.saturating_duration_since(Instant::now())).ok()).flatten().collect()
+}
+
+/// Espera até [`NAMES_FOR`] mais [`TRIES`] × [`TRY_FOR`]; `None` sem internet ou com UDP bloqueado.
 pub(crate) fn public_address(socket: &UdpSocket) -> Option<SocketAddr> {
-    let servers: Vec<SocketAddr> = SERVERS.iter().filter_map(|name| name.to_socket_addrs().ok()?.find(SocketAddr::is_ipv4)).collect();
+    let servers = servers();
     if servers.is_empty() { return None; }
     let (id, mut buffer) = (fresh_id(), [0u8; 512]);
     for _ in 0..TRIES {
@@ -22,18 +40,19 @@ pub(crate) fn public_address(socket: &UdpSocket) -> Option<SocketAddr> {
         let until = Instant::now() + TRY_FOR;
         while let Some(left) = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) {
             socket.set_read_timeout(Some(left)).ok()?;
-            let Ok((n, from)) = socket.recv_from(&mut buffer) else { break };
+            let (n, from) = match socket.recv_from(&mut buffer) {
+                Ok(received) => received,
+                Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break,
+                // No Windows, a recusa de um servidor chega aqui como erro; o outro ainda pode responder.
+                Err(_) => continue,
+            };
             if servers.contains(&from) && let Some(address) = mapped(&buffer[..n], id) { return Some(address); }
         }
     }
     None
 }
 
-fn fresh_id() -> [u8; 12] {
-    let mut id = [0; 12];
-    for part in id.chunks_mut(8) { part.copy_from_slice(&RandomState::new().build_hasher().finish().to_ne_bytes()[..part.len()]); }
-    id
-}
+fn fresh_id() -> [u8; 12] { std::array::from_fn(|_| RandomState::new().build_hasher().finish() as u8) }
 
 fn request(id: [u8; 12]) -> [u8; 20] {
     let mut message = [0; 20];

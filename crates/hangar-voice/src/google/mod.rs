@@ -197,7 +197,7 @@ async fn connect(sdp: String, device: Option<IpAddr>, audio: Arc<CallAudio>) -> 
         Ok(Err(error)) => { log(format!("google answer failed kind={error:?}")); return Err(VoiceFailure::DeviceNetwork); }
         Err(_) => { log("google answer task failed"); return Err(VoiceFailure::DeviceNetwork); }
     };
-    log(format!("google answer public={}", answer.public));
+    log(format!("google answer public={}", hangar_webrtc::has_public_address(&answer.sdp)));
     let (sent, stop) = (answer.sdp.clone(), Arc::new(AtomicBool::new(false)));
     let (events_tx, events) = async_channel::unbounded();
     // A thread acaba sozinha pelo `stop`: ninguém precisa esperá-la.

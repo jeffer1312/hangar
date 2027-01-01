@@ -1324,7 +1324,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   acaba com o código do motivo.
   - **Caminho do áudio.** O servidor responde a oferta do aparelho (`hangar_webrtc::answer`) e liga o som ao `hangar-agy-mic`. A
     oferta leva os endereços do aparelho, e é por eles que o servidor chama primeiro: sem isso o firewall dele recusa o áudio
-    que chega. Aparelho e servidor perguntam o endereço na internet a um servidor STUN público (Cloudflare e Google), só nesta voz, e
+    que chega. Aparelho e servidor perguntam o endereço na internet a um servidor STUN público (Cloudflare e Google), só onde esta voz existe, e
     se ligam de redes diferentes; não há servidor de repasse. Sem caminho UDP entre os dois, `network`.
     [Medição](#voz-do-google-de-outra-rede-e-conta-sem-voz-01012027).
   - **O `agy` da chamada** roda com `--model gemini-4-neon-low` na pasta `~/.hangar/voice-call-<porta>`, sem ferramenta de comando,

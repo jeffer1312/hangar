@@ -387,8 +387,10 @@ pub(crate) async fn sdp_answer(incoming: &async_channel::Receiver<Incoming>, thr
 
 /// A recusa da voz na abertura. Para a conta sem voz no plano, a OpenAI responde como se o endereço não existisse.
 fn refused_start(message: &str) -> VoiceFailure {
-    if message.contains("404 Not Found") && message.contains("/realtime/calls") { VoiceFailure::AccountWithoutVoice }
-    else { VoiceFailure::Realtime(message.to_owned()) }
+    if message.contains("404 Not Found") && message.contains("/realtime/calls") {
+        log("realtime refused: 404 on /realtime/calls");
+        VoiceFailure::AccountWithoutVoice
+    } else { VoiceFailure::Realtime(message.to_owned()) }
 }
 
 pub(crate) fn rpc_failure(error: RpcError) -> VoiceFailure {
@@ -2565,12 +2567,15 @@ mod tests {
     #[tokio::test]
     async fn stored_memory_connects_without_invite() {
         let (developer, prompt, first) = connect_with_memory(|file| {
-            crate::memory::remember(file, crate::memory::Kind::Pessoa, "Desenvolvedor", None, day(10, 11)).unwrap();
+            crate::memory::remember(file, crate::memory::Kind::Pessoa, "Desenvolvedor", None, LATER).unwrap();
         }).await;
         assert_eq!(first, "Modo planejar.", "a chamada normal não pede fala ao modelo ao conectar");
         assert!(!prompt.contains("Primeira conversa") && !developer.contains("Passo 1"));
         assert!(developer.contains("Desenvolvedor"), "{developer}");
     }
+
+    /// A chamada lê a memória no dia de hoje, e a nota velha some: no futuro ela nunca é velha.
+    const LATER: chrono::NaiveDate = chrono::NaiveDate::from_ymd_opt(2999, 1, 1).unwrap();
 
     fn day(month: u32, day: u32) -> chrono::NaiveDate { chrono::NaiveDate::from_ymd_opt(2026, month, day).unwrap() }
 
@@ -2578,10 +2583,9 @@ mod tests {
     #[tokio::test]
     async fn stored_preferences_reach_the_voice_that_speaks() {
         let (_, prompt, _) = connect_with_memory(|file| {
-            let today = day(10, 11);
             crate::memory::remember(file, crate::memory::Kind::Preferencia,
-                "Preservar as opções A e B com consequências e recomendação.", None, today).unwrap();
-            crate::memory::remember(file, crate::memory::Kind::Projeto, "Prazo da TK-1 sexta.", None, today).unwrap();
+                "Preservar as opções A e B com consequências e recomendação.", None, LATER).unwrap();
+            crate::memory::remember(file, crate::memory::Kind::Projeto, "Prazo da TK-1 sexta.", None, LATER).unwrap();
         }).await;
         assert!(prompt.contains("Preservar as opções A e B"), "{prompt}");
         assert!(!prompt.contains("TK-1"), "só o jeito de falar vai à voz; fato de projeto fica com o organizador");

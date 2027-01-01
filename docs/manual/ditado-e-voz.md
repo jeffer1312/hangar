@@ -65,8 +65,8 @@ botão fica na barra de cima; no celular, toque no botão **Voz ao vivo**.
 - Ela fala pela sua conta do Codex ou pela do Google. A escolha fica em **Quem fala**, nos ajustes da
   voz, e só muda fora da conversa. Se o servidor ainda não entrou na conta do Google, **Entrar na conta**
   leva ao login.
-- A voz do Google liga o aparelho direto ao servidor, de qualquer rede. Algumas redes de celular ou de empresa bloqueiam
-  essa ligação: nelas, use o Wi-Fi do servidor ou uma VPN. A do Codex não depende disso.
+- A voz do Google liga o aparelho direto ao servidor, na mesma rede ou de outra. Algumas redes de celular ou de empresa
+  bloqueiam essa ligação: nelas, use o Wi-Fi do servidor ou uma VPN. A do Codex não depende disso.
 - A voz do Codex precisa de uma conta paga do ChatGPT: o plano grátis não tem a voz ao vivo.
 - O microfone só abre quando você começa a conversa.
 - Durante a conversa, uma orbe mostra se ela ouve, pensa, fala ou faz algo, em qualquer tela, com os botões

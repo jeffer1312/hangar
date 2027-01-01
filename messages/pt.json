@@ -161,7 +161,7 @@
   "live_voice_error_no_account": "Nenhuma conta Codex neste servidor. Entre numa conta Codex em Contas.",
   "live_voice_error_codex_missing": "O Codex não está instalado neste servidor.",
   "live_voice_error_account_missing": "A conta Codex escolhida não existe mais neste servidor. Escolha outra nos ajustes.",
-  "live_voice_error_account_without_voice": "Esta conta do ChatGPT não tem a voz ao vivo; o plano grátis fica sem ela. Escolha outra conta Codex nos ajustes da voz.",
+  "live_voice_error_account_without_voice": "Esta conta do ChatGPT não tem a voz ao vivo; o plano grátis fica sem ela. Troque a conta Codex nos ajustes da voz; num servidor de outra pessoa, quem troca é o dono.",
   "live_voice_error_connection_lost": "A conexão com o servidor caiu.",
   "live_voice_error_microphone": "Sem acesso ao microfone. Confira a permissão do navegador.",
   "live_voice_error_timeout": "O servidor demorou demais para responder.",

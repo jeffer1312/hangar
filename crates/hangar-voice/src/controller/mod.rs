@@ -780,7 +780,7 @@ fn failure_text(failure: &VoiceFailure) -> (&'static str, String) {
         VoiceFailure::AppServer => ("app_server", "O Codex local parou de responder.".into()),
         VoiceFailure::Realtime(detail) => ("realtime", format!("Não foi possível manter a chamada. Confira a conexão e tente conectar novamente. {detail}").trim_end().to_owned()),
         VoiceFailure::AccountWithoutVoice => ("account_without_voice", "Esta conta do ChatGPT não tem a voz ao vivo; o plano grátis fica sem ela. \
-            Escolha outra conta Codex nos ajustes da voz.".into()),
+            Troque a conta Codex nos ajustes da voz; num servidor de outra pessoa, quem troca é o dono.".into()),
         VoiceFailure::Network => ("network", "Sem conexão de áudio com a OpenAI; a rede ou o firewall pode estar bloqueando UDP.".into()),
         VoiceFailure::Timeout => ("timeout", "A chamada parou de responder e foi encerrada. Tente conectar novamente.".into()),
         VoiceFailure::Organizer => ("organizer", "O organizador da voz falhou nesta fala; a conversa continua.".into()),

@@ -4,7 +4,7 @@ use super::*;
 mod cards;
 mod orb;
 mod orb_stage;
-use cards::{Doing, DoneItem, ProviderRow, Unfulfilled, VoiceSession, google_checking, parse_doing, parse_done, parse_unfulfilled, provider_rows, read_voice_memory, voice_offered};
+use cards::{Doing, DoneItem, ProviderRow, Unfulfilled, VoiceSession, google_available, google_checking, parse_doing, parse_done, parse_unfulfilled, provider_rows, read_voice_memory, voice_offered};
 pub(super) use cards::VoiceMemory;
 pub(crate) use orb::{OrbPose, OrbState, orb_face};
 pub(crate) use cards::{DoneItem as VoiceDoneItem, done_card, done_rows, provider_card, provider_track};
@@ -766,8 +766,8 @@ impl Hangar {
         let screen = self.selected.as_ref().map(|s| (self.open_server(), s.name.clone()));
         let actions = Value::Array(HANGAR_ACTIONS.iter().map(|a| json!({"id": a.id, "label": a.label, "description": a.description})).collect());
         self.voice.generation += 1;
-        // Ajustes ainda por chegar: a oferta com o endereço de fora serve às duas vozes.
-        let to_server = self.voice.settings.as_ref().is_none_or(VoiceSettings::google);
+        // Quem decide a voz é o servidor, e o ajuste guardado aqui pode estar velho; a oferta com os endereços serve às duas.
+        let to_server = self.voice.settings.as_ref().is_none_or(VoiceSettings::google) || google_available(&self.voice.providers);
         self.voice.call = Some(Voice::start(self.runtime.handle(), &api, self.active_token.clone(), screen.clone(), actions, to_server, events_tx));
         (self.voice.server, self.voice.target) = (Some(self.active_key()), screen);
         self.voice.activity = CallActivity::Idle;
