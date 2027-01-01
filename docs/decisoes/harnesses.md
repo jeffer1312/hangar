@@ -1924,7 +1924,7 @@ Duas falhas do dono no iPhone, com o notebook (Linux, UFW ligado) na mesma rede 
   pacote, e a resposta volta pela conexão que ele abriu.
 - **Outra rede.** A rede do dono manteve a mesma porta de saída para três servidores STUN, em 3 de 3 sockets, que é o que a ligação direta
   pede. Rede de celular ou de empresa que troca a porta a cada destino continua sem caminho.
-- **Codex, 404 em `/backend-api/codex/realtime/calls`.** No `codex-cli` 0.180.0, a conta `free` deu 404 em 2 de 2 aberturas e a `pro`
+- **Codex, 404 em `/backend-api/codex/realtime/calls`.** No `codex-cli` 0.180.0, a conta `free` deu 404 em 2 de 2 aberturas, pela notificação `thread/realtime/error`, e a `pro`
   devolveu o SDP na primeira. Vira `account_without_voice`.
 
 **Sem prova ainda:** chamada real num celular depois da correção, na mesma rede e pelo 4G/5G.

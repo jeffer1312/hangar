@@ -394,7 +394,7 @@ fn refused_start(message: &str) -> VoiceFailure {
 }
 
 pub(crate) fn rpc_failure(error: RpcError) -> VoiceFailure {
-    match error { RpcError::Timeout => VoiceFailure::Timeout, RpcError::Server(m) => VoiceFailure::Realtime(m), _ => VoiceFailure::AppServer }
+    match error { RpcError::Timeout => VoiceFailure::Timeout, RpcError::Server(m) => refused_start(&m), _ => VoiceFailure::AppServer }
 }
 
 /// Só o tipo: a mensagem do servidor pode repetir o texto enviado.
@@ -1873,6 +1873,7 @@ mod tests {
     fn only_the_missing_voice_address_means_the_account_has_no_voice() {
         let missing = r#"unexpected status 404 Not Found: {"detail":"Not Found"}, url: https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver"#;
         assert!(matches!(refused_start(missing), VoiceFailure::AccountWithoutVoice));
+        assert!(matches!(rpc_failure(RpcError::Server(missing.to_owned())), VoiceFailure::AccountWithoutVoice), "a recusa também pode vir na resposta do pedido");
         for other in ["ice failed", "unexpected status 500, url: https://chatgpt.com/backend-api/codex/realtime/calls", "unexpected status 404 Not Found, url: https://chatgpt.com/x"] {
             assert!(matches!(refused_start(other), VoiceFailure::Realtime(text) if text == other), "{other}");
         }
