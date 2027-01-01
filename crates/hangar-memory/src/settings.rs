@@ -10,6 +10,8 @@ use crate::Error;
 
 const PENDING_RESET: &str = "sync-reset.pending";
 const EFFORT_FILE: &str = "summary-effort.json";
+/// O hook dos agentes confere se este arquivo existe antes de consultar o servidor.
+pub const EACH_MESSAGE_FILE: &str = "each-message.json";
 
 #[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -80,6 +82,9 @@ pub struct Settings {
     /// Esforço de quem anota pelo Claude; `None` = o padrão do modelo.
     #[serde(skip)]
     pub summary_effort: Option<String>,
+    /// Procurar notas a cada mensagem do dono, com a escolha delas na OpenRouter.
+    #[serde(skip)]
+    pub each_message: bool,
     pub enabled: bool,
     #[serde(default)]
     pub summary: SummaryMode,
@@ -178,6 +183,7 @@ pub fn read(hangar_dir: &Path) -> Result<Settings, Error> {
                 state.semantic_revision = semantic.revision;
             }
             state.summary_effort = read_effort(&root, &state.summary);
+            state.each_message = read_each_message(&root);
             Ok(state)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
@@ -203,6 +209,28 @@ fn read_effort(root: &Path, summary: &SummaryMode) -> Option<String> {
     let saved: EffortSettings =
         serde_json::from_slice(&read_replaced(&root.join(EFFORT_FILE)).ok()?).ok()?;
     (saved.summary == *summary && EFFORTS.contains(&saved.effort.as_str())).then_some(saved.effort)
+}
+
+// Ausente ou ilegível é desligado: a escolha manda a mensagem do dono para fora.
+fn read_each_message(root: &Path) -> bool {
+    read_replaced(&root.join(EACH_MESSAGE_FILE)).is_ok_and(|data| serde_json::from_slice(&data).unwrap_or(false))
+}
+
+/// Liga ou desliga a busca a cada mensagem do dono.
+///
+/// # Errors
+/// Falha ao gravar.
+pub fn set_each_message(hangar_dir: &Path, on: bool) -> Result<Settings, Error> {
+    let root = hangar_dir.join("memory");
+    // A escolha de outra máquina pode chegar antes de a memória ser ligada aqui.
+    create_private(&root)?;
+    let _guard = lock_file(&root.join("access.lock"))?;
+    if on {
+        atomic_write(&root.join(EACH_MESSAGE_FILE), b"true")?;
+    } else {
+        remove_if_present(&root.join(EACH_MESSAGE_FILE))?;
+    }
+    read(hangar_dir)
 }
 
 /// Grava o esforço de quem anota agora; `None` volta ao padrão do modelo.
@@ -397,13 +425,7 @@ pub fn update_config(
     if root.is_symlink() {
         return Err(Error::Unavailable);
     }
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.recursive(true).create(&root)?;
+    create_private(&root)?;
     let _guard = lock_file(&root.join("access.lock"))?;
     let mut settings = read(hangar_dir)?;
     let has_summary = summary.is_some();
@@ -535,18 +557,23 @@ pub fn update_config(
     Ok(settings)
 }
 
-fn create_storage_dir(hangar_dir: &Path, path: &Path) -> Result<String, Error> {
-    // Recusa antes de criar, para a recusa não deixar pastas vazias para trás.
-    if reserved_area(hangar_dir, &planned_path(path)?)? {
-        return Err(Error::Invalid);
-    }
+/// Pasta que só o dono abre.
+fn create_private(path: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.recursive(true).create(path)?;
+    builder.recursive(true).create(path)
+}
+
+fn create_storage_dir(hangar_dir: &Path, path: &Path) -> Result<String, Error> {
+    // Recusa antes de criar, para a recusa não deixar pastas vazias para trás.
+    if reserved_area(hangar_dir, &planned_path(path)?)? {
+        return Err(Error::Invalid);
+    }
+    create_private(path)?;
     if path.is_symlink() {
         return Err(Error::Invalid);
     }
@@ -1057,6 +1084,24 @@ mod tests {
         let other = update(home, true, Some(SummaryMode::Api), Some("b".into())).unwrap();
         assert!(other.capture_since > 5);
         assert_eq!(other.summary_model, None);
+    }
+
+    #[test]
+    fn the_search_on_each_message_starts_off_and_stays_out_of_the_main_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        set_each_message(home, true).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(home.join("memory")).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        assert!(!read(home).unwrap().enabled);
+        set_each_message(home, false).unwrap();
+        assert!(!set(home, true).unwrap().each_message);
+        assert!(set_each_message(home, true).unwrap().each_message);
+        assert!(!std::fs::read_to_string(home.join("memory/settings.json")).unwrap().contains("each_message"));
+        assert!(!set_each_message(home, false).unwrap().each_message);
     }
 
     #[test]

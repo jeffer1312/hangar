@@ -222,6 +222,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "sonho-da-memoria" => Some(memory_dream::render),
         "memory-habits" => Some(private_memory::habits),
         "memory-team" => Some(private_memory::team),
+        "memory-each-message" => Some(private_memory::each_message),
         "memory-first-prompt" => Some(private_memory::first_prompt),
         "memory-sync" => Some(private_memory::sync),
         "memory-semantic" => Some(private_memory::semantic),

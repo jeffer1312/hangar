@@ -585,6 +585,7 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
 - **Estilo Etapas** (só no computador, **Aparência → Chamadas de ferramenta → Etapas**): o trabalho do agente fica numa linha com
   quantas vezes ele pensou, o que mudou, o que falhou e o tempo. Aberta, mostra uma etapa por linha; resultado em JSON aparece em
   campos com nome, com **Ver dados originais** ao lado. No fim da resposta, um cartão lista os arquivos mudados.
+  É o estilo que o tema **Claro** liga ao ser escolhido.
 - **Pele Terminal** (no nativo, **Aparência → Chamadas de ferramenta → Terminal**): fica parecida com o Claude Code. O texto do agente abre com uma bolinha e cada chamada
   com a bolinha do estado dela (cor de destaque rodando, verde concluída, vermelha com erro); edição
   aparece como **Update** e ferramenta de MCP como `servidor - ferramenta (MCP)`, e as chamadas dos
@@ -964,6 +965,21 @@ primeiro pedido** ao autorizar a busca por significado no projeto. A opção com
 desligada. O Hangar pode enviar até oito termos ao OpenRouter, com cobrança de uma
 consulta. A escolha anterior de usar o Qwen em consultas explícitas não autoriza esse
 envio. Para mudar a escolha, desative a busca por significado e autorize novamente.
+
+#### Receber notas a cada mensagem
+
+Em **Configurações → Memória → Busca**, ligue **Procurar a cada mensagem** para o agente receber, junto com
+cada mensagem sua, até duas notas que ajudem a responder. Vale para Claude, Codex e Antigravity, em todas as
+suas máquinas. A opção começa desligada e precisa da chave do OpenRouter da busca pelo sentido.
+
+A procura é feita nesta máquina. Para escolher entre as notas achadas, o Hangar manda ao OpenRouter a sua
+mensagem, o fim da última resposta do agente e trechos dessas notas, só para provedores que não guardam o
+texto. Chaves e tokens de
+formato conhecido são escondidos antes; uma senha escrita no meio da frase, não. A espera
+tem limite: 4 segundos para a resposta do OpenRouter e 6 no total. Passou disso, o Claude e o Codex ainda tentam a
+busca do primeiro pedido, e o Antigravity segue sem nota. Recados de outras sessões, comandos e tarefas agendadas não são
+procurados. Com a opção ligada, ela substitui a busca do primeiro pedido. Sessões Codex já abertas precisam ser
+reabertas.
 
 #### Escolher como resumir
 

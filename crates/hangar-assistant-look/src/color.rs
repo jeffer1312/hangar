@@ -13,8 +13,8 @@ pub enum Tone {
     Light,
 }
 
-/// Cores opacas `0xrrggbb`. `text`, `muted` e `warning` sobre `background`, e `button_text` sobre `button`, ficam em
-/// 4,5:1 ou mais com qualquer destaque, e o botão nunca some no fundo.
+/// Cores opacas `0xrrggbb`. `text`, `muted` e `warning` sobre `background`, e `button_text` sobre `button`, se leem
+/// com qualquer destaque, e o botão nunca some no fundo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Colors {
     pub background: u32,

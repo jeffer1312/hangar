@@ -518,7 +518,7 @@ run_assistant_cards() {
 }
 
 run_assistant_board() {
-    # A prévia da novidade abre 3 s depois de o app subir.
+    # A prévia da novidade só abre um tempo depois de o app subir.
     local PREVIEW_WAIT=3
     local fixture_args=() specs=() st open
     for st in orbe aparencia capivara fundo claro vazio erro fora-do-ar; do

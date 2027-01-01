@@ -1322,6 +1322,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   rótulo de credencial saem da busca. O pedido com comando, caminho, código ou algum desses pedaços busca só na
   máquina: ao provedor vai apenas prosa.
   [Critérios e proteção](#consulta-automática-da-memória-13122026).
+- **A busca a cada mensagem tem escolha própria (`each_message`), desligada por padrão.** A procura é local; a
+  escolha entre as candidatas vai a um modelo de decisão na OpenRouter, só com provedor que não guarda nem treina,
+  e sem chave nem token de formato conhecido. Falha nunca segura a mensagem além do prazo.
+  [Critérios e medição](#busca-da-memória-a-cada-mensagem-01012027).
 - **A memória privada se replica sozinha entre as máquinas do dono.** Cada máquina da frota
   liga todos os projetos e as camadas Pessoal e Conhecimento, sem cartão nem aprovação. Edições
   concorrentes terminam na mesma versão nas duas máquinas, com a outra no histórico. As escolhas
@@ -10753,6 +10757,29 @@ um servidor preservando o registro, faça cópia consistente das pastas `project
 permissões e mantenha a associação original do administrador. Se o endereço mudou,
 reconecte e distribua o cartão novo. Restauração de backup pode desfazer revogações
 locais posteriores à cópia. Revise o acesso antes de disponibilizar o servidor.
+
+## Busca da memória a cada mensagem (01/01/2027)
+
+A busca do primeiro pedido não cobre a pergunta feita no meio da conversa. Com `each_message` ligado, a ação
+`recall_message` de `POST /api/memory` responde na hora com até duas notas.
+
+- **Candidatas, sem IA:** três consultas ao índice (a mensagem, as seis palavras mais raras dela na memória, e quatro
+  delas com três raras da última fala do agente), até 14 notas, as do projeto na frente.
+- **Escolha:** `google/gemini-decision-2` em `/api/v1/decisions` dá a cada nota a chance de servir à mensagem. Entram as
+  duas melhores com 0,75 ou mais, e a mesma nota não volta na conversa até ela reabrir ou compactar.
+- **Corte:** medido em 612 mensagens reais, com 25 em que se sabia de uma nota útil; em 17 delas a nota chegava a ser
+  candidata. 0,75 avisou em 179 mensagens e manteve 16; 0,80 avisou em 164 e manteve 14; 0,85 avisou em 134 e manteve 12.
+  Vinte candidatas avisaram mais, com as mesmas úteis. A rede levou 0,8 s na mediana e 2,6 s no pior caso.
+- **Trecho:** além do começo da nota, vai a linha que mais repete a mensagem. Com o trecho do índice, o mesmo corte
+  mantinha 13.
+- **O que sai:** a mensagem, 350 caracteres do fim da última resposta e o título, o começo e a linha mais próxima das candidatas.
+  Recado de outra sessão, comando, rotina agendada e pedido interno do Hangar não saem. Só o filtro comum
+  (`secrets::scrub`) se aplica: mascarar por palavra ("senha", "chave") mutilou quase metade dos trechos e não protegia
+  nada novo, porque as notas já vão inteiras à busca por significado.
+- **Falha:** prazo de 4 s na rede. Nela e no descanso seguinte (60 s, ou 10 min por chave ou saldo), o hook do Claude
+  e do Codex usa a do primeiro pedido; o Antigravity segue sem nota.
+- **Gravação:** a escolha fica em `memory/each-message.json`, que o hook confere antes de consultar o servidor, e viaja no `settings-sync-effort.json`, fora dos arquivos
+  em que a versão anterior recusa campo novo.
 
 ## Busca por significado na memória privada (13/12/2026)
 

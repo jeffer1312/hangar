@@ -32,6 +32,8 @@ const PAGE_LEVEL_EVERY: Duration = Duration::from_millis(66);
 const BOARD_RADIUS: f32 = 104.;
 const BOARD_WIDTH: f32 = 340.;
 const BOARD_WORDS: f32 = 190.;
+/// O espaço e a base que a fala ganha ali, além do que ocupa nas áreas.
+const BOARD_FRAME: f32 = 32.;
 
 /// Onde a orbe pousa: numa das duas áreas, à escolha da pessoa, ou no lugar do personagem na página do Assistente.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,10 +81,13 @@ impl Spot {
         Self { x: at.center().x.into(), y: at.center().y.into(), r: (f32::from(at.size.width).min(f32::from(at.size.height)) / 2.).clamp(8., 120.) }
     }
     fn center(self) -> Point<Pixels> { point(px(self.x), px(self.y)) }
-    fn inside(self, area: Bounds<Pixels>) -> bool {
-        let r = px(self.r);
-        area.contains(&(self.center() - point(r, r))) && area.contains(&(self.center() + point(r, r)))
-    }
+}
+
+/// A orbe no lugar do personagem, com a fala e os botões embaixo dela, cabe inteira em `area`.
+fn board_fits(room: Bounds<Pixels>, ask: Option<&Ask>, area: Bounds<Pixels>) -> bool {
+    let spot = Spot::seat(Seat::Board, room);
+    let (half, words) = ((f32::from(room.size.width) / 2.).max(spot.r), room_height(ask) - CENTER - RADIUS + BOARD_FRAME);
+    Bounds::from_corners(point(px(spot.x - half), px(spot.y - spot.r)), point(px(spot.x + half), px(spot.y + spot.r + words))).is_contained_within(&area)
 }
 
 /// Uma ida até onde a orbe fica; `bow` é o arco da subida, em px.
@@ -541,7 +546,7 @@ impl Hangar {
         let rooms = (side && tall, list && tall);
         // No quadro, só com o lugar inteiro à vista: rolado para fora ou embaixo da folha Aparência, vale a pílula.
         let board = (alive && tall && self.assistant_board_shown()).then(|| self.board_area()).flatten();
-        let seated = board.zip(popup::anchor_bounds(room_id(Seat::Board))).is_none_or(|(area, room)| Spot::seat(Seat::Board, room).inside(area));
+        let seated = board.zip(popup::anchor_bounds(room_id(Seat::Board))).is_none_or(|(area, room)| board_fits(room, self.orb_ask(BOARD_WIDTH).as_ref(), area));
         let place = (alive && page.is_none()).then(|| if tall && self.assistant_board_shown() && seated { Some(Seat::Board) }
             else { orb_place(appearance::get().voice_orb, rooms.0, rooms.1).map(Seat::Area) }).flatten();
         let drag = self.voice.orb.drag.filter(|_| place.is_some());
@@ -817,9 +822,18 @@ mod tests {
         let low = at(330.);
         assert!(low.r < BOARD_RADIUS && low.y + low.r + BOARD_WORDS <= 212. + 330., "a fala e os botões continuam dentro do lugar");
         assert_eq!(at(120.).r, RADIUS, "nunca menor que nas áreas");
+    }
+
+    #[test]
+    fn in_the_character_seat_the_orb_needs_room_for_the_buttons_too() {
         let board = Bounds::new(point(px(0.), px(100.)), size(px(1280.), px(600.)));
-        assert!(at(430.).inside(board));
-        assert!(!at(430.).inside(Bounds::new(board.origin, size(px(640.), px(600.)))), "a folha Aparência cobre metade: fica a pílula");
+        let room = |y: f32| Bounds::new(point(px(470.), px(y)), size(px(340.), px(430.)));
+        assert!(board_fits(room(212.), None, board));
+        assert!(!board_fits(room(212.), None, Bounds::new(board.origin, size(px(640.), px(600.)))), "a folha Aparência cobre metade: fica a pílula");
+        assert!(!board_fits(room(430.), None, board), "rolado: a orbe ainda cabe, os botões não");
+        assert!(!board_fits(room(90.), None, board), "cortada em cima");
+        let ask = Ask { id: 1, action: Some("Interromper agora".into()), dismiss: "Deixar trabalhando".into(), stacked: true };
+        assert!(board_fits(room(330.), None, board) && !board_fits(room(330.), Some(&ask), board), "o aviso pede mais altura");
     }
 
     #[test]

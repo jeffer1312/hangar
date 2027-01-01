@@ -294,20 +294,19 @@ impl Hangar {
         let rows: Vec<_> = rows.into_iter().filter(|(id, _)| self.assistant.inbox.held(id).is_none()).collect();
         let (Some(owner), Some(api)) = (self.assistant.owner.clone(), self.assistant_api()) else { return };
         if rows.is_empty() { return; }
+        self.assistant.inbox.last_batch += 1;
+        let batch = self.assistant.inbox.last_batch;
         for (id, _) in &rows {
-            if let Some(decided) = self.decision_of(id) { self.assistant.inbox.decisions.add(decided); }
+            if let Some(decided) = self.decision_of(id) { self.assistant.inbox.decisions.add(decided.in_batch(batch)); }
             self.assistant.card_errors.remove(&error_key(id));
             self.assistant.inbox.expanded.remove(id);
             if let Some((_, draft)) = self.assistant.inbox.writing.take_if(|(writing, _)| writing == id) { self.assistant.inbox.drafts.insert(id.clone(), draft); }
         }
         if self.assistant.inbox.quit.is_none() { self.assistant.inbox.quit = Some(cx.on_app_quit(|this, _| this.flush_inbox())); }
-        let inbox = &mut self.assistant.inbox;
-        inbox.last_batch += 1;
-        let id = inbox.last_batch;
-        inbox.batches.push(Batch { id, kind, rows, owner, api, sending: false, next: Arc::default() });
+        self.assistant.inbox.batches.push(Batch { id: batch, kind, rows, owner, api, sending: false, next: Arc::default() });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(UNDO_FOR).await;
-            let _ = this.update(cx, |this, cx| this.send_inbox(id, cx));
+            let _ = this.update(cx, |this, cx| this.send_inbox(batch, cx));
         }).detach();
         cx.notify();
     }
@@ -316,7 +315,7 @@ impl Hangar {
         let inbox = &mut self.assistant.inbox;
         let Some(at) = inbox.batches.iter().position(|b| b.id == id && !b.sending) else { return };
         for (pending, _) in inbox.batches.remove(at).rows {
-            inbox.decisions.cancel(&pending);
+            inbox.decisions.undo(&pending, id);
             inbox.restore_draft(&pending);
         }
         cx.notify();
@@ -353,15 +352,17 @@ impl Hangar {
                 match (what, result) {
                     (Outgoing::Approve { .. }, Ok(value)) => {
                         let card = serde_json::from_value::<Card>(value).ok();
+                        // Antes do erro: o cartão que fechou pode mudar a pendência de peça.
+                        if let Some(card) = card.clone() { this.assistant_replace_card(card); }
                         match card.as_ref().filter(|c| matches!(c.state, CardState::Failed | CardState::Uncertain | CardState::Open)).map(state_text) {
                             Some(text) => {
+                                this.assistant.inbox.decisions.undo(&pending, id);
                                 this.inbox_failed(&pending, text.unwrap_or_else(|| tr("assistant_err_uncertain")), cx);
                                 // Nada saiu e o cartão segue aberto: o texto escrito volta para mandar de novo.
                                 if card.as_ref().is_some_and(card_open) { this.assistant.inbox.restore_draft(&pending); }
                             }
                             None => this.assistant.inbox.drop_row(&pending),
                         }
-                        if let Some(card) = card { this.assistant_replace_card(card); }
                     }
                     (_, Ok(value)) => {
                         this.assistant.pendings_seq += 1;
@@ -369,6 +370,7 @@ impl Hangar {
                         this.assistant.inbox.drop_row(&pending);
                     }
                     (_, Err(error)) => {
+                        this.assistant.inbox.decisions.undo(&pending, id);
                         this.inbox_failed(&pending, Self::assistant_failure(&error), cx);
                         this.assistant.inbox.restore_draft(&pending);
                     }
@@ -380,13 +382,13 @@ impl Hangar {
 
     /// O erro fica na linha; com a lista ou a linha fora da tela, sai também num aviso, senão o dono acha que respondeu.
     fn inbox_failed(&mut self, pending: &str, text: String, cx: &mut Context<Self>) {
-        let title = self.assistant.inbox.items.ok().and_then(|list| list.iter().find(|p| p.id == pending)).map(|p| p.title.clone());
-        if (title.is_none() || !self.inbox_in_sight())
+        let row = self.assistant.inbox.items.ok().and_then(|list| list.iter().find(|p| p.id == pending)).map(|p| (p.title.clone(), self.inbox_slot(p)));
+        let in_sight = row.as_ref().is_some_and(|(_, slot)| self.assistant.open && (self.assistant.cards_inbox.open || self.board_shows(*slot)));
+        if !in_sight
             && let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
-            let notice = format!("{}: {text}", title.unwrap_or_else(|| tr_shared("assistant_inbox_title", &[])));
+            let notice = format!("{}: {text}", row.map_or_else(|| tr_shared("assistant_inbox_title", &[]), |(title, _)| title));
             cx.defer(move |cx| { let _ = cx.update_window(window, |_, window, cx| window.push_notification(Notification::error(notice), cx)); });
         }
-        self.assistant.inbox.decisions.cancel(pending);
         self.assistant.card_errors.insert(error_key(pending), text);
     }
 

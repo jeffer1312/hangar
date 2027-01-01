@@ -79,6 +79,6 @@
     "navigation": "sidebar",
     "panels": "attached",
     "text_size": 108,
-    "tool_look": "terminal"
+    "tool_look": "steps"
   }
 }
