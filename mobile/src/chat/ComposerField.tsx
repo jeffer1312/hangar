@@ -47,15 +47,41 @@ export function ComposerViewport({ above, children }: { above?: ReactNode; child
 export const popupBottom = ({ bottom, overlap }: Pick<Popup, 'bottom' | 'overlap'>, frameHeight: number) =>
   Math.max(bottom - overlap, Math.min(bottom, frameHeight - POPUP_GAP - POPUP_MIN_HEIGHT));
 
+const TOUCH_TARGET = 44;
 // Um anexo, três linhas e os botões: com pouco espaço, a faixa da conversa cede até sobrar um alvo de toque.
 const DOCK_COMFORT = 212;
-const dockCap = (available: number) => Math.max(96, available - 96, Math.min(available - 44, DOCK_COMFORT));
+// Um aviso acima da caixa: até aqui quem cede é a conversa; daí em diante os avisos rolam.
+const NOTICES_COMFORT = 72;
+// Um alvo de toque na parte de cima da caixa, duas linhas de texto e os botões.
+const BOX_ROOM = 176;
+// Uma linha de texto e os botões: abaixo disso nem o aviso tira espaço da caixa.
+const BOX_MIN = 112;
+const dockCap = (available: number, notices = 0) =>
+  Math.max(96, available - 96, Math.min(available - TOUCH_TARGET, DOCK_COMFORT + Math.min(notices, NOTICES_COMFORT)));
 
-export function ComposerDock({ style, ...props }: ViewProps) {
+/** O que os avisos podem ocupar e o que sobra da doca para a caixa. */
+export function dockRoom(available: number, noticesHeight: number, hasBox = true) {
+  const most = dockCap(available, NOTICES_COMFORT);
+  // Numa área baixa sobra ao menos um alvo de toque que rola: sem ele o aviso sumiria.
+  const noticesMax = hasBox ? Math.max(0, most - BOX_ROOM, Math.min(TOUCH_TARGET, most - BOX_MIN)) : most - TOUCH_TARGET;
+  const cap = dockCap(available, noticesHeight);
+  return { cap, noticesMax, box: cap - Math.min(noticesHeight, noticesMax) };
+}
+
+const BoxRoom = createContext<number | null>(null);
+
+/** `notices`: avisos e pedidos acima da caixa. A altura deles sai da conta da caixa; sem isso ela transborda a doca. */
+export function ComposerDock({ style, notices, hasBox, children, ...props }: ViewProps & { notices?: ReactNode; hasBox?: boolean }) {
   const availableHeight = useContext(ComposerSpace);
   const { height } = useWindowDimensions();
+  const [noticesHeight, setNoticesHeight] = useState(0);
   // Fila e anexos também crescem: o teto do campo sozinho não preserva a conversa.
-  return <View {...props} testID="chat-dock" style={[style, { maxHeight: dockCap(availableHeight ?? height), flexShrink: 1 }]} />;
+  const room = dockRoom(availableHeight ?? height, notices ? noticesHeight : 0, hasBox);
+  return <View {...props} testID="chat-dock" style={[style, { maxHeight: room.cap, flexShrink: 1 }]}>
+    {notices ? <ScrollView testID="composer-notices" style={[styles.notices, { maxHeight: room.noticesMax }]} alwaysBounceVertical={false}
+      keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setNoticesHeight(h)}>{notices}</ScrollView> : null}
+    <BoxRoom.Provider value={room.box}>{children}</BoxRoom.Provider>
+  </View>;
 }
 
 // Cabe um anexo inteiro: o trecho com conteúdo nunca encolhe abaixo disso; quem cede é o campo, que rola por dentro.
@@ -87,6 +113,8 @@ export function ComposerBox({ focused, children, field, below, footer, popup, un
   // Numa tela baixa (deitado, com teclado) o mínimo cede, senão empurra os botões para fora da caixa.
   const availableHeight = useContext(ComposerSpace);
   const { height } = useWindowDimensions();
+  const available = availableHeight ?? height;
+  const boxRoom = useContext(BoxRoom) ?? dockCap(available);
   const sectionMin = Math.min(SECTION_MIN_HEIGHT, (availableHeight ?? Infinity) / 4);
   const [belowHeight, setBelowHeight] = useState(0);
   const [footerHeight, setFooterHeight] = useState(0);
@@ -109,24 +137,27 @@ export function ComposerBox({ focused, children, field, below, footer, popup, un
     const fieldMin = recording ? recordingHeight(lastMinute) : FIELD_MIN_HEIGHT;
     const fixed = theme.base.space[3] + (aboveHeight > 0 ? gap : 0) + fieldMin + (belowHeight > 0 ? gap : 0) + footerHeight + 2;
     const wanted = Math.min(aboveHeight, sectionMin) + Math.min(belowHeight, sectionMin);
-    const room = Math.max(0, dockCap(availableHeight ?? height) - fixed);
-    const scale = wanted > room ? room / wanted : 1;
+    const room = Math.max(0, boxRoom - fixed);
+    // Apertada, a caixa guarda a segunda linha do texto antes de abrir os trechos além de um alvo de toque.
+    const sections = Math.max(Math.min(room, TOUCH_TARGET), room - (recording ? 0 : theme.type.body.lineHeight));
+    const scale = wanted > sections ? sections / wanted : 1;
     const aboveMin = Math.min(aboveHeight, sectionMin) * scale;
     const belowMin = Math.min(belowHeight, sectionMin) * scale;
     const minHeight = fixed + aboveMin + belowMin;
+    // O Yoga divide o aperto pelo tamanho de cada um: sem este peso o trecho de cima fica com a segunda linha do campo.
+    const squeezed = scale < 1 && styles.squeezed;
     // O Yoga não encolhe o campo quando o trecho de cima já está no piso: sem este teto, texto longo com anexo cobre os botões.
-    const available = availableHeight ?? height;
-    const boxMax = popup ? Math.min(dockCap(available), available - POPUP_ROOM - 2 * POPUP_GAP - underBox) : dockCap(available);
+    const boxMax = popup ? Math.min(boxRoom, available - POPUP_ROOM - 2 * POPUP_GAP - underBox) : boxRoom;
     const fieldMax = Math.max(fieldMin, boxMax - minHeight + fieldMin);
     return <>{inline}<Glass variant="chrome" onLayout={measureBox} style={[styles.box, styles.splitBox, roomy && styles.alignedBox, { minHeight }, border]}>
-      <ScrollView testID="composer-above" onLayout={(e) => setSectionHeight(e.nativeEvent.layout.height)} style={[styles.boxScroll, { minHeight: aboveMin }]} contentContainerStyle={styles.section}
+      <ScrollView testID="composer-above" onLayout={(e) => setSectionHeight(e.nativeEvent.layout.height)} style={[styles.boxScroll, squeezed, { minHeight: aboveMin }]} contentContainerStyle={styles.section}
         keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setAboveHeight(h)}>
         {children}
       </ScrollView>
       {aboveHeight > 0 ? <View style={styles.sectionGap} /> : null}
       <View testID="composer-field" style={[styles.fieldSlot, roomy && styles.alignedField, { minHeight: fieldMin, maxHeight: fieldMax }]}>{field}</View>
       {belowHeight > 0 ? <View style={styles.sectionGap} /> : null}
-      <ScrollView testID="composer-below" style={[styles.boxScroll, { minHeight: belowMin }]} contentContainerStyle={styles.section}
+      <ScrollView testID="composer-below" style={[styles.boxScroll, squeezed, { minHeight: belowMin }]} contentContainerStyle={styles.section}
         keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setBelowHeight(h)}>
         {below}
       </ScrollView>
@@ -285,8 +316,10 @@ const styles = StyleSheet.create((theme) => ({
   viewport: { flex: 1, minHeight: 0 },
   popupLayer: { position: 'absolute', top: POPUP_GAP, left: theme.base.space[2], right: theme.base.space[2], justifyContent: 'flex-end' },
   popupInline: { marginHorizontal: theme.base.space[2], marginBottom: POPUP_GAP },
+  notices: { flexGrow: 0, flexShrink: 0 },
   box: { flexShrink: 1, marginHorizontal: theme.base.space[2], borderRadius: theme.base.radius.xl },
   boxScroll: { flexGrow: 0, flexShrink: 1 },
+  squeezed: { flexShrink: 100 },
   // Fila, anexos e áudio também precisam ficar alcançáveis quando juntos excedem a área útil.
   boxContent: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[3], paddingBottom: theme.base.space[2], gap: theme.base.space[1] },
   boxContentAbove: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[3], gap: theme.base.space[1] },
