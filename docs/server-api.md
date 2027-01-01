@@ -58,7 +58,7 @@ das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à
 
 **Aparência do Assistente (somente o dono):** guardada em `~/.hangar/assistant/look/` da máquina em que o Assistente roda; o `look.json` também se edita à mão.
 `GET /api/assistant/look` devolve `{look, rev, error, characters, images, undo}`: `characters` traz os ids dos personagens prontos, `images` os arquivos
-da pessoa e `undo` o id da mudança que o Desfazer volta agora (`null` quando não há ou algo mudou depois). Com o arquivo quebrado, `error` é `{line, message}` e `look`, a última
+da pessoa e os fundos que o Assistente desenhou (`generated-…`, apagados sozinhos quando ninguém mais os usa) e `undo` o id da mudança que o Desfazer volta agora (`null` quando não há ou algo mudou depois). Com o arquivo quebrado, `error` é `{line, message}` e `look`, a última
 aparência que funcionou. Toda mudança manda o `rev` que leu e recebe a aparência nova no mesmo formato.
 
 | Rota | O que faz |
@@ -75,6 +75,10 @@ Recusas: 409 `look_changed` (outro mudou antes), 409 `look_invalid` (arquivo que
 `look_image_name` e `look_personality_too_long`, 413 `look_image_too_large` (arquivo) e `look_image_dimensions` (lado ou total de pixels), 415 `look_image_unsupported`, 503 `look_unavailable`. O evento `assistant` da lista do dono traz
 `look_rev`, um valor que muda quando o `look.json`, o `personality.md`, a lista de arquivos de `images/` ou o `undo` mudam, também por um editor: a tela relê. Ele não é o `rev`
 dos pedidos, e falta até a primeira leitura da aparência e do banco do Assistente.
+
+A pedido do dono, o Assistente muda a aparência pela tool `assistant_look` do MCP dele. A mensagem da rodada, em `GET /api/assistant/messages`, e a linha
+"Mudou a aparência" de `steps`, em `GET /api/assistant/rounds/{id}`, trazem então `look_undo`, o `id` de `POST /api/assistant/look/undo`, que volta o que a
+rodada mudou; se a pessoa mexeu na aparência no meio dela, só a parte depois dessa edição, que fica. O campo falta nas outras, e só vale enquanto for igual ao `undo` da aparência.
 
 **Sessões de todos os PCs (somente o dono):** `GET /api/fleet/sessions` devolve `{machines: [{id, name?, this_machine, online, error?, sessions}]}`, esta
 máquina primeiro e depois cada PC ativo do `peers.json`. `sessions` traz as linhas de `GET /api/sessions` como cada PC as deu, e `name` é o rótulo do

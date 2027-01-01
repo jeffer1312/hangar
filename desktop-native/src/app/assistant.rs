@@ -1061,6 +1061,7 @@ impl Hangar {
         let news = fresh.iter().filter(|m| m.kind != MessageKind::Quiet && m.kind != MessageKind::Owner).count();
         let own = fresh.iter().any(|m| m.kind == MessageKind::Owner);
         self.assistant.arrival.extend(arrivals);
+        if let Some(before) = &before { self.assistant.board.hear_change(list, before); }
         if before.is_none() || own || self.assistant.at_bottom { self.assistant.scroll.scroll_to_bottom(); self.assistant.unseen = 0; }
         else { self.assistant.unseen += news; }
     }
@@ -1295,6 +1296,10 @@ impl Hangar {
             Some("assistant_ask_unreadable") => crate::i18n::tr_shared("assistant_inbox_err_unreadable", &[]),
             Some("assistant_ask_unsaved") => crate::i18n::tr_shared("assistant_inbox_err_unsaved", &[]),
             Some("assistant_ask_uncertain") => crate::i18n::tr_shared("assistant_inbox_err_uncertain", &[]),
+            Some("look_changed") => crate::i18n::tr_shared("assistant_look_err_changed", &[]),
+            Some("look_invalid") => crate::i18n::tr_shared("assistant_look_err_invalid", &[]),
+            Some("look_undo_missing") => crate::i18n::tr_shared("assistant_look_err_undo_missing", &[]),
+            Some("look_unavailable") => crate::i18n::tr_shared("assistant_look_err_unavailable", &[]),
             Some("assistant_pending_closed") => crate::i18n::tr_shared("assistant_inbox_err_closed", &[]),
             _ if error.uncertain => tr("assistant_err_uncertain"),
             _ => Self::failure(error),
@@ -1753,6 +1758,7 @@ impl Hangar {
             // resumo citá-lo) entra nela também, com a largura que terá depois.
             out.push(if matches!(card.body, CardBody::Task { .. }) { in_column(view).py(px(6.)).into_any_element() } else { view });
         }
+        if let Some(undo) = self.assistant.board.undo_of(&feed.list, m) { out.push(in_column(self.render_look_change(undo, cx)).py(px(4.)).into_any_element()); }
         out
     }
 
@@ -2512,7 +2518,7 @@ mod tests {
 
     fn msg(id: &str, kind: MessageKind) -> Message {
         Message { id: id.into(), at: "2026-12-15T14:00:00Z".into(), round: None, kind, text: String::new(), card: None, summary: false, attachments: Vec::new(),
-            mentions: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None }
+            mentions: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None, look_undo: None }
     }
 
     fn ids(list: &[Message]) -> Vec<&str> { list.iter().map(|m| m.id.as_str()).collect() }

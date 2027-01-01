@@ -180,6 +180,7 @@ it('a peça movida que falhou se refaz por baixo da que foi movida depois', asyn
 const elsewhere: [string, () => void, Partial<AssistantLookView['look']>][] = [
   ['a cor', () => changeAssistantLook(casa, 'accent', () => ({ accent: '#ff7a59' })), { accent: '#e86aa6' }],
   ['o personagem', () => changeAssistantLook(casa, 'character', () => ({ character: 'owl' })), { character: 'robot' }],
+  ['a personalidade', () => changeAssistantLook(casa, 'personality', () => ({ personality: 'calm' })), { personality: 'cheerful' }],
   ['o lugar da peça', moveReplyUp, { pieces: [piece('needs_you'), piece('reply'), piece('to_open')] }],
   ['uma cor antes do Voltar ao padrão', () => resetAssistantLook(casa), { accent: '#e86aa6' }],
 ];

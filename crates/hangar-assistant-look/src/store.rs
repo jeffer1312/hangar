@@ -18,6 +18,8 @@ const PERSONALITY: &str = "personality.md";
 const IMAGES: &str = "images";
 const UNDO: &str = "undo";
 const UNDO_MAX: usize = 10;
+/// Começo do nome do fundo que o Assistente desenhou, seguido de 16 dígitos hex: só ele sai sozinho.
+const GENERATED: &str = "generated-";
 /// O `rev` do arquivo que ainda não existe.
 const ABSENT: &str = "absent";
 
@@ -125,7 +127,8 @@ impl LookStore {
         path.file_name() == self.dir.file_name() || [LOOK, PERSONALITY, IMAGES].into_iter().any(named) || path.parent().is_some_and(|dir| dir.ends_with(IMAGES))
     }
 
-    /// Muda os campos que vieram. Com a mesma chave em `group`, mudanças seguidas dividem um retrato, e um Desfazer volta todas.
+    /// Muda os campos que vieram. Com a mesma chave em `group`, mudanças seguidas dividem um retrato, e um Desfazer volta todas
+    /// (`undo_is_partial` quando não).
     ///
     /// # Errors
     ///
@@ -145,7 +148,40 @@ impl LookStore {
         if next != look {
             self.commit(loaded.raw.as_deref(), &loaded.rev, &next, group)?;
         }
-        self.refreshed()
+        self.settled()
+    }
+
+    /// Guarda o fundo que o Assistente desenhou e o põe na tela, com o `group` de `patch`.
+    ///
+    /// # Errors
+    ///
+    /// Os de `add_image`, `Invalid` com o arquivo quebrado, `Changed` quando ele muda no meio e `Io`.
+    pub fn add_background(&self, bytes: Vec<u8>, group: Option<&str>) -> Result<View> {
+        let picture = picture::prepare(bytes)?;
+        let _lock = self.lock()?;
+        let loaded = self.load()?;
+        let look = loaded.look.map_err(LookError::Invalid)?;
+        let background = Some(self.save_image(&picture, GENERATED)?);
+        if let Err(error) = self.commit(loaded.raw.as_deref(), &loaded.rev, &Look { background, ..look }, group) {
+            self.drop_unused_backgrounds();
+            return Err(error);
+        }
+        self.settled()
+    }
+
+    /// Se o `group` mudou algo antes que o Desfazer `undo` não volta: a pessoa mexeu no meio, e a edição dela fica.
+    ///
+    /// # Errors
+    ///
+    /// `Io`.
+    pub fn undo_is_partial(&self, group: &str, undo: &str) -> Result<bool> {
+        let _lock = self.lock()?;
+        for id in self.undo_ids()?.iter().filter(|id| id.as_str() < undo) {
+            if self.change(id)?.is_some_and(|change| change.group.as_deref() == Some(group)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Volta a mudança `id`, que precisa ser a última.
@@ -168,7 +204,7 @@ impl LookStore {
         for done in ids.iter().filter(|known| known.as_str() >= id) {
             fs::remove_file(self.undo_path(done))?;
         }
-        self.refreshed()
+        self.settled()
     }
 
     /// Troca o `look.json` quebrado pelo último que funcionou, com Desfazer para a edição não se perder. O que já se lê fica como está.
@@ -185,7 +221,7 @@ impl LookStore {
         if loaded.look.is_err() {
             self.commit(loaded.raw.as_deref(), &loaded.rev, &self.last_good()?, None)?;
         }
-        self.refreshed()
+        self.settled()
     }
 
     /// O `personality.md`; vazio quando não existe. Editado à mão, pode passar de `PERSONALITY_MAX`.
@@ -226,12 +262,7 @@ impl LookStore {
     ///
     /// `ImageUnsupported`, `ImageTooLarge`, `ImageDimensions` e `Io`.
     pub fn add_image(&self, bytes: Vec<u8>) -> Result<ImageName> {
-        let picture = picture::prepare(bytes)?;
-        let file = format!("{}.{}", random_hex(8), picture.extension);
-        let name = ImageName::parse(&file).ok_or(LookError::ImageUnsupported)?;
-        fs::create_dir_all(self.dir.join(IMAGES))?;
-        atomic_write(&self.image_path(&name), &picture.bytes)?;
-        Ok(name)
+        self.save_image(&picture::prepare(bytes)?, "")
     }
 
     /// A imagem aberta e o caminho dela.
@@ -299,6 +330,51 @@ impl LookStore {
         };
         let undo = self.last_change(&loaded.rev)?.map(|(id, _)| id);
         Ok(View { look, rev: loaded.rev, error, characters: READY_CHARACTERS.map(str::to_owned).into(), images: self.images()?, undo })
+    }
+
+    /// O `refreshed` depois de uma mudança, que pode ter deixado um fundo gerado sem uso.
+    fn settled(&self) -> Result<View> {
+        let mut view = self.refreshed()?;
+        if self.drop_unused_backgrounds() {
+            view.images = self.images()?;
+        }
+        Ok(view)
+    }
+
+    /// Apaga o fundo gerado que nem a aparência, nem a última que funcionou, nem um Desfazer cita, e diz se algum saiu. A falha só
+    /// avisa: a mudança já está feita, e a próxima tenta de novo.
+    fn drop_unused_backgrounds(&self) -> bool {
+        self.unused_backgrounds()
+            .and_then(|unused| {
+                unused.iter().try_for_each(|name| fs::remove_file(self.image_path(name)))?;
+                Ok(!unused.is_empty())
+            })
+            .unwrap_or_else(|error| {
+                if warn_limit::allow(None, "look_background_kept") {
+                    tracing::warn!(code = "look_background_kept", error = %error, "o fundo gerado que ninguém usa não pôde ser apagado");
+                }
+                true
+            })
+    }
+
+    /// Pelo texto, e não pelo `background`: o arquivo quebrado também pode citar a imagem.
+    fn unused_backgrounds(&self) -> io::Result<Vec<ImageName>> {
+        let mut unused: Vec<ImageName> = self.images()?.into_iter().filter(is_generated).collect();
+        if unused.is_empty() {
+            return Ok(unused);
+        }
+        let mut texts = Vec::new();
+        for file in [LOOK, LAST_GOOD] {
+            texts.extend(read_optional(&self.dir.join(file))?);
+        }
+        for id in self.undo_ids()? {
+            texts.extend(self.change(&id)?.and_then(|change| change.before));
+        }
+        unused.retain(|name| {
+            let name = name.as_str().as_bytes();
+            !texts.iter().any(|text| text.windows(name.len()).any(|part| part == name))
+        });
+        Ok(unused)
     }
 
     /// Sem nenhum que se leia, o padrão.
@@ -394,6 +470,14 @@ impl LookStore {
         self.dir.join(UNDO).join(format!("{id}.json"))
     }
 
+    fn save_image(&self, picture: &picture::Picture, prefix: &str) -> Result<ImageName> {
+        let file = format!("{prefix}{}.{}", random_hex(8), picture.extension);
+        let name = ImageName::parse(&file).ok_or(LookError::ImageUnsupported)?;
+        fs::create_dir_all(self.dir.join(IMAGES))?;
+        atomic_write(&self.image_path(&name), &picture.bytes)?;
+        Ok(name)
+    }
+
     fn images(&self) -> io::Result<Vec<ImageName>> {
         let mut images: Vec<ImageName> = file_names(&self.dir.join(IMAGES))?.iter().filter_map(|name| ImageName::parse(name)).collect();
         images.sort();
@@ -414,6 +498,11 @@ impl LookStore {
             Err(error) => Err(error.into()),
         }
     }
+}
+
+fn is_generated(name: &ImageName) -> bool {
+    let id = name.as_str().strip_prefix(GENERATED).and_then(|rest| rest.split_once('.')).map(|(id, _)| id);
+    id.is_some_and(|id| id.len() == 16 && id.bytes().all(|digit| digit.is_ascii_hexdigit()))
 }
 
 fn undo_order(id: &str) -> Option<u64> {

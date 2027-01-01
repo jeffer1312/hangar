@@ -549,7 +549,7 @@ async fn assistant_status_sends_the_next_run_and_the_integrations() {
 async fn assistant_messages_mark_the_morning_summary() {
     let scene = Scene::new().await;
     let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
-    let summary = store.add_post("**Bom dia!**\n- [Revisar](assistant-card:abc)", None, true, Vec::new(), Vec::new(), at()).unwrap();
+    let summary = store.add_post("**Bom dia!**\n- [Revisar](assistant-card:abc)", None, true, Vec::new(), Vec::new(), None, at()).unwrap();
     let plain = store.add_message(MessageKind::Assistant, "oi", None, None, at()).unwrap();
     let (status, page) = scene.call(Method::GET, "/api/assistant/messages", None).await;
     assert_eq!(status, 200);
@@ -816,7 +816,7 @@ async fn assistant_routes_serve_and_change_pendings() {
     };
     let (first, _) = store.track_pending(track("a"), at()).unwrap();
     let (second, _) = store.track_pending(track("b"), at()).unwrap();
-    store.add_post("Bom dia", None, true, vec![first.id.clone()], Vec::new(), at()).unwrap();
+    store.add_post("Bom dia", None, true, vec![first.id.clone()], Vec::new(), None, at()).unwrap();
 
     let (status, body) = scene.call(Method::GET, "/api/assistant/messages", None).await;
     assert_eq!(status, 200);

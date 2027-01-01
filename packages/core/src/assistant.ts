@@ -90,6 +90,8 @@ export interface AssistantMessage {
   open_pendings?: number;
   /** A ação que o Assistente fez (ou tentou) direto; servidor antigo manda só o `text`. */
   done?: AssistantDoneAction;
+  /** A rodada mudou a aparência: o id que o Desfazer manda (`undoAssistantLook`); servidor anterior não manda. */
+  look_undo?: string;
 }
 /** O que a ação fez; o tipo que este cliente ainda não conhece chega como `other`. Espelha `hangar_api::assistant::DoneKind`. */
 export type AssistantDoneKind = 'send' | 'new_session' | 'close_session' | 'rename_session' | 'describe_session' | 'task_create'
@@ -211,6 +213,8 @@ export const ASSISTANT_CARDS_INBOX_API = 59;
 export const ASSISTANT_PENDING_INBOX_API = 68;
 /** A API em que o Assistente ganhou a aparência, `/api/assistant/look` (`hangar_api::assistant::LOOK_API`). */
 export const ASSISTANT_LOOK_API = 87;
+/** A API em que o Assistente segue a personalidade escolhida na aparência. */
+export const ASSISTANT_PERSONALITY_API = 88;
 /** Teto da resposta à sessão (`hangar_api::assistant::PENDING_ANSWER_MAX`). */
 export const ASSISTANT_ANSWER_MAX = 2000;
 /** A API em que `POST /api/assistant/messages` ganhou `mentions` (`hangar_api::assistant::MENTIONS_API`). */

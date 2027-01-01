@@ -790,6 +790,7 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   look_image_missing: () => m.assistant_look_err_image_missing(),
   look_undo_missing: () => m.assistant_look_err_undo_missing(),
   look_unavailable: () => m.assistant_look_err_unavailable(),
+  look_personality_too_long: () => m.assistant_personality_too_long(),
   memory_note_unreadable: (p) => m.memory_note_unreadable({ note: fmtParam(p.note) }),
 };
 

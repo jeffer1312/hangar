@@ -392,6 +392,18 @@ failed. Devolve lista compacta com id para abrir em assistant_journal_read.", tr
         tool("assistant_journal_read", "Abre os detalhes completos de um item do diário do Assistente pelo id (pedido do dono, resultado, \
 descobertas, próximo passo, máquina e conta). Se o item tiver conteúdo de terceiros, a rodada passa a contar como tendo lido terceiros.", true,
             json!({"id": text}), &["id"]),
+        tool(hangar_assistant::LOOK, "Muda a sua tela na hora, a pedido do dono: get traz a aparência e o rev; set, com esse rev, muda os campos que vierem; background_svg desenha o fundo. accent é #rrggbb; background null tira o fundo; svg é completo, sem texto, imagem nem endereço de fora. \
+Sem cartão. Use também o rev da última resposta. Um Desfazer volta o que você mudou nesta rodada; se o dono mexeu no meio, só a parte depois dele, e a \
+resposta traz aviso. character: um dos characters do get. surface: light, dark ou auto (segue o app). background: também o nome de um dos images. \
+pieces: a lista inteira do get na ordem nova, cada uma com on (aparece) e side; ids needs_you, to_open, reply e agenda. svg: com xmlns e viewBox na \
+proporção da tela (16:9 no computador), só formas, gradientes, máscaras e filtros, sem script, até 256 KB e pronto em 10 s. As peças têm base própria, \
+então o fundo pode ser cheio. A personalidade você não muda: só a pessoa, na folha Aparência.", false,
+            json!({"action": {"type": "string", "enum": ["get", "set", "background_svg"]}, "rev": text, "character": text, "accent": text,
+                "surface": {"type": "string", "enum": ["auto", "dark", "light"]}, "background": {"type": ["string", "null"]},
+                "pieces": {"type": "array", "items": {"type": "object", "properties": {"id": text, "on": {"type": "boolean"},
+                    "side": {"type": "string", "enum": ["left", "right"]}}, "required": ["id", "on", "side"]}},
+                "svg": text}),
+            &["action"]),
         tool("assistant_journal_update", "Atualiza um item existente do diário do Assistente com o que foi descoberto (findings), o que \
 falta (next_step) e/ou novo status (open, waiting_session, done, failed).", false,
             json!({"id": text, "status": {"type": "string", "enum": ["open", "waiting_session", "done", "failed"]}, "findings": text, "next_step": text}),
@@ -701,7 +713,8 @@ impl Handler {
                 let message = self.in_round(round, move |store, round_id, writes| {
                     // Antes de postar: a falha aqui não deixa o recado gravado com a chamada em erro.
                     let cited = store.pendings(&a.pendings, Utc::now())?;
-                    let message = store.add_post(&a.text, Some(round_id), a.summary, a.pendings, a.filtered, Utc::now())?;
+                    let message = store.add_post(&a.text, Some(round_id), a.summary, a.pendings, a.filtered, writes.look_undo.clone(), Utc::now())?;
+                    writes.look_undo = None;
                     // O resumo também cita a pendência antiga, que nada diz da mensagem que chegou depois dela.
                     let covers = |pending: &Pending| writes.chats_read.iter().any(|read| {
                         is_about(&pending.key, &read.chat) && hangar_assistant::parse_stamp(&pending.at).is_some_and(|at| at >= read.last())
@@ -1053,6 +1066,7 @@ impl Handler {
                 self.st.assistant.mark_changed();
                 Ok(dict(json!({"note_id": note.id})))
             }
+            hangar_assistant::LOOK => super::look::tool(&self.st, round, raw).await.map(dict),
             "zap_reply" => {
                 let a: ZapReplyArgs = parse(raw)?;
                 self.zap_reply(round, a).await
@@ -2211,6 +2225,16 @@ fn journal_from_card(round_id: &str, card: &Card, third_party: bool, local_machi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A voz do Google lê só o começo da descrição.
+    #[test]
+    fn the_look_tool_says_the_indispensable_before_the_google_voice_cuts_it() {
+        let look = TOOLS.iter().find(|tool| tool.name == hangar_assistant::LOOK).unwrap();
+        let heard: String = look.description.as_deref().unwrap().chars().take(hangar_voice::google::DESCRIPTION_CHARS).collect();
+        for needed in ["rev", "background_svg", "#rrggbb", "background null", "sem texto"] {
+            assert!(heard.contains(needed), "{needed}: {heard}");
+        }
+    }
 
     #[test]
     fn the_schema_check_refuses_missing_extra_and_mistyped_fields() {

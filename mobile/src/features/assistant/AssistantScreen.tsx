@@ -9,7 +9,7 @@ import {
   approveAssistantCard, approveTimeout, assistantActive, assistantBetaMachine, assistantSourceName, cardLinkIds, citedAssistantPendings, countOpenSuggestions,
   createSessionForServer, discoverAssistant, dismissAssistantCard, editAssistantCard, errorText, expandMentionsForLegacyServer, getAssistant,
   isAssistantCardExpired, isAssistantCardSuperseded, markAssistantSeen, openCountKind, ownUpdatableServers,
-  restoreAssistantCard, restoreAssistantCardsBatch, sendAssistantCard, startAssistantCard, ASSISTANT_CARDS_INBOX_API, ASSISTANT_LOOK_API, ASSISTANT_MENTIONS_API, ASSISTANT_PENDING_INBOX_API,
+  restoreAssistantCard, restoreAssistantCardsBatch, sendAssistantCard, startAssistantCard, ASSISTANT_CARDS_INBOX_API, ASSISTANT_LOOK_API, ASSISTANT_MENTIONS_API, ASSISTANT_PENDING_INBOX_API, ASSISTANT_PERSONALITY_API,
   type AssistantDismissReason, type AssistantSessionMention, type AssistantTaskSuggestion,
   assistantTakesOpened, getClientApiForServer,
   getAssistantMessages, getAssistantPendings, getAssistantRound, hasCardLinks, hideAssistantCard, muteAssistantPending, postAssistantMessage,
@@ -42,7 +42,10 @@ import {
   forgetAssistantServers,
 } from './model';
 import { forgetAssistantLooks, keepAssistantLooks, readAssistantLook, retryAssistantLook, useAssistantLook, useShownLook, type ShownLook } from './look';
+import { messageUndos, useLookUndos } from './lookChange';
+import { LookChangeNote } from './LookChangeNote';
 import { LookSheet } from './LookSheet';
+import { forgetPersonalities } from './personality';
 import { openSession } from '../worktrees/worktreeUi';
 import { useIdentities } from '../pair/identities';
 import { dismissalReread, launchSuggestion, serverForMachine, sessionTarget } from './suggestion';
@@ -109,6 +112,7 @@ export function watchAssistantServers(): void {
     releaseAssistantDraftFiles(gone);
     forgetAssistantServers(gone);
     forgetAssistantLooks(gone);
+    forgetPersonalities(gone);
   });
 }
 
@@ -264,7 +268,7 @@ export function AssistantScreen() {
           : phase.kind === 'off' ? <Off server={phase.server} status={phase.status} onDone={() => void discover()} />
           : <Chat key={phase.server.id} server={phase.server} status={phase.status}
             focused={focused} cardsInboxOpen={cardsInboxOpen} pendingInbox={pendingInbox} onCloseCardsInbox={closeCardsInbox}
-            hasBoard={hasBoard} shownLook={shownLook} talking={talking} onTalk={() => setTalking(true)} lookOpen={lookOpen} onCloseLook={closeLook}
+            hasBoard={hasBoard} personality={inboxLevel >= ASSISTANT_PERSONALITY_API} shownLook={shownLook} talking={talking} onTalk={() => setTalking(true)} lookOpen={lookOpen} onCloseLook={closeLook}
             onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
         {/* Com a conversa aberta ela fica acima do campo; nas peças, no lugar do personagem. */}
         {phase.kind === 'on' || lostLook ? null : <VoiceOrbSlot />}
@@ -385,9 +389,10 @@ function Off({ server, status, onDone }: { server: Server; status: AssistantStat
   );
 }
 
-/** `hasBoard`: a máquina tem a aparência, e a tela abre pelas peças; `talking` mostra a conversa no lugar delas. */
-export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, hasBoard, shownLook, talking, lookOpen, onTalk, onCloseLook, onCloseCardsInbox, onDisabled, onStatus }: {
-  hasBoard: boolean; shownLook: ShownLook; talking: boolean; lookOpen: boolean; onTalk: () => void; onCloseLook: () => void;
+/** `hasBoard`: a máquina tem a aparência, e a tela abre pelas peças; `talking` mostra a conversa no lugar delas.
+ * `personality`: o Assistente segue a que se escolhe na folha Aparência. */
+export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, hasBoard, personality, shownLook, talking, lookOpen, onTalk, onCloseLook, onCloseCardsInbox, onDisabled, onStatus }: {
+  hasBoard: boolean; personality: boolean; shownLook: ShownLook; talking: boolean; lookOpen: boolean; onTalk: () => void; onCloseLook: () => void;
   server: Server; status: AssistantStatus; focused: boolean; cardsInboxOpen: boolean; pendingInbox: boolean; onCloseCardsInbox: () => void; onDisabled: () => void; onStatus: (status: AssistantStatus) => void;
 }) {
   const router = useRouter();
@@ -927,6 +932,9 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, ha
   const shown = useMemo(() => (messages ?? []).filter((x) => x.kind === 'quiet' || x.text || x.attachments?.length || x.pendings?.length
     || x.filtered?.length || (x.card && !cited.has(x.card.id) && !pendingCards.has(x.card.id) && !hiddenTask(x.card, dismissedHere.current)))
     .reverse(), [messages, cited, pendingCards]);
+  const currentUndo = lookView?.undo ?? null;
+  const askedUndos = useLookUndos();
+  const lookUndos = useMemo(() => messageUndos(server.id, messages ?? [], currentUndo, askedUndos), [server.id, messages, currentUndo, askedUndos]);
   // O cartão que o balão anunciou: a conversa abre na mensagem que o mostra.
   const talkCard = useRef<string | undefined>(undefined);
   const openTalk = useCallback((cardId?: string) => { talkCard.current = cardId; onTalk(); }, [onTalk]);
@@ -943,18 +951,20 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, ha
   // A linha só recebe o mapa de cartões quando cita algum: as outras ficam iguais e a memória dela vale.
   const renderItem = useCallback(({ item }: { item: AssistantMessage }) => {
     const row = pendingRows.get(item.id);
+    const changed = lookUndos.get(item.id);
     return <Animated.View entering={takeEnter(item.id)}>
       <MessageRow message={item} serverId={server.id} cards={item.text && hasCardLinks(item.text) ? cards : row?.cards} pendings={row?.list}
         cardCited={!!item.card && (cited.has(item.card.id) || pendingCards.has(item.card.id))} handlers={handlers}
         round={item.round ? rounds[item.round] : undefined} roundOpen={!!item.round && openRounds.has(item.round)} onRound={toggleRound} />
+      {changed ? <LookChangeNote server={server} undo={changed} current={currentUndo} /> : null}
     </Animated.View>;
-  }, [takeEnter, server.id, cards, pendingRows, pendingCards, cited, handlers, rounds, openRounds, toggleRound]);
+  }, [takeEnter, server, lookUndos, currentUndo, cards, pendingRows, pendingCards, cited, handlers, rounds, openRounds, toggleRound]);
   const apps = catalogApps(status);
   const appsCard = apps.length ? <AppsCard apps={apps} onConnect={connect} /> : null;
   const reading = status.running ? <ReadingRow what={liveReading} /> : null;
 
   const body = onBoard
-    ? look && lookView ? <AssistantBoard server={server} look={look} view={lookView} lookError={lookError} running={status.running} offline={offline}
+    ? look && lookView ? <AssistantBoard server={server} look={look} view={lookView} lookError={lookError} running={status.running} offline={offline} lookUndos={lookUndos}
       active={focused && !cardsInboxOpen} handlers={boardHandlers} onBatchDismissed={onBatchDismissed} onTalk={openTalk} />
       : lookError ? <Centered><Notice text={m.assistant_look_failed({ error: lookError })} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => retryAssistantLook(server)} /></Centered>
       : <Centered><ActivityIndicator /><Muted>{m.assistant_loading()}</Muted></Centered>
@@ -1000,7 +1010,7 @@ export function Chat({ server, status, focused, cardsInboxOpen, pendingInbox, ha
         </>}
         <AssistantComposer server={server} sending={sending} orb={!onBoard || !look} onSend={send} />
         <SuggestionSheets handlers={suggestion} onDismiss={dismiss} />
-        {look && lookView ? <LookSheet open={lookOpen} server={server} look={look} view={lookView} error={lookError} undo={lookUndo} onDismiss={onCloseLook} /> : null}
+        {look && lookView ? <LookSheet open={lookOpen} server={server} personality={personality} look={look} view={lookView} error={lookError} undo={lookUndo} onDismiss={onCloseLook} /> : null}
         <OpenCardsSheet
           open={cardsInboxOpen}
           server={server}

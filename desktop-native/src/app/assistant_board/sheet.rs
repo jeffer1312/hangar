@@ -1,5 +1,5 @@
-//! A folha Aparência do Assistente: personagem, cor e quais peças aparecem. Cada toque já vale na tela e vai para a fila de
-//! gravação; a folha usa as cores do app, não as do quadro.
+//! A folha Aparência do Assistente: personagem, cor, quais peças aparecem e a personalidade. Cada toque já vale na tela e vai
+//! para a fila de gravação; a folha usa as cores do app, não as do quadro.
 use super::super::super::settings::{page_kit, to_hex};
 use super::super::*;
 use super::look::ready_picture;
@@ -61,6 +61,7 @@ impl Hangar {
             let moves = cx.observe(&state, |this, _, cx| this.redraw(panes::Area::Assistant, cx));
             self.assistant.board.picker = Some((state, [changes, moves]));
             self.load_look_pictures(cx);
+            self.open_personality(window, cx);
         }
         cx.notify();
     }
@@ -125,6 +126,7 @@ impl Hangar {
                 move |on, _, cx| { let _ = weak.update(cx, |this, cx| this.change_look(Change::Show { id: id.clone(), on }, cx)); });
             pieces = pieces.child(div().h(px(36.)).flex().items_center().justify_between().gap(px(12.)).text_size(px(14.5)).font_weight(FontWeight::MEDIUM).child(title).child(toggle));
         }
+        let personality = self.render_personality(look.personality, locked, cx);
         let reset = Button::new("assistant-look-reset").outline().label(tr_shared("assistant_look_reset", &[])).disabled(locked)
             .on_click(cx.listener(|this, _, _, cx| this.reset_look(cx)));
 
@@ -140,6 +142,7 @@ impl Hangar {
                 .child(heading(tr_shared("assistant_look_character", &[]))).child(characters)
                 .child(heading(tr_shared("assistant_look_color", &[]))).child(swatches)
                 .child(heading(tr_shared("assistant_look_pieces", &[]))).child(pieces)
+                .children(personality.map(|personality| div().child(heading(tr_shared("assistant_personality_title", &[]))).child(personality)))
                 .child(div().mt(px(22.)).flex().child(reset)))
             .into_any_element())
     }

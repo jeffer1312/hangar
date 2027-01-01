@@ -22,6 +22,7 @@ import { Balloon, LookNotice, PlainRow, type PieceContent } from './BoardParts';
 import { doneTitle } from './DoneCard';
 import { useInbox, type Decided } from './inbox';
 import { changeAssistantLook, fixAssistantLook, retryAssistantLook } from './look';
+import { LookChangeNote } from './LookChangeNote';
 import { useLookPalette } from './lookPalette';
 import { counted, useAssistantLive, useAssistantSnapshot } from './model';
 import type { BatchDismissResult } from './OpenCardsList';
@@ -73,10 +74,12 @@ function usePresentations(server: Server, active: boolean) {
 }
 
 /** A tela do Assistente por peças: o personagem com o balão em cima e o que espera a pessoa embaixo. `active`: à vista, sem folha por cima. */
-export function AssistantBoard({ server, look, view, lookError, running, offline, active, handlers, onBatchDismissed, onTalk }: {
+export function AssistantBoard({ server, look, view, lookError, running, offline, lookUndos, active, handlers, onBatchDismissed, onTalk }: {
   server: Server; look: AssistantLook; view: AssistantLookView; lookError: string; running: boolean;
   /** A máquina do Assistente não responde: o balão diz qual é. */
   offline: boolean;
+  /** O Desfazer da aparência de cada mensagem que o oferece (`messageUndos`). */
+  lookUndos: ReadonlyMap<string, string>;
   active: boolean; handlers: InboxHandlers; onBatchDismissed: (result: BatchDismissResult) => void;
   /** Abre a conversa; com um cartão, nele. */
   onTalk: (cardId?: string) => void;
@@ -135,7 +138,7 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
     reply: { ready, error, onRetry: retryInbox, rows: firstBare(replies.map((p) => (first: boolean) => <WrittenReplyRow key={p.id} {...of(p)} first={first} />)) },
   };
   const stopped = sessions.length + asks.length + singles.filter((p) => p.ask).length;
-  const { last, answer, card } = useSpoken(server.id);
+  const { last, answer, card, undo } = useSpoken(server.id, lookUndos);
   const reading = useAssistantLive((s) => s.byServer[server.id]?.reading ?? null);
   const news = [card ? cardText(card) : '', answer ? spoken(answer) : ''].filter(Boolean).join('\n');
   // A fala que chegou fica à frente do resumo até a conta do que espera mudar.
@@ -145,6 +148,7 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
   const summary = stopped ? counted(stopped, m.assistant_board_sessions_one, m.assistant_board_sessions_many)
     : waits ? counted(waits, m.assistant_board_waits_one, m.assistant_board_waits_many)
     : last ? spoken(last) : !known ? m.assistant_loading() : reached === 'missing' ? m.assistant_board_unknown() : m.assistant_inbox_empty();
+  const speaks = !offline && !running && !!news;
   const balloon = offline ? m.assistant_board_offline({ machine: server.label })
     : running ? (reading ? m.assistant_board_reading({ names: reading }) : m.assistant_board_working())
     : !news ? summary : moved ? `${summary}\n${news}` : news;
@@ -158,6 +162,7 @@ export function AssistantBoard({ server, look, view, lookError, running, offline
 
   const move = (id: string, to: number) => changeAssistantLook(server, `place:${id}`, (l) => ({ pieces: moveLookPiece(l.pieces, id, to) }));
   return <BoardFrame server={server} look={look} active={active} balloon={balloon} onTalk={() => onTalk(card?.id)}
+    change={speaks && undo ? <LookChangeNote server={server} undo={undo} current={view.undo} /> : null}
     notices={<LookNotices server={server} view={view} error={lookError} />}
     pieces={shown.map((p): PieceContent => ({ id: p.id, title: PIECE_NAMES[p.id](), empty: p.id === 'needs_you' && reached === 'missing' ? m.assistant_board_unknown() : PIECE_EMPTY[p.id](), ...content[p.id] }))} onMove={move} />;
 }
@@ -171,8 +176,8 @@ export function OfflineBoard({ server, look, onRetry }: { server: Server; look: 
 }
 
 /** O fundo, o personagem com o balão e as peças, tudo nas cores da Aparência. */
-function BoardFrame({ server, look, active, balloon, notices, pieces, onTalk, onMove }: {
-  server: Server; look: AssistantLook; active: boolean; balloon: string; notices: ReactNode; pieces: readonly PieceContent[];
+function BoardFrame({ server, look, active, balloon, change, notices, pieces, onTalk, onMove }: {
+  server: Server; look: AssistantLook; active: boolean; balloon: string; change?: ReactNode; notices: ReactNode; pieces: readonly PieceContent[];
   onTalk?: () => void; onMove: ((id: string, to: number) => void) | null;
 }) {
   const palette = useLookPalette(look);
@@ -190,7 +195,7 @@ function BoardFrame({ server, look, active, balloon, notices, pieces, onTalk, on
       <PieceList pieces={pieces} onMove={onMove} header={(seen) => <>
         <View style={[styles.hero, stacked && !call ? styles.stacked : null]}>
           {call ? null : <AssistantCharacter server={server} look={look} active={active && seen} failed={character.failed} attempt={character.attempt} onFailed={character.onFailed} />}
-          <View style={stacked && !call ? styles.under : [styles.beside, call ? null : styles.lowered]}><Balloon text={balloon} onPress={onTalk} /></View>
+          <View style={stacked && !call ? styles.under : [styles.beside, call ? null : styles.lowered]}><Balloon text={balloon} onPress={onTalk} />{change}</View>
         </View>
         {failed ? <LookNotice text={m.assistant_look_image_failed()} failed action={m.assistant_retry()} a11yLabel={m.assistant_look_image_retry()}
           onPress={() => { character.retry(); background.retry(); }} /> : null}
@@ -232,8 +237,9 @@ const cardText = (card: AssistantCard) => (card.type === 'task' ? m.assistant_bo
 const isWaiting = (card: AssistantCard | null): card is AssistantCard => card?.state === 'open' && !isAssistantCardExpired(card) && !isAssistantCardSuperseded(card);
 
 /** `last`: a última fala do Assistente. `answer` e `card`: o que chegou com a tela aberta, depois do último envio. O aviso do sistema (rodada que
- * falhou, ação feita) só conta depois de um envio: é a resposta dele, e o "Nada novo." só quando nada mais respondeu. */
-function useSpoken(serverId: string): { last?: AssistantMessage; answer?: AssistantMessage; card?: AssistantCard } {
+ * falhou, ação feita) só conta depois de um envio: é a resposta dele, e o "Nada novo." só quando nada mais respondeu. O da aparência
+ * que mudou conta sempre: a mudança pela voz não tem envio. `undo`: o Desfazer dela. */
+function useSpoken(serverId: string, lookUndos: ReadonlyMap<string, string>): { last?: AssistantMessage; answer?: AssistantMessage; card?: AssistantCard; undo?: string } {
   const messages = useAssistantSnapshot((s) => s.chats[serverId]?.messages);
   const opened = useRef<string | null | undefined>(undefined);
   if (messages && opened.current === undefined) opened.current = messages.at(-1)?.id ?? null;
@@ -245,11 +251,12 @@ function useSpoken(serverId: string): { last?: AssistantMessage; answer?: Assist
     const asked = sent >= 0 && sent >= from;
     return {
       last: messages.findLast((x) => x.kind === 'assistant' && !!x.text),
-      answer: heard.findLast((x) => !!x.text && (x.kind === 'assistant' || (asked && x.kind === 'system')))
+      answer: heard.findLast((x) => !!x.text && (x.kind === 'assistant' || ((asked || x.look_undo) && x.kind === 'system')))
         ?? (asked ? heard.findLast((x) => !!x.text && x.kind === 'quiet') : undefined),
       card: heard.map((x) => x.card).findLast(isWaiting),
+      undo: heard.map((x) => lookUndos.get(x.id)).findLast((x) => !!x),
     };
-  }, [messages]);
+  }, [messages, lookUndos]);
 }
 
 /** A imagem que falhou: a falha vale para aquele arquivo, e tentar de novo monta outra. */

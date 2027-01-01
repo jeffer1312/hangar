@@ -28,6 +28,8 @@ pub const ROUND_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Freio de segurança por rodada (o gasto que o `claude -p` informa), longe do que uma rodada normal usa.
 pub const ROUND_SAFETY_USD: f64 = 5.0;
+/// A linha da aparência que mudou sem o modelo dizer.
+pub const LOOK_CHANGED: &str = "Mudei a aparência da tela.";
 const MESSAGES_IN_PROMPT: usize = 30;
 /// Dispensadas que o pedido lembra ao modelo.
 const DISMISSED_IN_PROMPT: usize = 30;
@@ -236,6 +238,7 @@ pub async fn run_round_from(
         (chats, round.origin.is_none() && writes.whatsapp_read == Some(true))
     });
     let round_id = round.id.clone();
+    let look_undo = writes.look_undo.take();
     let finished = blocking(move || {
         // Antes do fim da rodada: o despachante lê a fila logo depois dele.
         if let Some((chats, whole)) = read {
@@ -252,9 +255,12 @@ pub async fn run_round_from(
                 None
             }
         };
-        if let Some((kind, text)) = note
-            && let Err(error) = store.add_message(kind, &text, Some(&round_id), None, end)
-        {
+        let line = match (note, look_undo) {
+            (note, Some(undo)) => Some(store.add_look_line(note.as_ref().map_or(LOOK_CHANGED, |(_, text)| text.as_str()), &round_id, undo, end)),
+            (Some((kind, text)), None) => Some(store.add_message(kind, &text, Some(&round_id), None, end)),
+            (None, None) => None,
+        };
+        if let Some(Err(error)) = line {
             tracing::warn!(code = error.code, detail = ?error.detail, "mensagem do fim da rodada do Assistente não gravada");
         }
         let finished = store.finish_round_with(&round_id, status, account.as_deref(), calls, recorded, end);
@@ -398,7 +404,8 @@ async fn attempt(st: &SharedHost, executor: &dyn Executor, run: &Run<'_>, accoun
             store.dismissed_pendings(DISMISSED_IN_PROMPT)?, store.never_suggest_titles(DISMISSED_IN_PROMPT)?,
             store.later_suggest_titles(DISMISSED_IN_PROMPT)?, store.journal_index(hangar_assistant::JOURNAL_INDEX_MAX)?, store.whatsapp_read_at()?))
     });
-    let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
+    let personality = async { if by_owner { st.personality().await } else { None } };
+    let (read, machine, rows, personality) = tokio::join!(read, executor.machine(), executor.quotas(false), personality);
     let (settings, messages, names, left_out, cards, last_summary, pendings, dismissed, never_suggest, later_suggest, journal, whatsapp_read_at) = match read {
         Ok(read) => read,
         Err(error) => {
@@ -483,6 +490,7 @@ async fn attempt(st: &SharedHost, executor: &dyn Executor, run: &Run<'_>, accoun
             whatsapp,
             journal: &journal,
             origin: round.origin.as_ref(),
+            personality: personality.as_deref(),
         })
     };
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {

@@ -18,6 +18,7 @@ mod character;
 mod kept;
 mod look;
 mod model;
+mod personality;
 mod sheet;
 
 pub(crate) use character::CharacterFace;
@@ -130,10 +131,44 @@ pub(in crate::app) struct Board {
     sessions: Vec<(String, SessionInfo)>,
     pub(super) sheet: bool,
     picker: Option<(Entity<ColorPickerState>, [Subscription; 2])>,
+    /// O campo da personalidade própria de cada máquina dona.
+    editors: HashMap<String, personality::Editor>,
+    /// O "Desfazer" das respostas que mudaram a aparência, pelo id da mudança.
+    undo: HashMap<String, Undo>,
     paint: Option<Paint>,
     lifted: Option<Lifted>,
     /// As peças de cada lado (a coluna única usa o primeiro), para as vizinhas deslizarem quando a ordem muda.
     flips: Option<[Rc<RefCell<motion::FlipBook>>; 2]>,
+}
+
+/// Em que pé está o "Desfazer" de uma mudança. `Lost`: sem resposta certa, a próxima leitura da aparência diz o que houve.
+#[derive(Debug, PartialEq)]
+enum Undo { Sending, Lost(String), Done, Refused(String) }
+
+impl Board {
+    fn current_undo(&self) -> Option<&str> { self.view.as_ref()?.undo.as_deref() }
+
+    /// O Desfazer que `message` mostra: o da aparência de agora, ou um já pedido aqui, na última mensagem com ele.
+    pub(super) fn undo_of<'a>(&self, messages: &[Message], message: &'a Message) -> Option<&'a str> {
+        let id = message.look_undo.as_deref()?;
+        let shown = self.current_undo() == Some(id) || self.undo.contains_key(id);
+        (shown && messages.iter().rfind(|m| m.look_undo.as_deref() == Some(id)).is_some_and(|last| last.id == message.id)).then_some(id)
+    }
+
+    /// Chegou uma aparência: o Desfazer sem resposta entrou se ela não espera mais por ele.
+    fn settle_undo(&mut self) {
+        let current = self.view.as_ref().and_then(|view| view.undo.clone());
+        for (id, state) in &mut self.undo {
+            if let Undo::Lost(reason) = state { *state = if current.as_ref() == Some(id) { Undo::Refused(std::mem::take(reason)) } else { Undo::Done }; }
+        }
+    }
+
+    /// A mudança na aparência que chegou sem conversa pelo quadro, como a pedida por voz, também é dita no balão.
+    pub(super) fn hear_change(&mut self, messages: &[Message], before: &HashSet<String>) {
+        if self.talk.is_some() { return; }
+        let Some(at) = messages.iter().rposition(|m| m.look_undo.is_some() && !before.contains(&m.id)) else { return };
+        self.talk = Some(Talk::Sent { id: at.checked_sub(1).map(|at| messages[at].id.clone()).unwrap_or_default(), seen: None });
+    }
 }
 
 /// O que se arrasta: o nome da peça está em `Board::lifted`.
@@ -237,6 +272,21 @@ struct Waits { sessions: usize, others: usize }
 #[derive(Debug, PartialEq)]
 enum Bubble { Writing, Says(String), Card(Option<String>) }
 
+/// A última fala do Assistente.
+fn last_speech(messages: &[Message]) -> Option<&Message> {
+    messages.iter().rfind(|m| m.kind == MessageKind::Assistant && !plain_speech(&m.text).is_empty())
+}
+
+/// As mensagens por trás do que o balão diz; nenhuma com o resumo do que espera a pessoa.
+fn spoken<'a>(messages: &'a [Message], rounds: &Rounds, talk: Option<&Talk>, waits: Waits) -> Vec<&'a Message> {
+    match talk {
+        Some(Talk::Sending) => Vec::new(),
+        Some(Talk::Sent { id, .. }) => answers(messages, id, rounds),
+        None if waits.sessions + waits.others > 0 => Vec::new(),
+        None => last_speech(messages).into_iter().collect(),
+    }
+}
+
 /// A resposta a quem falou pelo quadro, enquanto `Talk::holds`; senão, o que espera a pessoa; senão, a última fala.
 fn bubble(messages: &[Message], rounds: &Rounds, talk: Option<&Talk>, waits: Waits) -> Bubble {
     let said = |message: &Message| Some(plain_speech(&message.text)).filter(|text| !text.is_empty());
@@ -250,7 +300,7 @@ fn bubble(messages: &[Message], rounds: &Rounds, talk: Option<&Talk>, waits: Wai
     }
     Bubble::Says(if waits.sessions > 0 { inbox::counted("assistant_board_sessions", waits.sessions) }
         else if waits.others > 0 { inbox::counted("assistant_board_waiting", waits.others) }
-        else { messages.iter().rev().filter(|m| m.kind == MessageKind::Assistant).find_map(said).unwrap_or_else(|| tr_shared("assistant_board_quiet", &[])) })
+        else { last_speech(messages).and_then(said).unwrap_or_else(|| tr_shared("assistant_board_quiet", &[])) })
 }
 
 /// O que uma peça mostra no lugar dos itens, ou depois deles.
@@ -432,18 +482,47 @@ impl Hangar {
                 .into_any_element();
         }
         let line = |text: String| div().line_clamp(4).child(text);
-        let said = match messages.ok().map(|list| bubble(list, &self.assistant.rounds, self.assistant.board.talk.as_ref(), self.board_waits())) {
+        let (board, rounds, waits) = (&self.assistant.board, &self.assistant.rounds, self.board_waits());
+        let change = messages.ok().and_then(|list| spoken(list, rounds, board.talk.as_ref(), waits).into_iter().rev().find_map(|m| board.undo_of(list, m)))
+            .map(|undo| self.render_look_change(undo, cx));
+        let said = match messages.ok().map(|list| bubble(list, rounds, board.talk.as_ref(), waits)) {
             None => line(tr("loading")).into_any_element(),
             Some(Bubble::Says(text)) => line(text).into_any_element(),
             Some(Bubble::Writing) => mark::TypingDots::new("assistant-board-typing").color(theme::text()).into_any_element(),
             Some(Bubble::Card(text)) => return speech(div().flex().flex_col().items_start().gap(px(10.)).children(text.map(line)).child(tr_shared("assistant_board_card", &[]))
                 .child(page_button(Button::new("assistant-board-see-conversation").small().label(tr_shared("assistant_board_see_conversation", &[])), Weight::Full, cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_board_conversation(cx))))).into_any_element(),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_board_conversation(cx)))).children(change)).into_any_element(),
         };
-        Press::new("assistant-board-speech").w_full().rounded(px(16.)).cursor_pointer().text_left().line_height(phi())
+        let open = Press::new("assistant-board-speech").w_full().rounded(px(16.)).cursor_pointer().text_left().line_height(phi())
             .hover(|s| s.opacity(0.92)).focus_visible(|s| s.border_2().border_color(theme::accent()))
             .accessibility_label(tr_shared("assistant_board_open_conversation", &[]))
-            .child(speech(said)).on_click(cx.listener(|this, _, _, cx| this.toggle_board_conversation(cx))).into_any_element()
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_board_conversation(cx)));
+        match change {
+            // O Desfazer fica fora do botão que abre a conversa.
+            Some(change) => speech(div().flex().flex_col().gap(px(8.)).child(open.flex().justify_start().child(div().flex_1().min_w_0().whitespace_normal().child(said))).child(change)).into_any_element(),
+            None => open.child(speech(said)).into_any_element(),
+        }
+    }
+
+    /// "Mudou a aparência", com o Desfazer `id` e, recusado, o motivo: embaixo da resposta e no balão.
+    pub(super) fn render_look_change(&self, id: &str, cx: &mut Context<Self>) -> Div {
+        let board = &self.assistant.board;
+        let state = board.undo.get(id);
+        let done = state == Some(&Undo::Done);
+        let sending = matches!(state, Some(Undo::Sending)) || matches!(state, Some(Undo::Lost(_))) && board.reading;
+        let refused = match state { Some(Undo::Refused(reason)) => Some(reason.clone()), Some(Undo::Lost(reason)) if !sending => Some(reason.clone()), _ => None };
+        // Recusado porque outra mudança veio depois, não há mais o que pedir.
+        let over = matches!(state, Some(Undo::Refused(_))) && board.current_undo() != Some(id);
+        let undo = id.to_owned();
+        let button = (!over).then(|| page_off(page_button(Button::new(SharedString::from(format!("assistant-look-undo-{id}"))).small().outline()
+            .label(tr_shared(if done { "assistant_look_undone" } else { "comum_desfazer" }, &[])), Weight::Line, cx)
+            .when(!done, |el| el.accessibility_label(tr_shared("assistant_look_undo_label", &[]))), sending || done)
+            .loading(sending).on_click(cx.listener(move |this, _, _, cx| this.undo_look(undo.clone(), cx))));
+        div().w_full().flex().flex_col().gap(px(4.))
+            .child(div().flex().flex_wrap().items_center().gap(px(8.)).text_size(px(13.5)).text_color(theme::muted())
+                .child(chrome::small_icon(IconName::Palette, 15., theme::muted())).child(tr_shared("assistant_look_changed", &[])).children(button))
+            .children(refused.map(|reason| div().id(SharedString::from(format!("assistant-look-undo-refused-{id}"))).role(Role::Alert)
+                .text_size(px(13.)).text_color(theme::text()).whitespace_normal().child(reason)))
     }
 
     /// Quantas sessões esperam a pessoa e quantas outras coisas, sem contar a mesma duas vezes.
@@ -747,7 +826,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bubble, Message, MessageKind, Pending, Remote, Rounds, SessionInfo, Talk, Waits, asking_sessions, bubble, plain_speech, tr_shared, waiting_keys};
+    use super::{Board, Bubble, Message, MessageKind, Pending, Remote, Rounds, SessionInfo, Talk, Undo, Waits, asking_sessions, bubble, plain_speech, spoken, tr_shared, waiting_keys};
     use serde_json::json;
 
     fn message(kind: MessageKind, text: &str) -> Message {
@@ -790,6 +869,52 @@ mod tests {
         assert_eq!(bubble(&talk, &Rounds::new(), Some(&asked), waits), Bubble::Writing, "ainda escrevendo: a fala velha não é a resposta");
         talk.push(message(MessageKind::Assistant, "Pronto, **troquei** o fundo."));
         assert_eq!(bubble(&talk, &Rounds::new(), Some(&asked), waits), says("Pronto, **troquei** o fundo."));
+    }
+
+    fn changed(text: &str, undo: &str) -> Message { Message { look_undo: Some(undo.into()), ..message(MessageKind::System, text) } }
+
+    /// O quadro com a aparência que `undo` desfaz.
+    fn board(undo: Option<&str>) -> Board {
+        let view = serde_json::from_value(json!({ "look": {}, "rev": "r1", "error": null, "characters": [], "images": [], "undo": undo })).expect("aparência válida");
+        Board { view: Some(view), ..Board::default() }
+    }
+
+    #[test]
+    fn only_the_last_message_of_the_current_change_offers_the_undo() {
+        let talk = [changed("Cor nova.", "u1"), changed("Troquei o fundo.", "u2"), changed("E clareei as peças.", "u2")];
+        let shown = |board: &Board| talk.iter().map(|m| board.undo_of(&talk, m)).collect::<Vec<_>>();
+        assert_eq!(shown(&board(Some("u2"))), [None, None, Some("u2")]);
+        assert_eq!(shown(&board(None)), [None; 3], "mudou na folha ou à mão");
+        let mut undone = board(Some("u1"));
+        undone.undo.insert("u2".into(), Undo::Done);
+        assert_eq!(shown(&undone), [Some("u1"), None, Some("u2")], "o desfeito fica dito, e o anterior volta a valer");
+    }
+
+    #[test]
+    fn an_undo_without_answer_is_settled_by_the_next_reading() {
+        let after = |undo: Option<&str>| {
+            let mut board = board(undo);
+            board.undo.insert("u2".into(), Undo::Lost("sem resposta".into()));
+            board.settle_undo();
+            board.undo.remove("u2")
+        };
+        assert_eq!(after(Some("u1")), Some(Undo::Done));
+        assert_eq!(after(Some("u2")), Some(Undo::Refused("sem resposta".into())), "não entrou, e dá para pedir de novo");
+    }
+
+    #[test]
+    fn a_change_asked_by_voice_is_said_in_the_bubble_until_the_summary_comes_back() {
+        let talk = [message(MessageKind::Assistant, "Bom dia"), changed("Mudei a aparência da tela.", "u1")];
+        let waits = Waits { sessions: 2, ..Waits::default() };
+        let mut board = board(Some("u1"));
+        let undo = |board: &Board| spoken(&talk, &Rounds::new(), board.talk.as_ref(), waits).into_iter().rev().find_map(|m| board.undo_of(&talk, m).map(str::to_owned));
+        board.hear_change(&talk, &talk.iter().map(|m| m.id.clone()).collect());
+        assert!(board.talk.is_none(), "já estava na conversa");
+        board.hear_change(&talk, &["Bom dia".to_owned()].into());
+        assert_eq!(bubble(&talk, &Rounds::new(), board.talk.as_ref(), waits), says("Mudei a aparência da tela."));
+        assert_eq!(undo(&board).as_deref(), Some("u1"));
+        board.talk = None;
+        assert_eq!(undo(&board), None, "com o resumo no balão, ele sai junto");
     }
 
     #[test]

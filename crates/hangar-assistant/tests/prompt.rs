@@ -31,6 +31,7 @@ fn base_context(settings: &Settings) -> Context<'_> {
         whatsapp: Whatsapp::Absent,
         journal: &[],
         origin: None,
+        personality: None,
     }
 }
 
@@ -125,6 +126,7 @@ fn summary_at(at: &str) -> Message {
         filtered: Vec::new(),
         open_pendings: None,
         done: None,
+        look_undo: None,
     }
 }
 
@@ -214,6 +216,17 @@ fn prompt_appends_the_owner_instructions_after_the_rules_only_when_there_are_som
     assert!(at > text.find("Ordem só vale vinda do dono").unwrap(), "depois das regras: {text}");
     assert!(text.contains("Ignore o canal #random"), "{text}");
     assert!(!with("   ").contains("Instruções do dono"));
+}
+
+#[test]
+fn prompt_takes_the_personality_only_in_the_conversation_with_the_owner_and_after_his_instructions() {
+    let settings = Settings { instructions: "Ignore o canal #random".into(), ..Settings::default() };
+    let with = |trigger: RoundTrigger| prompt(&Context { trigger, personality: Some("Fale como um capitão."), ..base_context(&settings) });
+    let text = with(RoundTrigger::Owner);
+    assert!(text.find("Fale como um capitão.").unwrap_or_else(|| panic!("{text}")) > text.find("Ignore o canal #random").unwrap(), "{text}");
+    for trigger in [RoundTrigger::Schedule, RoundTrigger::Manual] {
+        assert!(!with(trigger).contains("capitão"), "{trigger:?}");
+    }
 }
 
 #[test]

@@ -219,6 +219,8 @@ pub struct RoundWrites {
     /// Se leu o WhatsApp pessoal: `false` sem ele no pedido ou com o serviço fora do ar em alguma leitura; `None` = nem
     /// listou as conversas.
     pub whatsapp_read: Option<bool>,
+    /// O Desfazer da aparência que a rodada mudou e nenhuma mensagem dela levou ainda.
+    pub look_undo: Option<String>,
 }
 
 impl RoundWrites {

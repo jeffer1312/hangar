@@ -2,7 +2,7 @@
 //! conhecida, guardada em disco para quando a dona está fora do ar.
 use super::model::Change;
 use super::super::*;
-use super::{Board, Talk};
+use super::{Board, Talk, Undo};
 use crate::media::MediaState;
 use hangar_api::assistant::LOOK_API;
 use hangar_assistant_look::{Look, Patch, READY_CHARACTERS, View as LookView};
@@ -91,6 +91,7 @@ impl Board {
         (self.view, self.read_error, self.save_error, self.seen_rev, self.talk) = (None, None, None, None, None);
         (self.reread, self.reading, self.sheet) = (false, false, false);
         self.queue.clear();
+        self.undo.clear();
         self.read_seq += 1;
         self.kept.reset();
         // Os personagens prontos são os mesmos em toda máquina; o que não abriu na anterior é pedido à nova.
@@ -176,7 +177,7 @@ impl Hangar {
         run_no_window(&self.runtime, async move { api.server_read(&["assistant", "look"], &[], TIMEOUT).await }, cx, move |this: &mut Self, result, cx| {
             if this.assistant.owner.as_deref() != Some(owner.as_str()) || this.assistant.board.read_seq != seq { return; }
             this.assistant.board.reading = false;
-            match result.and_then(read_view) {
+            match result.and_then(read_body) {
                 Ok(view) => this.take_look(view, cx),
                 Err(error) => this.assistant.board.read_error = Some(Self::assistant_failure(&error)),
             }
@@ -188,9 +189,11 @@ impl Hangar {
         // O que falhou já não vale: o aviso da falha sai junto.
         if board.queue.settle(&view) { board.save_error = None; }
         (board.view, board.read_error) = (Some(view), None);
+        board.settle_undo();
         self.remember_look(cx);
         self.drop_unused_images(cx);
         self.load_look_pictures(cx);
+        self.refresh_personality(cx);
         // A mudança recusada espera o "Tentar de novo"; a que esperava a leitura vai agora.
         if self.assistant.board.save_error.is_none() { self.send_look(cx); }
     }
@@ -215,7 +218,7 @@ impl Hangar {
         run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::PATCH, &["assistant", "look"], Some(json!(patch)), TIMEOUT).await }, cx,
             move |this: &mut Self, result, cx| {
                 if this.assistant.owner.as_deref() != Some(owner.as_str()) { return; }
-                match result.and_then(read_view) {
+                match result.and_then(read_body) {
                     Ok(view) => {
                         this.assistant.board.queue.saved(&view);
                         this.take_look(view, cx);
@@ -261,7 +264,7 @@ impl Hangar {
         run_no_window(&self.runtime, send, cx, move |this: &mut Self, result, cx| {
             this.assistant.board.restoring = false;
             if this.assistant.owner.as_deref() != Some(owner.as_str()) { return; }
-            match result.and_then(read_view) {
+            match result.and_then(read_body) {
                 Ok(view) => this.take_look(view, cx),
                 Err(error) => {
                     let changed = error.code.as_deref() == Some("look_changed");
@@ -273,7 +276,38 @@ impl Hangar {
         cx.notify();
     }
 
-    /// "Voltar ao padrão": personagem, cor, fundo e peças; a personalidade não é da tela.
+    /// "Desfazer" da resposta que mudou a aparência. A dona recusa quando algo mudou depois dela.
+    pub(in crate::app) fn undo_look(&mut self, id: String, cx: &mut Context<Self>) {
+        let (Some(owner), Some(api)) = (self.assistant.owner.clone(), self.assistant_api()) else { return };
+        let undo = &mut self.assistant.board.undo;
+        match undo.get(&id) {
+            Some(Undo::Sending | Undo::Done) => return,
+            // Ainda não se sabe se o primeiro entrou: pedir de novo o recusaria à toa.
+            Some(Undo::Lost(_)) => { self.reload_look(cx); return cx.notify(); }
+            _ => {}
+        }
+        undo.insert(id.clone(), Undo::Sending);
+        let body = json!({ "id": id });
+        let send = async move { api.server_send(reqwest::Method::POST, &["assistant", "look", "undo"], Some(body), TIMEOUT).await };
+        run_no_window(&self.runtime, send, cx, move |this: &mut Self, result, cx| {
+            if this.assistant.owner.as_deref() != Some(owner.as_str()) { return; }
+            match result.and_then(read_body) {
+                Ok(view) => {
+                    this.assistant.board.undo.insert(id, Undo::Done);
+                    this.take_look(view, cx);
+                }
+                Err(error) => {
+                    let uncertain = error.uncertain || error.status.is_none();
+                    let reason = if error.code.as_deref() == Some("look_changed") { tr_shared("assistant_look_err_undo_missing", &[]) } else { Self::assistant_failure(&error) };
+                    this.assistant.board.undo.insert(id, if uncertain { Undo::Lost(reason) } else { Undo::Refused(reason) });
+                    this.reload_look(cx);
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    /// "Voltar ao padrão": personagem, cor, fundo, peças e a personalidade direta; o texto próprio continua guardado.
     pub(super) fn reset_look(&mut self, cx: &mut Context<Self>) { self.change_look(Change::Default, cx); }
 
     /// Guarda a aparência lida, para a tela sem a dona. Sai do disco o desenho que ninguém usa mais.
@@ -329,7 +363,7 @@ impl Hangar {
     }
 }
 
-fn read_view(value: Value) -> Result<LookView, Failure> {
+pub(super) fn read_body<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Failure> {
     serde_json::from_value(value).map_err(|error| {
         crate::log_line(&format!("assistant: look unreadable: {error}"));
         Failure::local("invalid_response")

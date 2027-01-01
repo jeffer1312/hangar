@@ -23,7 +23,7 @@ pub use error::Error;
 pub use machine::assistant_here;
 pub use schedule::{Next, next_round};
 pub use overview::overview;
-pub use steps::{reading_source, round_steps};
+pub use steps::{LOOK, LOOK_UNDO, reading_source, round_steps};
 pub use store::{
     ACTION_CARD_TTL_SECS, BATCH_CARD_MAX, FOLLOWUP_MAX_AGE_SECS, FOLLOWUP_RESUMES_MAX, FollowUp, NEWCOMER_FRESH_SECS, NewFollowUp, Change, JOURNAL_INDEX_MAX, JOURNAL_SEARCH_MAX, JournalEntry,
     JournalIndexItem, JournalKind, JournalPatch, JournalRecord, JournalStatus, OWNER_REQUEST_MAX_AGE_SECS,

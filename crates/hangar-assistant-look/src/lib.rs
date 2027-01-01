@@ -10,6 +10,8 @@ mod character;
 mod picture;
 #[cfg(feature = "store")]
 mod store;
+#[cfg(feature = "store")]
+mod svg;
 
 pub use color::{Colors, Tone};
 pub use model::{
@@ -21,3 +23,5 @@ pub use character::{CHARACTER_MEDIA, ready_character};
 pub use picture::{MAX_IMAGE_BYTES, MAX_IMAGE_SIDE};
 #[cfg(feature = "store")]
 pub use store::{LookError, LookStore};
+#[cfg(feature = "store")]
+pub use svg::{MAX_SVG_BYTES, SvgError, draw_svg};

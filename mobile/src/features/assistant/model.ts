@@ -182,6 +182,9 @@ export function patchAssistantDraft(serverId: string, patch: Partial<AssistantDr
 /** A frase no singular ou no plural, pela contagem. */
 export const counted = (count: number, one: () => string, many: (p: { count: number }) => string) => (count === 1 ? one() : many({ count }));
 export const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+/** A pausa na digitação que grava um texto sozinho. */
+export const DEBOUNCE_MS = 700;
+
 export const errorCode = (e: unknown) => (e as { code?: unknown } | null)?.code;
 export const errorStatus = (e: unknown) => (e as { status?: unknown } | null)?.status;
 

@@ -36,6 +36,10 @@ fn main() -> std::process::ExitCode {
     if hook_args.first().and_then(|arg| arg.to_str()) == Some(hangar_claude_statusline::MODE) {
         return hangar_claude_statusline::run(&hook_args[1..]);
     }
+    // Pinta o fundo do Assistente num processo que não é o servidor.
+    if hook_args.first().and_then(|arg| arg.to_str()) == Some(hangar_server::assistant::background::MODE) {
+        return hangar_server::assistant::background::run();
+    }
     // `open`/`resolve`: o lançador como comando de terminal, com runtime próprio (fora do `run`).
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     // O condutor da orquestração (`skills/orquestrar/scripts/orq`): chamado a cada passo das sessões do time.

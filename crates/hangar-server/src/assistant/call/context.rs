@@ -9,6 +9,7 @@ use hangar_zap::{CallDirection, CallMode, CallStart};
 
 use super::super::owner_context::{clip, facts, memory_lines, open_pendings};
 use crate::routes::AppState;
+use crate::voice::assistant_kit::one_line;
 
 /// O recado: quem liga não é o dono, e nada dele entra aqui.
 pub(super) const MESSAGE: &str = "Você atende, por voz, uma ligação para o número de WhatsApp de um assistente. Quem liga não é o \
@@ -79,26 +80,28 @@ pub(super) async fn prepare(st: &Arc<AppState>, call: &CallStart, settings: &Set
     }
     let pendings = open_pendings(st, now).await;
     let memory: Vec<String> = memory_lines(st).await.into_iter().map(|line| line.text).collect();
+    let manner = super::super::look::personality(&st.hangar_dir).await;
     let reason = (call.direction == CallDirection::Outgoing).then_some(call.reason.as_deref()).flatten();
-    let instructions = owner_instructions(settings, &pendings, &memory, reason);
-    let opening = owner_opening(reason);
+    let instructions = owner_instructions(settings, &pendings, &memory, reason, manner.as_deref());
+    let opening = owner_opening(reason, manner.as_deref());
     let id = format!("call-{}", call.id);
     let token = st.assistant.begin_round(&id, RoundTrigger::Manual);
     st.assistant.set_cards_only(&id, true);
     Prepared { instructions, opening, round: Some((id, token)) }
 }
 
-/// A abertura da ligação com o dono.
-fn owner_opening(reason: Option<&str>) -> String {
+/// A abertura da ligação com o dono. `manner` também vai aqui porque a voz do `agy` não lê as instruções.
+fn owner_opening(reason: Option<&str>, manner: Option<&str>) -> String {
     let start = match reason.map(clip).filter(|reason| !reason.is_empty()) {
         Some(reason) => format!("Foi você quem ligou. Quando a voz ligar, comece dizendo por que ligou. O motivo: {reason}"),
         None => "Quando a voz ligar, comece com: \"Oi! Em que posso ajudar?\"".to_owned(),
     };
-    format!("{OPENING} {OPENING_OWNER} {OPENING_NAME} {start}")
+    let manner = manner.map(|manner| format!("{} ", one_line(manner))).unwrap_or_default();
+    format!("{OPENING} {OPENING_OWNER} {OPENING_NAME} {manner}{start}")
 }
 
 /// O texto da ligação com o dono.
-fn owner_instructions(settings: &Settings, pendings: &[Pending], memory: &[String], reason: Option<&str>) -> String {
+fn owner_instructions(settings: &Settings, pendings: &[Pending], memory: &[String], reason: Option<&str>, manner: Option<&str>) -> String {
     let mut out = String::from(OWNER);
     out.push('\n');
     out.push_str(OWNER_TOOLS);
@@ -107,5 +110,8 @@ fn owner_instructions(settings: &Settings, pendings: &[Pending], memory: &[Strin
         None => out.push_str("\n\nFoi ele quem ligou: atenda e pergunte em que pode ajudar."),
     }
     out.push_str(&facts(settings, pendings, false, memory));
+    if let Some(manner) = manner {
+        out.push_str(&format!("\n\n{manner}"));
+    }
     out
 }

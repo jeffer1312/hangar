@@ -98,6 +98,8 @@ import { createAttachmentSlot } from '../attachments/composerAttachments';
 import { pendingWhen } from './page';
 import { useInbox } from './inbox';
 import { useAssistantLook } from './look';
+import { useLookUndos } from './lookChange';
+import { usePersonality } from './personality';
 import { applyAssistantEvent, patchAssistantDraft, useAssistantLive, useAssistantSnapshot } from './model';
 import { useSuggestionState } from './suggestionState';
 
@@ -132,6 +134,8 @@ beforeEach(() => {
   useSessions.getState().rows = []; useSessions.getState().byServer = []; copies.removed = []; ids.map = new Map(); ids.loading = new Set();
   useAssistantLive.setState({ byServer: {} });
   useAssistantLook.setState({ owner: null, byServer: {} });
+  useLookUndos.setState({}, true);
+  usePersonality.setState({}, true);
   useAssistantSnapshot.setState({ place: null, chats: {}, drafts: {}, draftFiles: new Map(), pendings: {} });
   useSuggestionState.setState({ edits: {}, targets: {}, newSession: {}, launch: {}, created: {}, sheet: null });
   useInbox.setState({ rows: {}, batches: [], settled: {}, sending: {}, written: {}, decided: {}, shown: [] });
@@ -2128,4 +2132,99 @@ it('na folha Aparência cada toque já grava, e só aparece o que este app sabe 
   // A peça que este app não desenha volta ao servidor como veio.
   expect(view.look.pieces).toEqual([pieceOf('needs_you', 'left'), pieceOf('to_open'), { ...pieceOf('reply'), on: false }, pieceOf('agenda', 'left')]);
   await until(() => expect(host.textContent).not.toContain(m.assistant_board_reply_empty()));
+});
+
+const radio = (label: string) => host.querySelector<HTMLButtonElement>(`section [role="radio"][aria-label="${label}"]`) ?? undefined;
+
+it('a personalidade grava no toque, e o Escrever abre o texto, que grava na pausa', async () => {
+  withBoard();
+  routes['GET /api/client-api'] = () => json({ api: 88 });
+  let view = lookView();
+  routes['PATCH /api/assistant/look'] = (init) => {
+    const { rev: _, ...change } = JSON.parse(String(init?.body));
+    view = { ...view, rev: `${view.rev}+`, look: { ...view.look, ...change } };
+    return json(view);
+  };
+  routes['GET /api/assistant/look/personality'] = () => json({ text: 'Fale pouco.', rev: 't1' });
+  routes['PUT /api/assistant/look/personality'] = (init) => json({ text: JSON.parse(String(init?.body)).text, rev: 't2' });
+  await mount(); await boardShown();
+  await tap(button(m.assistant_look_title()));
+  await until(() => expect(radio(m.assistant_personality_direct())?.getAttribute('aria-checked')).toBe('true'));
+  await tap(radio(m.assistant_personality_calm()));
+  await tap(radio(m.assistant_personality_own()));
+  await until(() => expect(sent('/api/assistant/look', 'PATCH')).toEqual([{ rev: 'r1', personality: 'calm' }, { rev: 'r1+', personality: 'own' }]));
+  const field = () => host.querySelector<HTMLTextAreaElement>(`section textarea[aria-label="${m.assistant_personality_label()}"]`)!;
+  await until(() => expect(field()?.value).toBe('Fale pouco.'));
+  vi.useFakeTimers();
+  await act(async () => { field().value = 'Fale muito.'; field().dispatchEvent(new Event('input', { bubbles: true })); });
+  expect(host.textContent).toContain(m.assistant_page_count({ count: 11, max: 2000 }));
+  await pass(1000);
+  expect(sent('/api/assistant/look/personality', 'PUT')).toEqual([{ rev: 't1', text: 'Fale muito.' }]);
+});
+
+it('máquina que ainda não segue a personalidade não a oferece', async () => {
+  withBoard();
+  await mount(); await boardShown();
+  await tap(button(m.assistant_look_title()));
+  expect(inSheet(m.assistant_look_character_robot())).toBeTruthy();
+  expect(host.querySelector('section')?.textContent).not.toContain(m.assistant_personality_title());
+});
+
+/** A aparência de agora saiu da mudança `u7`. */
+function withChangedLook() {
+  withBoard();
+  routes['GET /api/assistant/look'] = () => json(lookView({ undo: 'u7' }));
+}
+
+it('a resposta que mudou a aparência traz o Desfazer no balão, e desfeita diz isso', async () => {
+  withChangedLook();
+  routes['POST /api/assistant/look/undo'] = () => json(lookView({ rev: 'r2' }));
+  await mount(); await boardShown();
+  await sendFromBoard();
+  expect(host.textContent).not.toContain(m.assistant_look_changed());
+  await arrives({ id: 'm10', text: 'Pronto, a cidade está no fundo.', look_undo: 'u7' });
+  await until(() => expect(host.textContent).toContain(m.assistant_look_changed()));
+  await tap(button(m.assistant_look_undo_label()));
+  await until(() => expect(button(m.assistant_look_undone())?.disabled).toBe(true));
+  expect(sent('/api/assistant/look/undo', 'POST')).toEqual([{ id: 'u7' }]);
+});
+
+it('a mudança pela voz traz o Desfazer no balão, que sai com a fala no próximo envio', async () => {
+  withChangedLook();
+  await mount(); await boardShown();
+  await arrives({ id: 'm8', round: 'voz', kind: 'system', text: 'Mudei a aparência da tela.', look_undo: 'u7' });
+  await until(() => expect(balloon().textContent).toContain('Mudei a aparência da tela.'));
+  expect(button(m.assistant_look_undo_label())).toBeTruthy();
+  await sendFromBoard();
+  await until(() => expect(button(m.assistant_look_undo_label())).toBeUndefined());
+  expect(balloon().textContent).not.toContain('Mudei a aparência da tela.');
+});
+
+async function openChangedTalk() {
+  withChangedLook();
+  h.params = { server: 'casa', talk: '1' };
+  messages = [...base, { id: 'm10', at, round: 'r9', kind: 'assistant', text: 'Antes.', card: null, look_undo: 'u6' },
+    { id: 'm11', at, round: 'r9', kind: 'assistant', text: 'Pronto.', card: null, look_undo: 'u7' }];
+  await mount(); await opened();
+  await until(() => expect(button(m.assistant_look_undo_label())).toBeTruthy());
+  expect(host.textContent!.split(m.assistant_look_changed())).toHaveLength(2);
+}
+
+it('na conversa, o Desfazer recusado diz o motivo embaixo da resposta e sai', async () => {
+  await openChangedTalk();
+  routes['POST /api/assistant/look/undo'] = () => json({ detail: { code: 'look_changed', msg: 'x' } }, 409);
+  routes['GET /api/assistant/look'] = () => json(lookView({ rev: 'r2', undo: 'u8' }));
+  await tap(button(m.assistant_look_undo_label()));
+  await until(() => expect(host.textContent).toContain(m.assistant_look_err_undo_missing()));
+  await until(() => expect(button(m.assistant_look_undo_label())).toBeUndefined());
+});
+
+it('o Desfazer que valeu sem resposta vira "Desfeito" quando a aparência relida já é outra', async () => {
+  await openChangedTalk();
+  definirSemPrazo(() => true);
+  routes['POST /api/assistant/look/undo'] = () => { throw new TypeError('sem rede'); };
+  routes['GET /api/assistant/look'] = () => json(lookView({ rev: 'r2' }));
+  await tap(button(m.assistant_look_undo_label()));
+  await until(() => expect(button(m.assistant_look_undone())).toBeTruthy());
+  expect(host.textContent).not.toContain(m.assistant_look_err_undo_missing());
 });

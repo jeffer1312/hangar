@@ -9,7 +9,7 @@ import { prefs } from '../../stores/prefs';
 import { errorCode } from './model';
 
 /** O que a mudança escolhe; `all`: a aparência inteira. Duas do mesmo campo: vale a mais nova. */
-type LookField = 'character' | 'accent' | 'all' | 'file' | `on:${string}` | `place:${string}`;
+type LookField = 'character' | 'accent' | 'personality' | 'all' | 'file' | `on:${string}` | `place:${string}`;
 type Change = (look: AssistantLook) => AssistantLookChange;
 /** Uma mudança na fila, guardada como intenção ("desligar X", "X no lugar 2"), nunca como a lista de peças pronta: a lista desfaria o que outro
  * aparelho mudou. `apply` já a mostra, `send` a calcula e grava sobre a aparência que está no servidor. `undoable`: a tela oferece o Desfazer dela.
@@ -62,13 +62,13 @@ const without = (jobs: readonly LookJob[], job: LookJob) => jobs.filter((x) => x
 const pieceIn = (field: LookField) => field.slice(field.indexOf(':') + 1);
 /** O valor do campo, para comparar. O do lugar é a ordem inteira, com as desligadas: desligar uma peça não a muda. */
 function valueOf(field: LookField, look: AssistantLook): string {
-  if (field === 'character' || field === 'accent') return look[field];
+  if (field === 'character' || field === 'accent' || field === 'personality') return look[field];
   if (field.startsWith('on:')) return String(look.pieces.find((p) => p.id === pieceIn(field))?.on);
   if (field.startsWith('place:')) return JSON.stringify(look.pieces.map((p) => p.id));
-  return JSON.stringify([look.character, look.accent, look.surface, look.background, look.pieces]);
+  return JSON.stringify([look.character, look.accent, look.surface, look.background, look.personality, look.pieces]);
 }
 const fieldsOf = (look: AssistantLook): LookField[] =>
-  ['character', 'accent', 'all', ...look.pieces.flatMap((p): LookField[] => [`on:${p.id}`, `place:${p.id}`])];
+  ['character', 'accent', 'personality', 'all', ...look.pieces.flatMap((p): LookField[] => [`on:${p.id}`, `place:${p.id}`])];
 /** Quantas peças seguem na mesma ordem entre si: o tamanho da maior sequência comum às duas listas. */
 function keptInOrder(before: readonly string[], after: readonly string[]): number {
   const runs: number[] = [];
@@ -137,7 +137,7 @@ function failedAfter(failed: LookEntry['failed'], later: LookJob): LookEntry['fa
 const lines = new Map<string, Promise<void>>();
 // Sobe na remoção da máquina: a resposta que chega depois não a traz de volta, nem para outra que entrou com o mesmo id.
 const removals = new Map<string, number>();
-function inLine(serverId: string, run: (live: () => boolean) => Promise<void>): void {
+export function inLine(serverId: string, run: (live: () => boolean) => Promise<void>): void {
   const before = removals.get(serverId);
   const live = () => removals.get(serverId) === before;
   lines.set(serverId, (lines.get(serverId) ?? Promise.resolve()).then(() => (live() ? run(live) : undefined)));
@@ -223,6 +223,18 @@ export const fixAssistantLook = (server: Server) => enqueue(server, { field: 'fi
 export const resetAssistantLook = (server: Server) => enqueue(server, changeJob('all', defaultLookChange, true));
 /** O Desfazer dele. */
 export const undoLookReset = (server: Server, id: string) => enqueue(server, { field: 'all', once: true, apply: (look) => look, send: (to) => undoAssistantLook(to, id) });
+/** O Desfazer da resposta que mudou a aparência. A recusa volta a quem pediu: não é uma mudança daqui que ficou por gravar. */
+export const undoLookChange = (server: Server, id: string) => new Promise<void>((resolve, reject) => inLine(server.id, async (live) => {
+  try {
+    const view = await undoAssistantLook(server, id);
+    if (live()) { put(server.id, () => ({ view, current: true, undo: null })); learn(server.id, view.look); }
+    resolve();
+  } catch (e) {
+    // Recusado ou sem resposta, a aparência daqui pode não ser mais a da máquina.
+    if (live()) { put(server.id, () => ({ current: false })); readAssistantLook(server); }
+    reject(e);
+  }
+}));
 /** "Tentar de novo": relê ou refaz, na ordem, o que não gravou. */
 export function retryAssistantLook(server: Server): void {
   const jobs = entryOf(server.id).failed?.jobs ?? [];

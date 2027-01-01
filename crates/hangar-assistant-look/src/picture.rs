@@ -61,7 +61,7 @@ fn decode(bytes: &[u8], format: ImageFormat) -> ImageResult<(DynamicImage, Orien
 
 /// A recodificação descarta o EXIF, então a rotação dele vai para os pixels. O PNG pode sair maior que o arquivo que veio: o
 /// lado cai até caber em `max_bytes`.
-fn shrink(mut image: DynamicImage, orientation: Orientation, max_bytes: usize) -> ImageResult<Picture> {
+pub(crate) fn shrink(mut image: DynamicImage, orientation: Orientation, max_bytes: usize) -> ImageResult<Picture> {
     image.apply_orientation(orientation);
     let alpha = image.color().has_alpha();
     let mut image = if alpha { DynamicImage::ImageRgba8(image.into_rgba8()) } else { DynamicImage::ImageRgb8(image.into_rgb8()) };

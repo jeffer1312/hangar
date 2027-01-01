@@ -4,7 +4,7 @@ use super::super::super::questions::question_id;
 use super::norm;
 use crate::{api::dto::SessionInfo, theme};
 use hangar_api::assistant::{Pending, PendingAsk};
-use hangar_assistant_look::{Accent, Character, Colors, Look, Patch, Piece, Side, View};
+use hangar_assistant_look::{Accent, Character, Colors, Look, Patch, Personality, Piece, Side, View};
 use std::collections::HashSet;
 
 /// As peças que esta tela sabe desenhar; a desconhecida continua no arquivo e não aparece.
@@ -129,12 +129,13 @@ pub(super) fn asking_sessions<'a>(pendings: impl Iterator<Item = &'a Pending>, s
 
 /// O que a pessoa pediu num toque. Vale sobre a aparência lida por último, que outro aparelho pode ter mudado.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Change { Character(Character), Accent(Accent), Show { id: String, on: bool }, Move { id: String, place: Place }, Default }
+pub(super) enum Change { Character(Character), Accent(Accent), Personality(Personality), Show { id: String, on: bool }, Move { id: String, place: Place }, Default }
 
 impl Change {
     /// Com a de agora, a anterior não faz diferença.
     fn replaces(&self, old: &Self) -> bool {
-        matches!((self, old), (Self::Default, _) | (Self::Character(_), Self::Character(_)) | (Self::Accent(_), Self::Accent(_)))
+        matches!((self, old), (Self::Default, _) | (Self::Character(_), Self::Character(_)) | (Self::Accent(_), Self::Accent(_))
+            | (Self::Personality(_), Self::Personality(_)))
     }
 }
 
@@ -150,6 +151,7 @@ impl Intent {
         match &self.change {
             Change::Character(to) => now.character == *to || known.any(|look| now.character == look.character),
             Change::Accent(to) => now.accent == *to || known.any(|look| now.accent == look.accent),
+            Change::Personality(to) => now.personality == *to || known.any(|look| now.personality == look.personality),
             Change::Show { id, on } => {
                 let shown = |look: &Look| look.pieces.iter().find(|piece| piece.id == *id).map(|piece| piece.on);
                 shown(now) == Some(*on) || known.any(|look| shown(now) == shown(look))
@@ -165,11 +167,11 @@ impl Intent {
         match &self.change {
             Change::Character(character) => look.character = character.clone(),
             Change::Accent(accent) => look.accent = accent.clone(),
+            Change::Personality(personality) => look.personality = *personality,
             Change::Show { id, on } => if let Some(piece) = look.pieces.iter_mut().find(|piece| piece.id == *id) { piece.on = *on; },
             Change::Move { id, place } => look.pieces = place_piece(&look.pieces, id, *place),
-            // A personalidade não é da tela.
             Change::Default => {
-                let Look { character, accent, surface, background, pieces, .. } = Look::default();
+                let Look { character, accent, surface, background, personality, pieces, .. } = Look::default();
                 let seen = self.seen.as_ref().unwrap_or(now);
                 let known = |same: fn(&Look, &Look) -> bool| same(now, seen) || own.iter().any(|look| same(now, look));
                 look.apply(Patch {
@@ -177,6 +179,7 @@ impl Intent {
                     accent: known(|a, b| a.accent == b.accent).then_some(accent),
                     surface: known(|a, b| a.surface == b.surface).then_some(surface),
                     background: known(|a, b| a.background == b.background).then_some(background),
+                    personality: known(|a, b| a.personality == b.personality).then_some(personality),
                     pieces: known(|a, b| a.pieces == b.pieces).then_some(pieces),
                     ..Patch::default()
                 });
@@ -196,7 +199,7 @@ fn patch(changes: &[Intent], own: &[Look], view: &View) -> Option<Patch> {
         accent: (look.accent != before.accent).then_some(look.accent),
         surface: (look.surface != before.surface).then_some(look.surface),
         background: (look.background != before.background).then_some(look.background),
-        personality: None,
+        personality: (look.personality != before.personality).then_some(look.personality),
         pieces: (look.pieces != before.pieces).then_some(look.pieces),
     })
 }
@@ -292,7 +295,7 @@ pub(crate) fn mix_colors(from: Colors, to: Colors, t: f32) -> Colors {
 #[cfg(test)]
 mod tests {
     use super::{Change, Decided, Decisions, PendingAsk, Place, Queue, SessionInfo, Step, View, asks_now, column, mix_colors, place_of, place_piece, step_place};
-    use hangar_assistant_look::{Accent, Character, Colors, Look, Piece, Side, Tone};
+    use hangar_assistant_look::{Accent, Character, Colors, Look, Personality, Piece, Side, Tone};
     use serde_json::json;
 
     fn pieces(list: &[(&str, bool, Side)]) -> Vec<Piece> {
@@ -515,6 +518,25 @@ mod tests {
         let mut off = sample();
         for piece in &mut off { if piece.id == "reply" { piece.on = false; } }
         assert!(asked(on).settle(&with(off)), "ligada aqui e desligada lá: fica desligada");
+    }
+
+    #[test]
+    fn the_last_personality_is_saved_and_the_one_of_another_device_stays() {
+        let of = |personality| Look { personality, ..Look::default() };
+        let mut queue = Queue::default();
+        queue.push(Change::Personality(Personality::Cheerful), Some(Look::default()));
+        queue.push(Change::Personality(Personality::Calm), Some(Look::default()));
+        assert_eq!(body(&mut queue, &view("r1", Look::default())), Some(json!({ "rev": "r1", "personality": "calm" })));
+        queue.refused();
+        assert!(queue.settle(&view("r2", of(Personality::Own))), "escolhida depois em outro aparelho");
+    }
+
+    #[test]
+    fn the_default_also_brings_the_direct_personality_back() {
+        let mut queue = Queue::default();
+        let mine = Look { personality: Personality::Own, ..Look::default() };
+        queue.push(Change::Default, Some(mine.clone()));
+        assert_eq!(body(&mut queue, &view("r1", mine)), Some(json!({ "rev": "r1", "personality": "direct" })));
     }
 
     #[test]

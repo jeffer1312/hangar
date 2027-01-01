@@ -220,8 +220,12 @@ async fn the_voice_call_borrows_the_assistant_only_while_it_is_on_and_until_the_
     let dir = tempfile::tempdir().unwrap();
     let st = Arc::new(state(dir.path()));
     let own = crate::voice::machines::SelfApi::new("127.0.0.1:8765".parse().unwrap(), "dono");
+    let look = hangar_assistant_look::LookStore::new(&st.hangar_dir);
+    let calm = hangar_assistant_look::Patch { rev: look.view().unwrap().rev, personality: Some(hangar_assistant_look::Personality::Calm), ..Default::default() };
+    look.patch(calm, None).unwrap();
     let (off, round) = kit(&st, &own, 1).await;
     assert!(off.mcp.is_none() && round.is_none());
+    assert!(off.prefs.is_empty() && !off.context.contains("Calmo:"), "sem o Assistente, a voz não tem o jeito dele: {}", off.context);
     assert!(off.context.contains("desligado"), "{}", off.context);
 
     let on = hangar_api::assistant::Settings { enabled: true, beta: true, instructions: "INSTRUCAO-DO-DONO".into(), ..Default::default() };
@@ -229,6 +233,8 @@ async fn the_voice_call_borrows_the_assistant_only_while_it_is_on_and_until_the_
     crate::assistant::with_store(&st, move |store| store.save_settings(on, at)).await.unwrap();
     let (kit, round) = kit(&st, &own, 2).await;
     assert!(kit.context.contains("INSTRUCAO-DO-DONO"), "{}", kit.context);
+    assert!(kit.context.find("Calmo:") > kit.context.find("INSTRUCAO-DO-DONO"), "depois das regras: {}", kit.context);
+    assert!(kit.prefs.last().is_some_and(|manner| manner.contains("Calmo:") && !manner.contains('\n')), "quem fala lê só as preferências: {:?}", kit.prefs);
     let mcp = kit.mcp.unwrap();
     let token = mcp["http_headers"]["Authorization"].as_str().unwrap().strip_prefix("Bearer ").unwrap().to_owned();
     assert_ne!(token, "dono", "o token do dono não vale nesse MCP");

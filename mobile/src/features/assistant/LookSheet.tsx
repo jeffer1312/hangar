@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path } from 'react-native-svg';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  ASSISTANT_LOOK_ACCENTS, knownLookPieces, toggleLookPiece, type AssistantLook, type AssistantLookView, type Server,
+  ASSISTANT_LOOK_ACCENTS, ASSISTANT_PERSONALITIES, knownLookPieces, toggleLookPiece, type AssistantLook, type AssistantLookView, type Server,
 } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
 import { HangarMark } from '../../ui/HangarMark';
@@ -16,11 +16,15 @@ import { Button, Collapse, Tap, Toggle, usePalette } from './AssistantPageParts'
 import { ColorPicker } from './ColorPicker';
 import { hsvToHex } from './hsv';
 import { changeAssistantLook, resetAssistantLook, undoLookReset } from './look';
+import { PersonalityField } from './PersonalityField';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const ACCENT_NAMES: Record<typeof ASSISTANT_LOOK_ACCENTS[number], () => string> = {
   '#7c87e8': m.assistant_look_color_purple, '#ff7a59': m.assistant_look_color_orange, '#2ec4b6': m.assistant_look_color_teal,
   '#f0b429': m.assistant_look_color_yellow, '#e86aa6': m.assistant_look_color_pink,
+};
+const PERSONALITY_NAMES: Record<typeof ASSISTANT_PERSONALITIES[number], () => string> = {
+  direct: m.assistant_personality_direct, cheerful: m.assistant_personality_cheerful, calm: m.assistant_personality_calm, own: m.assistant_personality_own,
 };
 const SWATCH = 36;
 const RING = 3;
@@ -32,7 +36,8 @@ const WHEEL = Array.from({ length: WEDGES }, (_, i) => {
   return { color: hsvToHex(i / WEDGES, 0.6, 1), d: `M18 18L${at(i / WEDGES)}A18 18 0 0 1 ${at((i + 1.2) / WEDGES)}Z` };
 });
 
-type Props = { server: Server; look: AssistantLook; view: AssistantLookView; error: string; undo: string | null };
+/** `personality`: a máquina segue a personalidade escolhida. */
+type Props = { server: Server; personality: boolean; look: AssistantLook; view: AssistantLookView; error: string; undo: string | null };
 
 /** "Aparência do assistente": cada toque já vale na tela, que fica à vista atrás da folha. */
 export function LookSheet({ open, onDismiss, ...props }: Props & { open: boolean; onDismiss: () => void }) {
@@ -45,13 +50,15 @@ export function LookSheet({ open, onDismiss, ...props }: Props & { open: boolean
   </Sheet>;
 }
 
-function LookSheetBody({ server, look, view, error, undo }: Props) {
+function LookSheetBody({ server, personality, look, view, error, undo }: Props) {
   const p = usePalette();
   const insets = useSafeAreaInsets();
   const ready = (ASSISTANT_LOOK_ACCENTS as readonly string[]).includes(look.accent);
   const [free, setFree] = useState(!ready);
+  const [writing, setWriting] = useState(false);
   return <GestureHandlerRootView style={styles.fill}>
-    <ScrollView contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 24 }]}>
+    {/* A folha com `scrollable` já rola até o cursor acima do teclado; no iPhone ela só acha a rolagem até aqui, sem mais uma vista em volta. */}
+    <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 24 }]}>
       <Text style={[styles.heading, { color: p.ink }]} accessibilityRole="header">{m.assistant_look_title()}</Text>
       {view.error || error ? <View style={styles.notices}><LookNotices server={server} view={view} error={error} /></View> : null}
 
@@ -89,6 +96,20 @@ function LookSheetBody({ server, look, view, error, undo }: Props) {
         <Text style={[styles.pieceName, { color: p.ink }]}>{PIECE_NAMES[piece.id]()}</Text>
         <Toggle large value={piece.on} label={PIECE_NAMES[piece.id]()} onChange={(on) => changeAssistantLook(server, `on:${piece.id}`, (l) => ({ pieces: toggleLookPiece(l.pieces, piece.id, on) }))} />
       </View>)}
+
+      {personality ? <>
+        <Section title={m.assistant_personality_title()} />
+        <View style={styles.choices} accessibilityRole="radiogroup" accessibilityLabel={m.assistant_personality_title()}>
+          {ASSISTANT_PERSONALITIES.map((id) => {
+            const on = look.personality === id;
+            return <Tap key={id} role="radio" checked={on} label={PERSONALITY_NAMES[id]()} style={[styles.choice, { backgroundColor: on ? p.accA(0.28) : p.s2, borderColor: on ? p.acc : p.line }]}
+              onPress={() => { if (on) return; haptic.selection(); setWriting(id === 'own'); changeAssistantLook(server, 'personality', () => ({ personality: id })); }}>
+              <Text style={[styles.choiceText, { color: p.ink }]}>{PERSONALITY_NAMES[id]()}</Text>
+            </Tap>;
+          })}
+        </View>
+        <Collapse open={look.personality === 'own'}><PersonalityField server={server} autoFocus={writing} /></Collapse>
+      </> : null}
 
       <View style={styles.reset}>
         <Button label={m.assistant_look_reset()} onPress={() => { haptic.selection(); setFree(false); resetAssistantLook(server); }} />
@@ -130,5 +151,8 @@ const styles = StyleSheet.create((theme) => ({
   swatchRing: { position: 'absolute', top: -RING - 1, left: -RING - 1, right: -RING - 1, bottom: -RING - 1, borderWidth: 2, borderRadius: SWATCH },
   piece: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48 },
   pieceName: { flex: 1, fontSize: theme.base.text.sm },
+  choices: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
+  choice: { minHeight: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[4], borderWidth: 1, borderRadius: theme.base.radius.md },
+  choiceText: { fontSize: theme.base.text.sm },
   reset: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2], marginTop: theme.base.space[6] },
 }));

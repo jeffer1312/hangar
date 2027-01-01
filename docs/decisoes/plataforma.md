@@ -1738,7 +1738,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   serviço da rede do dono. A página marca leitura de terceiros antes de buscar, como o WhatsApp, e a falha dela vira a
   linha "não conseguiu ler" da rodada. [Motivo](#assistente-lê-a-memória-e-páginas-da-web-17122026).
 - **A rodada se conta em frases do dia a dia, montadas no servidor.** `Round::steps` (`RoundStep { app, title,
-  detail }`) sai de `calls` e `actions` quando o servidor entrega uma rodada só (`GET /api/assistant/rounds/:id` e o fim
+  detail, look_undo? }`) sai de `calls` e `actions` quando o servidor entrega uma rodada só (`GET /api/assistant/rounds/:id` e o fim
   dela), sem ser gravado nem montado nas leituras em lote do store (`hangar_assistant::round_steps`), e
   a chamada cujo resultado voltou com erro ou não voltou (rodada interrompida; `RoundCall::failed`) não conta como
   feita, mas a leitura que falhou (`integration_call`, `whatsapp_chats`/`read`/`search`, `session_read`,
@@ -1758,6 +1758,20 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   "com remetentes excluídos" (o prompt o usa para quem o dono pediu para não ler); ação direta repetida é
   contada ("Agendou 2 tarefas"), não some. Argumento cortado pelo store lê a `action` do trecho que ficou; sem ela, a
   agenda não vira "Propôs".
+- **O Assistente muda a própria aparência pela tool `assistant_look`, só a pedido do dono e com um Desfazer por rodada.** `get`, `set`
+  e `background_svg` valem na rodada que ele abriu pela conversa (`RoundTrigger::Owner`) e, na chamada de voz, no turno em que ele
+  falou; fora disso, `look_owner_only` ou `voice_not_asked`. Agem na hora também no motor de somente cartões e depois de texto de terceiros, porque só
+  tocam na pasta da aparência. Tudo passa pelo `LookStore`, com o `rev` e a trava das rotas, e o id da rodada é o grupo do retrato. Se o
+  dono mexe no meio da rodada, a edição dele fica, o Desfazer volta só a parte de depois, e a resposta da tool avisa o modelo. `set`
+  recusa `personality` inteiro: essa só a pessoa muda, na folha Aparência. O id do Desfazer (`look_undo`) vai na linha "Mudou a aparência" e na
+  mensagem da rodada; sem `assistant_post`, e sempre na voz, numa linha do sistema. O app mostra o Desfazer só enquanto ele for o `undo` da aparência.
+  - **O SVG do fundo é pintado num processo filho do próprio `hangar-server`** (`assistant::background`), nunca no servidor: 10 s, 256 KB de
+    entrada, 10 MB de saída e 1 GB de memória (Linux e Windows; o macOS pode recusar o teto, e aí vale o prazo). A lista de elementos é
+    fechada, sem texto, imagem, script, DTD nem endereço de fora, e o `resvg` entra sem a feature `text`. O `generated-*` que nem o
+    `look.json`, nem a última que funcionou, nem um Desfazer cita é apagado na mudança seguinte; o arquivo da pessoa, nunca.
+  - **A personalidade entra só onde o Assistente fala com o dono:** a rodada da conversa, a voz ao vivo (Codex e Google) e a ligação com ele
+    pelo número de agente. Vai depois das regras e diz que não as libera. Nunca na agendada, em `personal_prompt`, no acompanhamento nem no
+    que sai a outra pessoa. O Direto não acrescenta texto. [Motivo](#a-aparência-do-assistente-por-texto-01012027).
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag
@@ -2034,6 +2048,30 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## A aparência do Assistente por texto (01/01/2027)
+
+O dono quis pedir "põe uma cidade à noite no fundo" por texto e por voz, com um Desfazer que volta o pedido inteiro. Plano em
+`docs/planos/2026-12-31-assistente-do-seu-jeito.md`, Task 8.
+
+- **Sem cartão.** As outras ações viram cartão quando o motor só propõe ou a rodada leu terceiros. Aqui o pior caso é uma tela feia, que
+  um toque desfaz, e um cartão para trocar a cor deixaria o pedido pela metade. O que segura é quem abriu a rodada.
+- **`look_undo` também na mensagem.** As linhas da rodada só chegam ao app quando a pessoa abre a rodada, e o Desfazer precisa estar à vista na conversa. O campo é
+  opcional nos dois lugares: o app antigo o ignora, e o servidor antigo não o manda.
+- **Id da chamada de voz com sorteio.** O número da chamada recomeça com o servidor; sem o sorteio, a primeira chamada depois de um reinício
+  dividiria o retrato com a primeira de antes, e o Desfazer voltaria mudanças de outro dia.
+- **Processo filho, e não só limites no `resvg`.** Um desenho válido e pequeno ainda pede memória e tempo sem fim (filtro sobre filtro,
+  `<use>` dentro de `<use>`), e uma thread não se mata. O filho é o próprio binário, para não haver outro programa a empacotar.
+- **Texto recusado, e não ignorado.** Sem a feature `text` o `resvg` só pularia o `<text>`, e o modelo diria que escreveu. Letra no fundo também
+  permitiria um aviso falso com cara de tela do Hangar.
+- **O nome `generated-<16 hex>`** separa o que pode sair sozinho. A procura por uso é no texto dos arquivos, e não no campo lido: o
+  `look.json` quebrado à mão também segura a imagem que cita.
+- **Edição do dono no meio da rodada.** Voltar ao começo da rodada apagaria o que ele acabou de escolher. O retrato de antes da edição continua
+  guardado, e é por achar outro do mesmo grupo que o servidor sabe que o Desfazer é parcial.
+- **Só a mudança feita conta como gravação.** A recusada (`rev` velho, SVG com texto) não toca em nada, e contá-la impediria a rodada no limite de seguir
+  noutra conta.
+- **A descrição da tool começa pelo indispensável** porque a voz do Google recebe só o começo dela (`DESCRIPTION_CHARS`).
+- **A personalidade não é da tool.** Um texto lido que mudasse o jeito de falar valeria em todas as conversas seguintes.
 
 ## Só o dono abre a bancada (31/12/2026)
 

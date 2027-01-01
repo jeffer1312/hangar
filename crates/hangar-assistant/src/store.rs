@@ -201,13 +201,25 @@ impl Store {
         self.insert(message, now)
     }
 
-    /// O `assistant_post`: texto, resumo da manhã (`summary`), as pendências que ele mostra e o que a rodada deixou de
-    /// fora. Texto vazio só com pendência.
+    /// A linha do servidor na conversa quando a rodada mudou a aparência sem dizer: leva o Desfazer dela.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn add_look_line(&self, text: &str, round: &str, look_undo: String, now: DateTime<Utc>) -> Result<Message, Error> {
+        let mut message = new_message(MessageKind::System, text, Some(round), None, false, now);
+        message.look_undo = Some(look_undo);
+        self.insert(message, now)
+    }
+
+    /// O `assistant_post`: texto, resumo da manhã (`summary`), as pendências que ele mostra, o que a rodada deixou de
+    /// fora e o Desfazer da aparência que ela mudou. Texto vazio só com pendência.
     ///
     /// # Errors
     ///
     /// `assistant_invalid` para texto fora dos limites ou listas grandes demais; `assistant_pending_not_found` (404)
     /// para pendência que não existe.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_post(
         &self,
         text: &str,
@@ -215,9 +227,11 @@ impl Store {
         summary: bool,
         pendings: Vec<String>,
         filtered: Vec<Filtered>,
+        look_undo: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<Message, Error> {
         let mut message = new_message(MessageKind::Assistant, text, round, None, summary, now);
+        message.look_undo = look_undo;
         let mut seen = BTreeSet::new();
         message.pendings = pendings.into_iter().filter(|id| seen.insert(id.clone())).collect();
         message.filtered = filtered;
@@ -1974,6 +1988,7 @@ fn new_message(
         filtered: Vec::new(),
         open_pendings: None,
         done: None,
+        look_undo: None,
     }
 }
 

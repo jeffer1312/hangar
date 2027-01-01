@@ -117,7 +117,7 @@ fn snoozed_pending_counts_as_open_again_when_it_expires() {
 }
 
 fn tell(store: &Store, id: &str, now: DateTime<Utc>) {
-    store.add_post("Mudou isto", None, false, vec![id.into()], Vec::new(), now).unwrap();
+    store.add_post("Mudou isto", None, false, vec![id.into()], Vec::new(), None, now).unwrap();
 }
 
 #[test]
@@ -265,11 +265,11 @@ fn post_cites_existing_pendings_and_quiet_counts_the_open_ones() {
     let now = at("2026-12-16T12:00:00Z");
     let (pending, _) = store.track_pending(track("slack:C1:1", "2026-12-16T08:00:00Z"), now).unwrap();
     let filtered = vec![Filtered { title: "Alerta do Grafana".into(), reason: FilteredReason::Bot }];
-    let missing = store.add_post("Bom dia", None, true, vec!["nao-existe".into()], Vec::new(), now).unwrap_err();
+    let missing = store.add_post("Bom dia", None, true, vec!["nao-existe".into()], Vec::new(), None, now).unwrap_err();
     assert_eq!((missing.status, missing.code), (404, "assistant_pending_not_found"));
-    let posted = store.add_post("", None, false, vec![pending.id.clone(), pending.id.clone()], filtered.clone(), now).unwrap();
+    let posted = store.add_post("", None, false, vec![pending.id.clone(), pending.id.clone()], filtered.clone(), None, now).unwrap();
     assert_eq!((posted.pendings.as_slice(), posted.filtered.as_slice()), (std::slice::from_ref(&pending.id), filtered.as_slice()));
-    assert!(store.add_post("", None, false, Vec::new(), Vec::new(), now).is_err(), "sem texto e sem pendência");
+    assert!(store.add_post("", None, false, Vec::new(), Vec::new(), None, now).is_err(), "sem texto e sem pendência");
 
     let quiet = store.add_message(MessageKind::Quiet, "Nada novo.", None, None, now).unwrap();
     assert_eq!((quiet.kind, quiet.open_pendings), (MessageKind::Quiet, Some(1)));

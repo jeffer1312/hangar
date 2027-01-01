@@ -18,7 +18,7 @@ const TWO_COLUMNS: f32 = 760.;
 /// A partir desta largura os cartões da esquerda se dividem em duas colunas.
 const THREE_COLUMNS: f32 = 1240.;
 /// A gravação do texto espera a pessoa parar de digitar.
-const TYPING_PAUSE: Duration = Duration::from_millis(700);
+pub(super) const TYPING_PAUSE: Duration = Duration::from_millis(700);
 /// Desta API em diante o servidor grava só o que veio no `PUT /assistant/settings`; o anterior troca a configuração
 /// inteira pelo corpo, e o campo que faltar volta ao padrão (o Assistente desligaria).
 const PATCH_API: u32 = 48;

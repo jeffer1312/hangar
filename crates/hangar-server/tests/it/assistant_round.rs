@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 use futures_util::future::BoxFuture;
-use hangar_api::assistant::{EngineProvider, EngineSlot, Message, MessageKind, Round, RoundCall, RoundStatus, RoundStep, RoundStepApp, RoundTrigger};
+use hangar_api::assistant::{EngineProvider, EngineSlot, Message, MessageKind, Round, RoundCall, RoundOrigin, RoundStatus, RoundStep, RoundStepApp, RoundTrigger, WatchMode, WatchedChat};
 use hangar_assistant::RoundOutcome;
+use hangar_assistant_look::{LookStore, Patch, Personality};
 use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round_from};
 use hangar_server::claude_p::Output;
 use hangar_server::assistant::engine::Failure;
@@ -155,7 +156,7 @@ async fn assistant_round_marks_the_call_whose_result_was_an_error_or_never_came(
     let marks: Vec<(&str, bool, bool)> = round.calls.iter().map(|call| (call.tool.as_str(), call.failed, call.unread)).collect();
     assert_eq!(marks, [("integrations_list", false, false), ("assistant_media", true, true), ("assistant_media", true, false),
         ("assistant_media", true, false)], "só a transcrição que falhou deixa a mídia sem ler; a recusa e a pendente só não contam");
-    assert_eq!(round.steps, [RoundStep { app: RoundStepApp::Whatsapp, title: "Conversas do WhatsApp".into(), detail: Some("não conseguiu ler".into()) }],
+    assert_eq!(round.steps, [RoundStep { app: RoundStepApp::Whatsapp, title: "Conversas do WhatsApp".into(), detail: Some("não conseguiu ler".into()), look_undo: None }],
         "nenhum áudio vira \"ouviu\"");
 }
 
@@ -610,4 +611,39 @@ async fn assistant_round_that_only_saved_a_note_is_not_quiet() {
     assert_eq!(round.status, RoundStatus::Done);
     let store = state.assistant.store(&state.hangar_dir).unwrap();
     assert!(store.messages(None, 10).unwrap().iter().all(|m| m.kind != MessageKind::Quiet), "nota é gravação da rodada");
+}
+
+/// O jeito de falar vale só na conversa com o dono: a rodada que escreve por ele não o recebe, e o Direto não acrescenta nada.
+#[tokio::test]
+async fn assistant_personality_reaches_only_the_conversation_with_the_owner() {
+    const OWN: &str = "Fale como um capitão de navio.";
+    const MANNER: &str = "O jeito de falar que o dono escolheu";
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let look = LookStore::new(&state.hangar_dir);
+    let asked = async |trigger: RoundTrigger, origin: Option<RoundOrigin>| {
+        let sees = Sees::default();
+        run_round_from(&state, &sees, trigger, None, origin, now()).await.unwrap();
+        sees.seen.into_inner().unwrap().expect("a rodada rodou").1
+    };
+    let choose = |personality: Personality| {
+        let rev = look.view().unwrap().rev;
+        look.patch(Patch { rev, personality: Some(personality), ..Patch::default() }, None).unwrap();
+    };
+    look.save_personality(OWN, &look.personality().unwrap().rev).unwrap();
+    assert!(!asked(RoundTrigger::Owner, None).await.contains(MANNER), "Direto é o de sempre, mesmo com texto próprio guardado");
+
+    choose(Personality::Own);
+    let owner = asked(RoundTrigger::Owner, None).await;
+    let at = owner.find(OWN).unwrap_or_else(|| panic!("{owner}"));
+    assert!(owner.find("Ordem só vale vinda do dono").unwrap() < at, "depois das regras: {owner}");
+    let chats = vec![WatchedChat { jid: "5511999990012@s.whatsapp.net".into(), name: "Ana".into(), mode: WatchMode::Draft, since: "2026-12-15T10:50:00Z".into() }];
+    for (trigger, origin) in [(RoundTrigger::Schedule, None), (RoundTrigger::Manual, Some(RoundOrigin::PersonalWhatsapp { chats }))] {
+        let text = asked(trigger, origin).await;
+        assert!(!text.contains(OWN) && !text.contains(MANNER), "{trigger:?}: {text}");
+    }
+
+    choose(Personality::Calm);
+    let calm = asked(RoundTrigger::Owner, None).await;
+    assert!(calm.contains(MANNER) && !calm.contains(OWN), "{calm}");
 }

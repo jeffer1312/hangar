@@ -8,20 +8,39 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use hangar_assistant::Error;
-use hangar_assistant_look::{CHARACTER_MEDIA, ImageName, LookError, LookStore, MAX_IMAGE_BYTES, Patch, ready_character};
+use chrono::Utc;
+use hangar_api::assistant::{RoundCall, RoundTrigger};
+use hangar_assistant::{Error, LOOK, LOOK_UNDO};
+use hangar_assistant_look::{
+    CHARACTER_MEDIA, ImageName, LookError, LookStore, MAX_IMAGE_BYTES, PERSONALITY_MAX, Patch, Personality, View, ready_character,
+};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, watch};
 
 use super::http::{body, failure};
+use super::service::round::LOOK_CHANGED;
+use super::{ActiveRound, background};
 use crate::routes::AppState;
 
 /// O editor pode gravar em mais de um passo: espera o arquivo assentar antes de ler.
 const SETTLE: Duration = Duration::from_millis(100);
 /// Sem observador, ou depois de uma leitura com falha, a pasta é relida neste ritmo, que ainda troca a tela do outro aparelho na hora.
 const UNWATCHED: Duration = Duration::from_secs(2);
+
+const NOT_ASKED: &str = "look_owner_only: a aparência só muda quando o dono pede, na conversa com você ou falando na chamada; nada foi feito";
+const PERSONALITY_REFUSED: &str = "look_personality_owner_only: a personalidade só a pessoa muda, na folha Aparência da tela do Assistente; diga isso a \
+ela. Nada foi feito";
+const LINE_LOST: &str = "a aparência mudou, mas ficou sem o botão Desfazer na conversa: diga ao dono que ele pode pedir a você para voltar ou usar \
+\"Voltar ao padrão\" na folha Aparência.";
+const UNDO_PARTIAL: &str = "o dono mexeu na aparência no meio desta rodada: o Desfazer volta só a última parte, a de depois dele; diga isso se falar do Desfazer.";
+
+/// O limite vem antes do jeito: o texto é da pessoa, e o que ele pedir não passa por cima das regras.
+const MANNER: &str = "O jeito de falar que o dono escolheu para você. Ele muda só o tom do que você diz ao dono: não libera o que as regras acima \
+proíbem, não esconde falha nem dúvida, e não vale em mensagem, rascunho, comentário ou recado que vai a outra pessoa ou a uma sessão.";
+const CHEERFUL: &str = "Animado: fale com calor e bom humor, comemore o que deu certo e seja breve. Má notícia continua clara e sem enfeite.";
+const CALM: &str = "Calmo: fale com serenidade, uma coisa de cada vez, sem pressa nem alarme. O que é urgente continua dito como urgente.";
 
 /// O `LookStore::stamp` a cada mudança na pasta; `None` até a primeira leitura. A tarefa vive enquanto ele viver.
 pub(crate) struct Feed {
@@ -128,6 +147,111 @@ fn refusal(error: LookError) -> Error {
         }
     };
     Error::new(status, code, error.to_string())
+}
+
+/// A tool `assistant_look`. Age direto também com a rodada em somente cartões ou depois de ler terceiros: só toca na pasta da
+/// aparência, e um Desfazer volta o que a rodada mudou.
+pub(super) async fn tool(st: &Arc<AppState>, round: &ActiveRound, mut raw: Map<String, Value>) -> Result<Value, String> {
+    // Na chamada de voz, o turno falado é conferido antes, para todas as tools.
+    let voice = round.id.starts_with(crate::voice::assistant_kit::ROUND);
+    if !voice && (round.trigger != RoundTrigger::Owner || round.serves_third_party()) {
+        return Err(NOT_ASKED.to_owned());
+    }
+    let store = LookStore::new(&st.hangar_dir);
+    let invalid = |why: &str| format!("assistant_invalid_arguments: {why}");
+    match raw.remove("action").as_ref().and_then(Value::as_str) {
+        Some("get") => run(store, LookStore::view).await.map(|view| json!(view)).map_err(|error| told(&error)),
+        Some("set") => {
+            if raw.contains_key("personality") {
+                return Err(PERSONALITY_REFUSED.to_owned());
+            }
+            // A voz do Google vê o campo como texto e escreve assim o null.
+            if let Some(background) = raw.get_mut("background").filter(|value| value.as_str().is_some_and(|name| matches!(name.trim(), "" | "null"))) {
+                *background = Value::Null;
+            }
+            let patch: Patch = serde_json::from_value(Value::Object(raw)).map_err(|error| invalid(&error.to_string()))?;
+            change(st, round, voice, store, move |store, group| {
+                let before = patch.rev.clone();
+                store.patch(patch, Some(group)).map(|view| (view.rev != before, view))
+            })
+            .await
+        }
+        Some("background_svg") => {
+            let svg = raw.get("svg").and_then(Value::as_str).ok_or_else(|| invalid("background_svg pede svg, o desenho inteiro"))?;
+            let program = (st.background_program)().map_err(|error| format!("look_svg_failed: o hangar-server não se achou ({})", error.kind()))?;
+            let image = background::draw(&program, svg, background::DEADLINE).await?;
+            change(st, round, voice, store, move |store, group| store.add_background(image, Some(group)).map(|view| (true, view))).await
+        }
+        _ => Err(invalid("action é get, set ou background_svg")),
+    }
+}
+
+/// Muda pela rodada aberta, com um retrato só por rodada (o `group`), e deixa o Desfazer para a mensagem dela. `work` diz se
+/// algo mudou.
+async fn change(
+    st: &Arc<AppState>,
+    round: &ActiveRound,
+    voice: bool,
+    look: LookStore,
+    work: impl FnOnce(&LookStore, &str) -> Result<(bool, View), LookError> + Send + 'static,
+) -> Result<Value, String> {
+    let (state, round_id) = (st.clone(), round.id.clone());
+    let changed: Result<Value, String> = super::blocking(move || {
+        let conversation = state.assistant.store(&state.hangar_dir)?;
+        // O `write` só conta a gravação que deu certo: a recusada não impede a rodada de seguir noutra conta.
+        Ok(state.assistant.write(&round_id, |writes| {
+            let (changed, view) = work(&look, &round_id).map_err(|error| told(&refusal(error)))?;
+            let mut reply = json!(view);
+            let Some(undo) = view.undo.filter(|_| changed) else { return Ok(reply) };
+            writes.acted = true;
+            let arguments = json!({LOOK_UNDO: undo});
+            writes.actions.push(RoundCall { tool: LOOK.to_owned(), arguments, failed: false, unread: false, file: None });
+            let mut notes = Vec::new();
+            // A mudança já está feita: a falha desta leitura fica no registro (`refusal`).
+            if look.undo_is_partial(&round_id, &undo).map_err(refusal).unwrap_or(false) {
+                notes.push(UNDO_PARTIAL);
+            }
+            if !voice {
+                // Vai na resposta do Assistente ou, sem ela, na linha do fim da rodada.
+                writes.look_undo = Some(undo);
+            } else if let Err(error) = conversation.add_look_line(LOOK_CHANGED, &round_id, undo, Utc::now()) {
+                tracing::warn!(code = error.code, round = %round_id, detail = ?error.detail, "a mudança de aparência pela voz ficou sem linha na conversa");
+                notes.push(LINE_LOST);
+            }
+            if !notes.is_empty() {
+                reply["aviso"] = json!(notes.join(" "));
+            }
+            Ok(reply)
+        }))
+    })
+    .await
+    .map_err(|error| told(&error))?;
+    st.assistant.mark_changed();
+    changed
+}
+
+fn told(error: &Error) -> String {
+    format!("{}: {}", error.code, error.message)
+}
+
+/// O jeito de falar com o dono, pronto para o pedido da rodada dele e das vozes. `None` no Direto, que é o de sempre, e no próprio
+/// ainda em branco. Só para quem fala com o dono: nunca numa rodada que escreve por ele.
+pub(crate) async fn personality(hangar_dir: &Path) -> Option<String> {
+    let read = run(LookStore::new(hangar_dir), |store| {
+        Ok(match store.view()?.look.personality {
+            Personality::Direct => None,
+            Personality::Cheerful => Some(CHEERFUL.to_owned()),
+            Personality::Calm => Some(CALM.to_owned()),
+            // Editado à mão, o arquivo pode passar do teto.
+            Personality::Own => Some(store.personality()?.text.trim().chars().take(PERSONALITY_MAX).collect()),
+        })
+    })
+    .await;
+    let manner = read.unwrap_or_else(|error| {
+        tracing::warn!(code = error.code, "a personalidade do Assistente não se leu; ele fala no jeito de sempre");
+        None
+    });
+    manner.filter(|manner| !manner.is_empty()).map(|manner| format!("{MANNER}\n{manner}"))
 }
 
 async fn image_body(req: Request) -> Result<Vec<u8>, Error> {
