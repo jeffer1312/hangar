@@ -4,6 +4,25 @@ export type WorktreeRow = { entry: FsEntry; status: WorktreeStatus };
 // `visible`: worktrees que ainda importam (com sessão ou não mescladas); `merged` fica atrás de um toque.
 export type FolderRow = { entry: FsEntry; visible: WorktreeRow[]; merged: WorktreeRow[] };
 
+/** Uma linha da lista do seletor. */
+export type FolderItem =
+  | { kind: 'folder'; entry: FsEntry; group?: FolderRow }
+  | { kind: 'worktree'; entry: FsEntry; status: WorktreeStatus }
+  | { kind: 'merged'; repo: string; count: number };
+
+export const itemKey = (it: FolderItem) => (it.kind === 'merged' ? `merged:${it.repo}` : it.entry.path);
+
+/** O caminho da raiz até a pasta, uma parada por nível. */
+export function folderCrumbs(root: { name: string; path: string }, path: string): { label: string; path: string }[] {
+  const base = root.path;
+  const rest = path.startsWith(base) ? path.slice(base.length) : '';
+  const out = [{ label: root.name, path: base }];
+  for (const match of rest.matchAll(/[^/\\]+/g)) {
+    out.push({ label: match[0], path: path.slice(0, base.length + match.index + match[0].length) });
+  }
+  return out;
+}
+
 const time = (e: FsEntry) => e.mtime ?? -Infinity;
 
 // Worktrees soltas na raiz enchiam a lista (dezenas de pastas por repositório): elas entram dentro do

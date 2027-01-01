@@ -29,6 +29,8 @@ export interface MemoryConfig {
   semantic?: boolean;
   semantic_available?: boolean;
   first_prompt?: boolean;
+  /** Procura notas a cada mensagem do dono; ausente num servidor anterior a isso. */
+  each_message?: boolean;
   /** `null` = o padrão do modo; o efetivo vem em `effective_summary_model`. */
   summary_model?: string | null;
   effective_summary_model?: string | null;
@@ -59,6 +61,7 @@ export interface MemoryConfigChange {
   storage_dir?: string;
   semantic?: boolean;
   first_prompt?: boolean;
+  each_message?: boolean;
 }
 
 /** Servidor antigo manda só `id` e `label`, e também não guarda o esforço. */

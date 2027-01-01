@@ -421,6 +421,20 @@ pub(super) fn search(
     })
 }
 
+/// Em quantas notas cada palavra do texto aparece; as que não aparecem ou não dizem nada ficam de fora.
+pub(super) fn word_counts(db: &Connection, text: &str) -> Result<Vec<(String, usize)>, Error> {
+    let mut exact = db.prepare("SELECT doc FROM notes_vocab WHERE term = ?")?;
+    let mut counts = Vec::new();
+    for word in super::query::content_words(text) {
+        match exact.query_row([&word], |row| row.get::<_, i64>(0)) {
+            Ok(count) if count > 0 => counts.push((word, usize::try_from(count).unwrap_or(usize::MAX))),
+            Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(counts)
+}
+
 fn populate_idf_and_fuzzy(
     db: &Connection,
     total_docs: usize,

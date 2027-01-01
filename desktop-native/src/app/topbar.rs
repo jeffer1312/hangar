@@ -209,7 +209,7 @@ impl Hangar {
         let weak = cx.entity().downgrade();
         let presence = self.presence_item().filter(|_| least);
         let (night_off, night_on, night_label) = (self.night_unavailable(), least && self.night_running(), self.night_label());
-        let voice = least && self.voice.enabled && self.voice.call.is_none();
+        let voice = least && self.voice.enabled && (self.voice.call.is_none() || self.voice_orb_out());
         let tours = least.then(|| Rc::new(self.tours_menu(false, cx)));
         let open = self.costs.view.is_some() || self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open;
         let button = Button::new("topbar-more").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
@@ -255,7 +255,8 @@ impl Hangar {
         let own = self.own_assistant_active();
         let beta = !(own && self.own_assistant_alone()) && self.assistant_beta(cx);
         let assistant_on = own || beta;
-        let in_call = self.voice.call.is_some();
+        // Com a orbe na tela, a pílula é só o lugar do botão.
+        let in_call = self.voice.call.is_some() && !self.voice_orb_out();
         let cleaning = cleanup.is_some() || bench.is_some();
         let invites = self.render_company_invites_button(online, cx);
         let update = updater.as_ref().map(|u| u.read(cx)).filter(|u| u.shows_button())

@@ -139,12 +139,29 @@ pub(super) struct Follow {
     wheel_tick: Option<Instant>,
     /// Rolou para cima desde o último desenho; quem responde se o topo está perto é o `older_watch`.
     rising: bool,
+    last_rise: Option<Instant>,
+    older: OlderGesture,
+}
+
+/// Sem pedir para subir por este tempo, o gesto acabou.
+const GESTURE_PAUSE: Duration = Duration::from_millis(250);
+
+/// Uma página anterior por gesto: a mesma subida que chega ao topo de novo não emenda a seguinte.
+#[derive(Default)]
+struct OlderGesture { spent: bool }
+
+impl OlderGesture {
+    /// `still`: quanto tempo desde o pedido anterior para subir.
+    fn rise(&mut self, still: Duration) { if still >= GESTURE_PAUSE { self.spent = false; } }
+
+    fn take(&mut self) -> bool { !std::mem::replace(&mut self.spent, true) }
 }
 
 impl Default for Follow {
     fn default() -> Self {
         Self { pinned: true, spring: StickSpring::default(), tick: None, settled: None, kick: false, scheduled: false,
-            last_top: 0., wheel: 0., wheel_tick: None, rising: false, own_message: None, waiting_for_message: false }
+            last_top: 0., wheel: 0., wheel_tick: None, rising: false, last_rise: None, older: OlderGesture::default(), own_message: None,
+            waiting_for_message: false }
     }
 }
 
@@ -311,24 +328,35 @@ impl Hangar {
             self.follow.kick = true;
         }
         // Parado em zero, o gesto só pode ser para cima.
-        self.follow.rising |= top < previous || top <= 0.;
+        if top < previous || top <= 0. {
+            self.follow.rising = true;
+            self.rise();
+        }
         self.redraw(Area::Conversation, cx);
     }
 
     /// Subindo perto do topo e o servidor tem mais: busca sozinho, sem esperar o botão. Vale para todo caminho que rola
-    /// (gesto, roda, tecla). Fica depois da lista na árvore por causa do `near_top`.
+    /// (gesto, roda, tecla), uma página por gesto. Fica depois da lista na árvore por causa do `near_top`.
     pub(super) fn older_watch(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let rising = std::mem::take(&mut self.follow.rising);
         let (view, list) = (cx.weak_entity(), self.list_state.clone());
         canvas(|_, _, _| (), move |_, _, _, cx| {
             if !rising || !super::tab_preview::near_top(&list) { return; }
-            cx.defer(move |cx| { view.update(cx, |this, cx| if this.has_older && !this.loading { this.load_older(cx); }).ok(); });
+            cx.defer(move |cx| { view.update(cx, |this, cx| if this.has_older && !this.loading && this.follow.older.take() { this.load_older(cx); }).ok(); });
         }).absolute().size_0()
+    }
+
+    /// Comando da pessoa para cima. A pausa se conta entre comandos, não entre quadros: o deslize de um giro dura mais que ela.
+    fn rise(&mut self) {
+        let now = Instant::now();
+        let last = self.follow.last_rise.replace(now);
+        self.follow.older.rise(last.map_or(Duration::MAX, |last| now.saturating_duration_since(last)));
     }
 
     /// Entalhe da roda do mouse: vira distância a percorrer em alguns quadros, não um salto.
     fn wheel_lines(&mut self, lines: f32, cx: &mut Context<Self>) {
         let down = -lines * WHEEL_LINE_PX;
+        if down < 0. { self.rise(); }
         // Conversa que cabe na janela não rola: soltar ali deixaria o texto acompanhar aos saltos.
         if down < 0. && f32::from(self.list_state.max_offset_for_scrollbar().y) > 0. { self.release(); }
         if self.follow.wheel != 0. && self.follow.wheel.signum() != down.signum() { self.follow.wheel = 0.; }
@@ -361,7 +389,10 @@ impl Hangar {
                     else if self.distance_from_bottom() - page <= STICK_BAND { self.follow_engage(cx); return true; }
                     else { self.list_state.scroll_by(px(page)); }
                     self.follow.last_top = self.visible_top();
-                    self.follow.rising |= up;
+                    if up {
+                        self.follow.rising = true;
+                        self.rise();
+                    }
                     self.redraw(Area::Conversation, cx);
                 } else {
                     self.wheel_lines(if up { page } else { -page } / WHEEL_LINE_PX, cx);
@@ -493,7 +524,19 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::StickSpring;
+    use super::{OlderGesture, StickSpring, GESTURE_PAUSE};
+
+    #[test]
+    fn one_rise_asks_for_a_single_older_page_until_it_pauses() {
+        let mut gesture = OlderGesture::default();
+        assert!(gesture.take());
+        for _ in 0..100 {
+            gesture.rise(GESTURE_PAUSE / 10);
+            assert!(!gesture.take(), "a mesma subida pediu outra página");
+        }
+        gesture.rise(GESTURE_PAUSE);
+        assert!(gesture.take(), "subida nova depois da pausa");
+    }
 
     #[test]
     fn spring_glides_monotonically_and_lands_on_the_target() {

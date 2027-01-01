@@ -62,7 +62,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Decisão](#configurações-começou-continua-saiu-e-voltou-a-tela-mostra-17122026).
 - **As linhas de "O que ele conferiu" (`Round.steps`) são texto do servidor em pt-BR e não viram
   chave**, como as mensagens do Assistente: título e detalhe chegam prontos e os clientes só
-  desenham. O que é da tela em volta delas (rótulos, "Detalhes técnicos") continua em `m.<chave>()`.
+  desenham. O que é da tela em volta delas (rótulos, "Detalhes técnicos") continua em `m.<chave>()`. O mesmo vale
+  para `done`, `doing` e `unfulfilled` da Voz ao vivo: o texto e os rótulos dos botões do aviso (`action`, `dismiss`).
   [Motivo](#o-que-ele-conferiu-é-texto-do-servidor-em-pt-br-17122026).
 - **O padrão de criação marcado no desktop é do servidor.** Modelo, esforço e permissão são
   publicados em `/api/session-defaults`, por provedor, motor e conta do motor; o APK lê o mesmo
@@ -140,9 +141,22 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 - **Mensagem com `task_card` é cartão, não bolha, no nativo e no Expo.** O aplicativo não mascara nada: `text` já vem sem as chaves. O texto aberto rola dentro da caixa também no Expo, exceção
   aprovada à altura natural. `source` ou `schedule.kind` desconhecido tira só a frequência. Entrada da fila com `task_request` não oferece Editar. [Motivo](#cartão-do-pedido-de-tarefa-29122026).
+- **Na Voz ao vivo, "Quem fala" só existe quando o servidor manda `providers`.** Servidor antigo e convidado ficam com a tela
+  anterior, e o `PUT` das escolhas só leva `provider` a quem o mandou. Com o Google escolhido, voz, conta e modelos do Codex somem.
+  "O que a voz lembra" é o resumo da Memória do Hangar, sem apagar por linha, e embaixo as entradas do arquivo da voz, cada uma com o
+  apagar dela: elas seguem valendo na chamada. Com a Memória desligada ou fechada a quem pede (401, 403, 404, 405), só o arquivo. Falha de
+  leitura aparece como falha, e a do arquivo não esconde o resumo. O código `network` tem um texto por fornecedor.
+  Clique por voz não pede confirmação na tela. [Motivo](harnesses.md#voz-ao-vivo-voz-do-google-assistente-e-fim-do-sim-31122026).
 - **Pastas da nova conversa ficam em Configurações › Pastas de projetos**, a primeira página de "Sessões e projetos" nos dois
   apps, e o menu de pastas do nativo leva até ela. Adicionar e tirar valem na hora, por `/api/fs/roots`, sem rascunho nem Salvar;
   a pasta que sumiu do disco aparece avisada, nunca some calada. [Motivo](#pastas-de-projetos-têm-página-própria-27122026).
+- **Pasta, máquina, conta e onde o agente trabalha, na conversa nova, abrem um menu com palco:** o desenho de cima mostra a escolha e se
+  mexe com ela, com as peças da tela da máquina principal (`mainMachine/Stage.tsx` no Expo, `main_machine/stage.rs` no nativo). No celular é
+  folha; onde a tela já é folha, o mesmo conteúdo abre preso à linha. Lista longa (branch de partida, cópias, Git da pasta) é página do
+  mesmo menu, com busca. [Motivo](#menus-da-conversa-nova-com-palco-01012027).
+- **A cópia nova parte da branch principal do remoto (`main_base`), não da branch aberta na pasta**, e a escolha da pessoa nunca é trocada.
+  Sugestões, busca e branches só do remoto saem de `branchChoices` (`packages/core/src/api.ts`), repetida no nativo em `branch_choices`
+  (`create.rs`): as duas mudam juntas. [Motivo](#menus-da-conversa-nova-com-palco-01012027).
 
 ### Desktop nativo
 
@@ -192,7 +206,23 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Aparência relê. Validação recusa texto abaixo de 4,5:1. Cor nova de interface entra como token do tema, não como
   constante. [Decisão](plataforma.md#temas-do-nativo-como-dado-05122026). Exceção: as nove cores de área dos selos e
   ícones das Configurações (`settings/page_seal.rs`, `mobile/src/features/config/settingsPages.ts`) são da marca, iguais
-  em todo tema e nos dois apps; o tema só escolhe o tom da lista (claro no escuro, escuro no claro).
+  em todo tema e nos dois apps; o tema só escolhe o tom da lista (claro no escuro, escuro no claro). Segunda exceção: o
+  quadro do Assistente, com as cores que a pessoa escolheu nele (próxima regra).
+- **No quadro do Assistente valem as cores de `hangar-assistant-look`, e só nele.** O que se monta dentro de
+  `theme::with_page` lê os mesmos tokens (`theme::text()`, `theme::surface()`) já nas cores da página; cabeçalho, folha
+  Aparência, compositor (menos o Enviar) e avisos ficam nas do app. Botão do kit lê o tema ao desenhar, depois do
+  `with_page`: peça que entra no quadro passa os dela por `page_button`. Cor nova entra em `Colors`, no crate, para os dois
+  apps terem a mesma. Botão desligado passa por `page_off`, e campo de texto, por `page_field`. [Motivo](#quadro-do-assistente-31122026).
+- **A página do Assistente é uma área guardada (`Area::Assistant`), e o personagem é pintado pela raiz** (`Floating::Character`), no lugar
+  que a página deixa. O que abre por cima dele põe `mark_cover` como primeiro filho. [Motivo](#quadro-do-assistente-31122026).
+- **O quadro e a gaveta "Esperando você" mostram as mesmas pendências pelo mesmo código** (`inbox_words`, `render_inbox_ends`,
+  `render_inbox_under`): ação nova entra lá e vale nos dois. Sessão parada só sai da peça quando
+  uma pendência traz a pergunta atual dela, ou quando a pessoa acabou de decidir essa pergunta neste aparelho (`Decisions`), até a pergunta ou a atividade mudar. Cada toque da folha Aparência vale na tela na hora e entra numa fila que guarda a intenção
+  ("ligar tal peça", "mover para tal lugar") e a aplica sobre a aparência recém-lida, nunca a lista inteira de antes. Se outro aparelho mudou o mesmo campo depois do toque, vale o dele; a gravação daqui que ficou sem resposta certa não conta como de outro aparelho, e o toque dado antes de a leitura chegar vale sobre ela; a gravação que falha
+  continua na tela, com "Tentar de novo", e a releitura automática que falha [não avisa](#peças-do-assistente-no-celular-31122026). Com a dona fora do ar aparece a última aparência guardada no aparelho e o nome da máquina; servidor anterior a `LOOK_API`
+  fica na conversa. Peça que a tela ainda não desenha, ou que a dona não serve, não aparece na tela nem na folha (`known_at`, em `assistant_board/model.rs`): a
+  Agenda pede `AGENDA_API`. O lugar de uma peça se conta só entre as que aparecem. A Agenda lê quando o quadro é desenhado com ela à vista, ao abrir, ao voltar e a cada 5 min, e não conta no balão.
+  [Motivo](#quadro-do-assistente-31122026).
 - **Mods no nativo começam minimizados e têm altura estável entre abas; Minimizar é local.**
   Perguntas ocupam o mesmo espaço do mod e só devolvem o painel quando a interação termina. Minimização manual, aba e
   rolagem pertencem à sessão. Evidência em [frontend.md](#mods-altura-estável-e-pergunta-no-mesmo-espaço-16102026).
@@ -237,6 +267,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   lista). Antes dele, linha acima da tela ainda sem medida vale 0 px e o meio da conversa passa por topo. Quando a página
   anterior entra no grupo do topo, o lugar da leitura se conta do fim da linha (`ListState::scroll_to_grown_item`).
   [Medição](#subir-a-conversa-pedia-o-histórico-inteiro-no-nativo-27122026).
+- **A conversa do nativo sobe uma página por gesto, e a página é só o que falta** (`/history?before=<id>&limit=400`, `HistoryKind::Older`).
+  Ela vem com o evento da emenda no fim. Cai na janela inteira quando o servidor não conhece o cursor, o evento saiu do transcript, a página
+  não emenda com a tela ou o pedido cortou outra leitura, que traria o que chegou de novo. Página nova pela rolagem só depois de uma pausa
+  (`OlderGesture`); botão, Home e "minhas mensagens" pedem na hora. [Medição](#página-anterior-da-conversa-no-nativo-01012027).
 - **As peças de Custos (pílulas, painel, trilho, cores das fatias) moram em `costs/ui.rs`.** `chart`, `card`, `stack_bar` e afins de
   `costs.rs` servem Estatísticas, Status, Worktrees e as miniaturas de novidade: mudar o visual deles muda essas telas.
   [Motivo](#peças-próprias-da-tela-de-custos-no-nativo-22122026).
@@ -257,10 +291,31 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   altura da linha não pode depender das vizinhas: a lista é virtual e não mede de novo quando elas mudam; só o arredondamento das pontas
   depende. A faixa acima da caixa de mensagem usa o mesmo tom e encaixa atrás dela (`bar_tucked`). Nada disso vale para quem ficou no
   visual anterior (`before_themes`). [Motivo](#trabalho-do-agente-num-tom-só-na-conversa-31122026).
+- **No estilo Etapas (`ToolLook::Steps`, `app/steps_look.rs`), cada etapa diz em palavras o que foi feito, e nunca mostra código como nome.**
+  Bloco com pensamento mantém "Pensou N×", as abas e o "Copiar raciocínio", iguais aos do Claude e da Árvore. Resultado que é dado vira campos
+  (`app/readable.rs`), sempre com o original a um clique. Edição, memória, arquivo, pergunta e permissão abrem nos visualizadores de todos os
+  estilos. [Motivo](#estilo-etapas-na-conversa-do-computador-01012027).
 - **O rodapé da conversa é uma linha só: branch, revisão, contexto e conta** (`lean_composer`). Item novo entra no "+" da caixa (o que vai na
   mensagem), no "⋯" (o que abre um painel) ou no cartão do anel de contexto (medida da sessão); na linha, só enquanto pede atenção. Nota, grupo,
   mods, tarefas e agentes dividem a bandeja acima da caixa. Central, conversa nova, prévias e o visual anterior ficam fora.
   [Motivo](#rodapé-de-uma-linha-e-o--na-caixa-de-mensagem-31122026).
+- **A orbe da voz tem dois lugares que a pessoa escolhe, o pé da lista e o do painel da direita (`voice_orb`), e a área cede a altura;
+  no quadro do Assistente ela fica no lugar do personagem enquanto a chamada dura, recortada pelo quadro; rolado para fora ou coberto
+  pela folha Aparência, vale a pílula.** As áreas só deixam
+  o lugar vazio (`orb_room`); quem pinta é a `OrbStage`, na raiz, para a animação não redesenhar área nenhuma. O estado sai de
+  `orb_state`, função pura do retrato da chamada; ao vivo só com o áudio daqui e a voz do servidor (`phase`) prontos, e a falha de uma
+  ação é o último estado. Sem lugar com altura (trilho, abas, outra página, janela baixa, faixa do assistente próprio de pé) vale a pílula da barra de cima.
+  A orbe fica embaixo de tudo o que flutua. Retrato, nível e relógio da chamada redesenham só a barra de cima e a raiz (`notify_areas`).
+  A luz sai com `doing`, no começo da ação, e a linha fica acesa enquanto ela dura, em vermelho quando a ação é fechar (`action: "close"`);
+  servidor antigo não manda `doing`, e a luz sai com o item novo de `done`. Forma parada não pede
+  quadro. [Motivo](#orbe-da-voz-31122026).
+- **A aba Contexto do painel lateral abre com um cartão só, que diz como o trabalho está** (`side/state.rs`): a revisão da branch; sem ela, o
+  ticket; sem os dois, a pasta. "Pronto para mesclar" só com o provedor e os checks de acordo. O que não muda o estado vira seção abaixo. A lista de
+  arquivos alterados e o rodapé com agente e servidor não voltam ao painel. Atalho novo entra no menu "Ações", não num bloco do corpo. As abas
+  ficam numa linha, com a escolhida sempre à vista e o resto no "⋯". Conversa antiga e visual anterior seguem com o painel deles.
+  [Motivo](#painel-lateral-pelo-estado-do-trabalho-31122026).
+- **Cartão de ticket de mod** (`context_cards`): `kind: "ticket"`, `kind_label`, `brand`, `facts` (`icon`, `text`) e `groups` (`icon`, `label`,
+  `values`) são opcionais. Sem `kind`, título em forma de chave ("ABC-12") já é ticket. Ícone desconhecido sai, o texto fica.
 
 ### App Expo
 
@@ -283,9 +338,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     ([motivo](#balão-do-tour-no-expo-só-com-a-peça-à-vista-22122026)).
 - **Folha de escolha no Expo é `auto` sem `scrollable`, com `SheetScroll` para lista longa, e nunca abre outra folha por cima.**
   [Motivo](#folhas-de-custos-no-tamanho-do-conteúdo-22122026).
+- **Folha `scrollable` no Expo cujo conteúdo pode passar da tela tem uma `ScrollView` (ou lista) dentro.** Com `View` comum ela não
+  rola, e o fim fica embaixo da barra do Android. Fica fora a câmera do leitor de QR, que usa `scrollable` só para ter altura. [Motivo](#folha-rolável-sem-rolagem-dentro-01012027).
 - **Escolher modelo no Expo é uma peça só (`ModelPicker`), na conversa nova e na aberta:** agentes ao lado, lista em cartões por
   provedor, raciocínio no pé, favoritos e busca entre todos. Modelo de outro agente leva a conversa, sempre com confirmação. Folha
-  com rodapé fixo tem altura calculada (`tallSheetHeight`), nunca `scrollable`.
+  com rodapé fixo tem altura calculada (`tallSheetHeight`), nunca `scrollable`; conteúdo que pode passar da tela vai no `SheetBody`
+  (`mobile/src/ui/SheetBody.tsx`), que rola e prende o rodapé.
   [Motivo](#seletor-de-modelos-do-celular-igual-ao-do-computador-24122026).
 - **Modelo do OpenCode é uma linha só, por família, com os provedores em "Usar por".** Vale nos dois apps; as regras moram em
   `openCodeOffers.ts` (core) e `controls/offers.rs` (nativo) e mudam juntas.
@@ -295,11 +353,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Menu de ações da sessão no Expo é a `ActionTray` (`mobile/src/features/tray/`), nunca `ActionSheetIOS` nem o `MenuView` nativo.** Quem monta é a
   lista ou a tela, não a linha; o que troca de conteúdo (Parear, Fechar) troca na mesma folha; ação que abre outra tela espera a folha sair;
   mover e ligar não fecham. [Motivo](#menus-da-sessão-no-celular-em-folha-própria-24122026).
+- **Aviso ou pedido novo acima da caixa de mensagem da conversa no Expo entra em `notices` do `ComposerDock`**, nunca solto na doca: a altura dele
+  sai da conta da caixa. [Motivo](#aviso-acima-da-caixa-empurrava-o-campo-no-celular-31122026).
 - **Na linha embaixo da caixa de mensagem do Expo, cada item abre o que ele mostra:** pasta → Arquivos, branch → Git em Branches, linhas
   alteradas → Git em Alterações, modo e conta → Sessão, o resto → Uso. Convidado, que não tem o Git, vai ao Uso.
-- **`LayoutAnimation` só com a tela à vista.** Ele anima a próxima mudança do app inteiro, não a da tela que pediu; coberta
-  (`WorkingMarkPaused`), a tela não chama. Animação nova usa o Reanimated; laço sem fim só de opacidade e transform usa o
-  `useNativeLoop`. [Motivo](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026). Na conversa isso é obrigatório: laço
+- **`LayoutAnimation` não entra no app Expo.** Ele anima a próxima mudança do app inteiro e fecha o app no iPhone; o
+  `scripts/check-rules.py` barra. O `layout` do Reanimated não se liga e desliga a cada mudança: fica na célula.
+  [Motivo](#app-fechava-na-lista-de-sessões-31122026). Animação usa o Reanimated; laço sem fim só de opacidade e transform usa o
+  `useNativeLoop`. Na conversa isso é obrigatório: laço
   do Reanimated que sai da tela rodando trava o Android. Fica fora só o que dura pouco (barras de voz na chamada). [Motivo](#animação-de-conversa-fechada-travava-o-android-30122026).
 - **O app do celular busca a OTA também ao voltar para a tela**, no máximo a cada 30 min, e reinicia com ela na volta seguinte, depois de 10 min fora,
   só na lista, sem folha aberta, anexo por enviar, gravação ou chamada (`liveUpdate.ts` e `restartHold.ts`, em `mobile/src/net`). [Motivo](#animação-de-conversa-fechada-travava-o-android-30122026).
@@ -429,6 +490,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **O idioma do aparelho no Expo sai de `resolveLocale` (`net/bootstrapLocale.ts`), nunca de `getLocales()` direto.** A consulta é
   nativa e síncrona; o valor fica guardado e é relido quando o app volta ao primeiro plano. Escolha manual vence na hora.
   [Motivo](#idioma-do-aparelho-consultado-uma-vez-no-expo-29122026).
+- **A orbe da voz ocupa lugar no layout e nunca cobre nada.** Ela mora no `VoiceOrbSlot` (acima do campo ou, nas peças do Assistente, no lugar
+  do personagem, com o balão embaixo dela) ou no `VoiceOrbRootSlot` (pé do app); tela nova com campo embaixo, ou folha nativa nova, entra em `voiceOrbPlace`. Só o `useVoiceOrbDirector` decide estado e
+  viagens, e só ele chama o `useVoiceDeed` (`voiceDeed.ts`), que cuida da luz, da linha acesa e do "certo". Linha de sessão nova usa `useVoiceRow` e `VoiceRowMark`, senão a luz não a acha. Forma parada não pede quadro.
+  [Motivo](#orbe-da-voz-31122026).
+- **Dentro das peças do Assistente a cor vem do `usePalette`, nunca do tema direto.** O `PiecePalette` troca a paleta pela da Aparência
+  (`assistantLookColors`), que pode ser clara com o app no escuro: linha nova de peça com `theme.tokens` some no fundo. Peça ou opção que o app
+  ainda não desenha, ou que a máquina ainda não enche (a Agenda antes de `ASSISTANT_AGENDA_API`), não aparece, e volta ao servidor como veio. [Motivo](#peças-do-assistente-no-celular-31122026).
+- **Visor de imagem e vídeo, e a tela cheia do vídeo, abrem em `RootLayer` (`mobile/src/ui/RootLayer.tsx`), não em `Modal`.** No Android o Modal é outra janela e
+  não obedece às barras escondidas do app. Folha `Sheet` fica por cima dessa camada: visor aberto de dentro de uma não apareceria.
+  [Motivo](#vídeo-e-antes-e-depois-no-celular-01012027).
+- **Arrasto dentro do cartão de página da conversa é reconhecido pelo app, não pela página** (`curtainGesture.ts`): o aviso da página chega
+  depois de a rolagem da lista já ter tomado o dedo. Na tela cheia, sem lista em volta, a página cuida dele.
+  [Motivo](#vídeo-e-antes-e-depois-no-celular-01012027).
 
 ### Navegador embutido
 
@@ -490,10 +564,23 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   tela ficam negadas também na origem configurada. Essa opção nunca entra no Chromium do painel. A página fala por
   `window.hangarAssistant` e ouve o evento `hangar-assistant`; página do navegador embutido não abre `hangar://assistant/`.
   [Medição](#assistente-próprio-microfone-e-faixa-no-nativo-28122026).
+- **Assistente próprio no Linux: o quadro vem como textura da placa, de um Electron que o app baixa só para quem tem um
+  assistente próprio ligado (`fluid.rs`, `desktop-native/assistant-browser/main.cjs`).** O instalador não o leva. Sem ele, com
+  `HANGAR_CHROMIUM` definido, numa placa que não recebe textura de outro processo, ou se ele falhar ao abrir ou com a página à
+  vista, vale o Chromium de antes até o app reabrir, e a aba volta sozinha nele. A textura é copiada na chegada, confirmada
+  logo depois da cópia, não da pintura, e a página só a solta com a confirmação, mesmo parada no meio. O perfil é outro
+  (`assistant-browser`), e os logins do `chromium-assistant` vêm uma vez. Trocar a versão troca também o `SHA256`.
+  [Medição](#assistente-próprio-no-linux-quadro-pela-placa-de-vídeo-31122026).
 - **Assistente próprio: ele desliga o do Hangar, salvo com os dois juntos (`together`): marcado pela pessoa, ou ligado pelo cartão
   de uma sessão, que não desliga nada.** A página só pede ao
   app o que está em `window.hangarAssistant.features`; `session` abre uma sessão, e só com a página à vista.
   [Motivo](#assistente-próprio-junto-com-o-do-hangar-30122026).
+- **A conversa por voz é do app também no assistente próprio (`voice` em `features`).** A página pede `start`, `stop`, `mute`, `unmute` e
+  `resolve`, e só à vista. `start`, `unmute` e `resolve` exigem um clique, tecla ou atalho da conversa nos 2 s antes, um gesto por pedido, porque
+  ligar a chamada é sempre gesto da pessoa. No macOS o app não vê o clique na página, e o pedido sem o atalho abre o cartão da voz para ela clicar.
+  Com `orb` e um retângulo ela desenha a orbe, e o app esconde a dele até ela mandar `null` ou sair da tela; a pílula da barra de cima continua. O estado vai só
+  à página à vista, na origem configurada, quando muda, com o nível no máximo a 15 por segundo. `talk` continua para a página antiga.
+  [Contrato](#orbe-da-voz-31122026).
 - **A chave do assistente próprio só vai ao quadro principal da origem ligada, em contexto seguro, quando a página a pede
   (`access`).** O app a guarda em `assistant-access.json` (0600), fora do `assistant.json`, e nunca a põe em URL, log ou diário.
   Trocar a origem, desligar ou "Tirar a chave" a revoga na máquina que a emitiu; máquina fora do ar fica anotada e a revogação se
@@ -519,6 +606,34 @@ O que os clientes ouvem em `/events`:
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Menus da conversa nova com palco (01/01/2027)
+
+O dono mostrou o menu "Onde o agente vai trabalhar?" do celular e disse que ele confundia quem é novo. Três causas apareceram na tela:
+
+- **A branch de partida não se achava nem se buscava.** "Parte de" era uma lista aberta dentro do painel, sem busca, só com as branches locais
+  e cortada pela altura do painel.
+- **Cada opção era um texto sem consequência visível.** Nada mostrava que a cópia é outra pasta e que a original fica como está.
+- **O Git da pasta vinha antes da escolha**, com Fetch e Pull no topo de um menu que pergunta outra coisa.
+
+O desenho aprovado, em vídeo do celular e do computador, leva para os menus de onde trabalhar, máquina, conta e pasta o palco da tela da máquina
+principal: o agente vai da pasta até a cópia, a conversa vai até a máquina, cada conta mostra o uso da semana em volta dela, e abrir uma pasta
+acrescenta um quadrado ao caminho. O Git virou uma página, aberta por um botão no pé.
+
+- **Base padrão.** A cópia nova partia da branch aberta na pasta, e um trabalho novo nascia em cima de outro não publicado. O dono escolheu a
+  principal. O servidor a informa em `main_base`: a `HEAD` do remoto ou, quando a `develop` do mesmo remoto tem commit que a principal não
+  tem, a `develop`, que é de onde se parte nos repositórios que a usam. Comparar só a data falhava com uma correção urgente na principal;
+  `develop` parada há mais de 30 dias em relação à principal é abandonada e não vale. Sem remoto ou com servidor antigo, vale a regra anterior (a branch aberta).
+- **A tela diz "main", e o pedido leva "origin/main".** O nome com remoto só importa para o git.
+- **Commit que só existe no computador fica de fora, com aviso.** Como a base é a do remoto, a `main` local com commits por publicar também
+  precisa do aviso. Ela vem em `unpushed`, e não em `upstreams`, que os apps antigos leem como "a remota é mais nova".
+- **Branch que dois remotos têm aparece com o remoto no nome.** `remotes` traz só o nome curto, e com ele a criação recusava a base como
+  ambígua. O servidor manda os nomes completos em `ambiguous_remotes`, fora de `remotes`, que os apps antigos continuam lendo igual.
+- **Falha do Fetch automático não vira aviso.** O menu busca sozinho ao abrir; se falhar, só falta o "atualizada agora". Aviso é para o Fetch
+  ou Pull que a pessoa pediu.
+- **Folha não abre sobre folha no Expo.** Por isso a máquina mora fora do formulário, que remonta quando ela muda, e no formulário de Nova
+  sessão e no aceite de par o menu abre preso à linha.
+- **A escolha vale na hora.** O menu só espera o desenho terminar para fechar (até 1 s); com movimento reduzido fecha no toque.
 
 ## Base do texto da conversa no nativo (30/12/2026)
 
@@ -685,6 +800,38 @@ No Windows a página é pintada como a da conversa, numa WebView2 com pasta pró
 janela filha, e o wry não diz qual origem pediu o microfone: vale a página à vista, com o `foreign_guard` nos quadros. O login
 fica num armazenamento próprio a partir do macOS 14; antes, é o mesmo do painel.
 
+## Assistente próprio no Linux: quadro pela placa de vídeo (31/12/2026)
+
+Página com animação constante (WebGL e CSS) ficava em 10 a 15 quadros por segundo: cada quadro saía da placa, virava PNG, ia pelo
+pipe em base64, era decodificado e voltava à placa.
+
+Medido dentro do app de desenvolvimento num KWin virtual de 1920x1080, a mesma página com o mouse em movimento, 20 s por
+motor, Intel UHD 630, processador contado em núcleos (app e página):
+
+| Motor | Quadros/s | Núcleos | Memória da página |
+|---|---|---|---|
+| `chrome-headless-shell`, PNG pelo pipe | 12,6 | 6,1 | não medida |
+| Electron 44, textura | 60 | 0,9 | 506 MB |
+| CEF 158, textura | 60 | 1,0 | 584 MB |
+
+- **Confirmar depois da pintura limitava a taxa.** Os mesmos motores davam 28 a 44 quadros por segundo assim. A cópia já libera a
+  textura; só espera a pintura o quadro que chega com o anterior ainda não desenhado, para a página parar com a janela parada.
+- **Por que não o CEF.** O build pronto vem sem H.264 (`canPlayType` vazio, `NotSupportedError` num MP4), e a página de
+  assistente toca vídeo. Ele também pedia `INTEL_DEBUG=noccs` ou `AMD_DEBUG=nodcc` para entregar quadro
+  (chromiumembedded/cef#4354) e um pacote montado por nós.
+- **Escala.** `deviceScaleFactor` do offscreen e `screen_info` do CEF são ignorados no Linux: o quadro saía em 1x numa tela a
+  125%. A janela nasce do tamanho em pixels, e o `Emulation.setDeviceMetricsOverride` dá a densidade à página.
+- **Logins.** O Electron abre o `Local Storage` do Chromium, mas descarta os cookies cifrados por ele, e o Chromium não os acha
+  mais depois. Por isso o perfil é outro e os cookies são regravados pelo CDP.
+- **Cor.** A textura vem multiplicada pela transparência, e a faixa é transparente: a passagem para a textura do app desfaz a
+  conta.
+- **Custo.** 118 MB de download e 273 MB no disco (Electron 45.8.3), só no Linux x86_64 e só com assistente próprio ligado.
+- **Página em branco.** O pedido de pintar feito com o endereço ainda carregando se perde: a página de outra origem vem numa
+  superfície nova. Em 63 aberturas forçadas nesse instante, 27 ficaram sem quadro; pedindo de novo no `did-navigate`, nenhuma.
+- **Lista de `<select>`.** Vem numa textura à parte, sem a posição dela, e é descartada. O Chromium sem janela também não a mostra.
+- **`prompt()`.** O Electron não o tem e lança erro; `alert` e `confirm` passam pela caixa do app.
+- **Windows.** Continua com a página pintada por imagem; não medido.
+
 ## Assistente próprio junto com o do Hangar (30/12/2026)
 
 - **Caso.** Uma página que só dá outra cara ao Assistente do Hangar, lendo as pendências e respondendo pela API dele, ficava
@@ -717,6 +864,23 @@ fica num armazenamento próprio a partir do macOS 14; antes, é o mesmo do paine
 - **Exclusão pela Apple** sempre que a conta não tem senha e o aparelho tem a Apple: o código por e-mail dependeria do repasse dela.
 - **Sem prova ainda.** Em aparelho: tudo. Antes do build de loja, Sign in with Apple precisa estar ligado no App ID, e
   `hangar.dev.br` registrado na Apple como remetente, senão os códigos não chegam a quem escondeu o e-mail.
+
+## App fechava na lista de sessões (31/12/2026)
+
+- **Queda.** iPhone, versão 0.1.4 (build 19), `SIGSEGV` na rota `/`, ao fechar uma sessão pela lista (relato do dono).
+- **Medido.** Os 13 primeiros quadros do app são os da [queda de 28/12](#app-fechava-na-conversa-com-a-lista-animando-por-baixo-28122026),
+  todos deslocados em `0xbda0`.
+- **Deduzido.** É o mesmo caminho em outro binário, `UIManager::animationTick` até o `Remove` sem pai: os símbolos do build 19 não foram
+  baixados. Fechar uma sessão que trabalha ou espera a pessoa tira a linha e armava a animação no mesmo desenho.
+- **O que faltava.** A correção de 28/12 só calava a lista coberta. À vista, ela seguia armando o `LayoutAnimation`.
+- **Agora.** O `LayoutAnimation` saiu do app. A célula da lista (`ListCell`) usa o Reanimated, com os mesmos 220 ms: a linha que muda de
+  seção, ou de grupo que abre, surge no lugar novo e as outras deslizam. Como a animação é da célula, e não do app, a lista coberta também a usa.
+- **Dois cuidados, lidos no código do React Native e do Reanimated 4.6.** A seção leva `key`: sem ela a chave da linha sai da posição da
+  seção, e uma seção nova no topo remontava a lista inteira. E o `layout` fica sempre na célula: ligado só na hora, chega depois de o
+  Android calcular a mudança; tirado no meio do movimento, a animação em curso leva a linha de volta ao destino antigo.
+- **O que muda à vista.** As linhas também deslizam ao digitar na busca e quando uma de cima muda de altura. A linha que sai some na hora, sem esmaecer: animar a saída seguraria a remoção no lado nativo, que é onde a queda acontece.
+- **`native-9` mantido.** Só JavaScript, vai na OTA.
+- **Não provado.** A queda não foi reproduzida, e o movimento novo não foi visto em aparelho.
 
 ## App fechava na conversa com a lista animando por baixo (28/12/2026)
 
@@ -779,6 +943,18 @@ Medido no Linux, numa tela virtual com servidor de demonstração, 3 vezes cada,
   causa do redesenho constante: o cartão da máquina, a idade dos cartões, a releitura do uso a cada 60 s, o nome das etiquetas e a nova
   tentativa depois de uma falha. Uma vez por segundo é o que a Central já fazia com a animação pausada.
 - **O menu do campo não recorta os logos** (`mark_cover`): na Central ele é adiado e já sai por cima de tudo.
+
+## Aviso acima da caixa empurrava o campo no celular (31/12/2026)
+
+Print do dono: teclado aberto, "Recarregar agora" e uma resposta sugerida, e a caixa saía da doca por cima da linha de status, sem os botões.
+A `ComposerBox` calculava o piso e o teto do campo com a doca inteira, sem descontar o aviso. No Yoga, com as medidas do print (317 pt de área,
+aviso de 72, sugestão de 95 e texto de 136), a caixa passava 34 pt da doca e os botões ficavam 53 pt fora dela; descontado o aviso, zero nos dois.
+
+- A doca cresce até 72 pt pelo aviso, e a conversa fica com ao menos 44 pt; aviso mais alto que a sobra rola, com ao menos um alvo de
+  toque à vista. Abaixo de 200 pt de área (celular deitado com teclado) a caixa vem primeiro, e o aviso pode sumir até o teclado fechar.
+- **Limite.** No último minuto do ditado, com aviso e teclado aberto, a caixa ainda pode passar da doca.
+- No aperto, o campo guarda duas linhas antes de o trecho de cima passar de um alvo de toque.
+- A faixa dos mods fica fora de `notices`: ela já encolhe sozinha.
 
 ## Teclado do celular fecha ao arrastar (26/12/2026)
 
@@ -1132,6 +1308,11 @@ mandar dados estruturados (app, tipo de busca, datas, contagens) e escrever as f
 desktop nativo e no Expo, para um texto que fica ao lado de mensagens que não se traduzem. Se o Assistente passar a
 falar outro idioma, as linhas acompanham pelo servidor.
 
+**Voz ao vivo (31/12/2026).** O que foi feito (`done`), a ação em curso (`doing`) e o aviso do que ela disse e não fez
+(`unfulfilled`) seguem a mesma exceção, inclusive os dois botões do aviso. A frase nasce no servidor, junto da ferramenta que
+agiu ("Fechou a sessão teste"), e o botão combina com ela ("Fechar agora", "Deixar aberta"). A voz é o Assistente falando
+português, e a frase fica ao lado da fala dele, que também não se traduz. O título do aviso e os rótulos em volta são chaves.
+
 ## Configurações do Expo: a regra das listas agrupadas sai (16/12/2026)
 
 No redesenho de Configurações › Memória, o mock do celular trouxe duas versões lado a lado: a que seguia a regra
@@ -1345,7 +1526,26 @@ Medido no Linux, numa tela virtual com servidor de demonstração e conversa de 
   antigas e troca de id. A âncora antiga ia para o começo da página nova. Agora ela segue a linha que tem a chamada antiga e conta do
   fim dela, porque o grupo aberto cresce para cima. Com o grupo aberto, a tela ficou no mesmo pixel.
 - **Sobra um deslize de 28 px** quando a página corta entre uma chamada e o resultado dela com o grupo fechado: duas linhas viram uma.
-- **Ficou de fora:** pedir só o pedaço novo (`before=`), como o celular faz.
+- **Ficou de fora:** pedir só o pedaço novo (`before=`), como o celular faz. Entrou em 01/01/2027, na
+  [entrada seguinte](#página-anterior-da-conversa-no-nativo-01012027).
+
+## Página anterior da conversa no nativo (01/01/2027)
+
+O dono viu a conversa "carregando o tempo todo", com 5.200 eventos na tela. Cada página pedia de novo a janela inteira, e a mesma subida
+emendava a página seguinte, nos estilos Etapas e Clássico.
+
+Medido no Linux, build de desenvolvimento, app isolado e uma conversa real de 565 MB, uma vez cada: 17 s subindo pela roda quase sem parar,
+depois cinco subidas separadas por 3,5 s. Os tamanhos são os do corpo já descompactado, pelo `HANGAR_NATIVE_OPEN_TRACE`:
+
+| Cena | Pedidos | Baixado |
+|---|--:|--:|
+| 17 s subindo | 9 → 3 | 66,7 MB → 4,7 MB |
+| Total, com as cinco subidas | 16 → 8 | 160,0 MB → 10,2 MB |
+
+- **A página entra por `Chat::prepend_page`**, sem refazer os eventos que já estão na tela: o `merge_history` clona e reaplica a conversa toda.
+- **A pausa se conta entre pedidos de subir, não entre quadros.** O deslize de um giro dura mais que a pausa, e contando quadros quem sobe
+  devagar chegava ao topo sem receber mais nada.
+- **Fica de fora** a prévia da aba, que ainda pede a janela inteira (`fetch_older_preview`).
 
 ## Lista da conversa no nativo sem folga no fim (02/12/2026)
 
@@ -3241,6 +3441,14 @@ Decisão:
 - **Regra.** Folha `auto` com `View` comum e `SheetScroll` (até 60% da altura) na lista; o filtro troca de conteúdo na
   mesma folha. `NativeTabs.Trigger.Badge` com texto aparece mesmo com `hidden`: sem valor, o selo não é montado.
 
+## Folha rolável sem rolagem dentro (01/01/2027)
+
+- **Caso.** No Android com três botões, "Convidar para parear" ficava embaixo da barra do sistema, e a folha não rolava.
+- **Causa.** Com `scrollable`, a true-sheet 3.11 procura uma `ScrollView` no conteúdo e põe nela a margem da barra e a do teclado
+  (`setupScrollable`, em `TrueSheetContentView.kt`). Sem nenhuma, sai calada. Cinco folhas tinham `View` comum: convite e aceite de par,
+  pessoas na sessão, convites da empresa e convite no login.
+- **Sem prova ainda.** Em aparelho: a rolagem até o último botão, com e sem o teclado aberto.
+
 ## Folha do app só desmonta depois de sair (22/12/2026)
 
 - **Caso.** Em Custos, tocar em "1 dia" mudava o relatório, mas a folha continuava aberta marcando "30 dias" até ser arrastada.
@@ -3807,6 +4015,18 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   Pelos transcripts de três dias, só 39% dos instantes no meio de um trabalho têm algum texto nos últimos 40 eventos (60% em 80, 78% em 200).
 - **Sem prova ainda.** A abertura no 4G.
 
+## Conversa piscava ao abrir no Android (31/12/2026)
+
+- **Caso.** Vídeo do dono, 120 quadros por segundo: por 0,7 s depois de abrir, a conversa saltou 44 pt e voltou três vezes, e num quadro as
+  mensagens antigas apareceram sobrepostas. Noutra conversa, quatro quadros mostraram mensagens antigas ou espaço vazio.
+- **Salto.** 44 pt é a altura da linha "Carregando histórico", que entrava no topo a cada página e saía depois. O lugar dela agora fica
+  enquanto há histórico por carregar.
+- **Sobreposição.** As mensagens entram acima sem medida, com a lista no fim. O `@legendapp/list` corrigiu isso para listas presas ao fim na 3.9.2
+  (#597), e o cabeçalho que muda de altura na 3.10.0 (#607); o app estava na 3.7.3.
+- **Âncora explícita.** A 3.10.0 passou a segurar a última linha à vista nas listas presas ao fim. Lendo longe do fim, um grupo de ferramentas
+  aberto subiria e sairia do lugar; por isso a conversa passa `anchor: 'start'`.
+- **Sem prova ainda.** A causa da sobreposição vem do vídeo e das notas da biblioteca. O resultado não foi visto em aparelho.
+
 ## Conversa que abre com o servidor reiniciando (29/12/2026)
 
 - **Relato.** A conversa abriu com "fetch failed: UnexpectedException: Um erro de TLS…" e "Tentar novamente". O diário mostra o servidor
@@ -3941,6 +4161,26 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **O desktop nativo não tem este recurso.**
 - **Falha de disco** vai ao diário como `chat.tail_failed`, com a operação e o nome do erro, sem caminho nem texto.
 
+## Painel lateral pelo estado do trabalho (31/12/2026)
+
+- **Caso.** A aba Contexto empilhava cartões de mesmo peso: uso, repositórios, telas, subagente e uma grade de atalhos, com as abas em duas
+  linhas. O dono apontou telas vazias, dois repositórios sem motivo aparente e falta de hierarquia.
+- **Como se escolheu.** Três tentativas em HTML foram reprovadas por serem chapadas. Dois agentes desenharam versões separadas, com dados reais, e
+  ele escolheu peça por peça, sem saber de quem era cada uma. O mock aprovado é a soma das escolhas.
+- **O que saiu.** Lista de arquivos alterados (a pedido dele; o Git continua a um clique), seção de telas vazia e o rodapé "Claude · servidor".
+- **O que mudou de lugar.** Atalhos, para uma barra fixa de cinco posições e o menu "Ações", agrupado por onde cada um roda. A principal segue o
+  trabalho: com ticket, o atalho que cita o projeto dele; sem, Rodar. Limites, conta e custo, para a seção do contexto.
+- **Descartado.** Barra de ícones sem nome e barra em duas linhas, mostradas lado a lado.
+- **Leitura da revisão.** O detalhe vem de `/api/reviews/branch`, a cada 90 s, a cada 20 s com checks rodando e no fim do turno, só com o painel à
+  vista. A resposta também atualiza o chip do rodapé da conversa.
+- **"N novos".** `git/repos` passou a mandar `untracked`. Servidor anterior não manda, e a linha mostra a branch no lugar.
+- **"N à frente", não "N a enviar".** O `ahead` do servidor conta contra a base, não contra o remoto: branch já publicada também tem.
+- **Sem contagem, sem veredito.** Sessão que só manda pasta e branch (par de fora, servidor que ainda não leu) mostra as duas e o estado dela;
+  "Sem alterações" e "Pasta sem repositório Git" só depois de uma leitura. Revisão e contas são do dono: convidado não as pede.
+- **Botão do kit dilui a cor de repouso** (`ButtonCustomVariant`): fundo cheio num botão personalizado pede `.bg()` por cima.
+- **Prints do mock fora do repositório.** Eles têm dados de trabalho reais; `desktop-native/mocks/side-panel/` guarda a galeria, com dados inventados.
+- **Sem prova ainda.** Cliques, teclado, chamada de voz com a barra embaixo e Windows.
+
 ## Rodapé de uma linha e o "+" na caixa de mensagem (31/12/2026)
 
 - **Caso.** O rodapé juntava até onze itens, em duas linhas na janela estreita, e a marca do alerta de plugin cobria os últimos. O dono pediu
@@ -3968,9 +4208,29 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Descartado.** Dar borda a cada parte (mais caixas, o defeito de origem) e uma cor por tipo de trabalho (compete com a resposta).
 - **Bloco sem depender das vizinhas na altura.** O respiro interno é constante em todas as linhas; o de fora, depois do bloco, entra na
   assinatura da linha (`after_card`). Medir pela vizinha deixaria a altura velha quando ela chegasse depois.
-- **Encaixe da faixa.** Não encaixa com o grupo na mesma linha, com o painel "Na fila" aberto entre as duas nem com transparência, em que
-  apareceria através da caixa.
+- **Encaixe da faixa.** Não encaixa com o grupo na mesma linha nem com transparência, em que apareceria através da caixa. O painel "Na fila"
+  fica acima da faixa, nunca entre ela e a caixa: aberto no meio, ele a soltava a cada mensagem que esperava a vez. Com os recados das
+  filhas agrupados na pílula, eles também não abrem o painel; aparecem com a entrega parada, com um comando recusado por haver fila e na
+  prévia da aba, que não tem a pílula.
 - **Sem prova ainda.** Clique e ponteiro, fundo com imagem e os visuais Chips, Claude Desktop e Árvore não foram vistos no app.
+
+## Estilo Etapas na conversa do computador (01/01/2027)
+
+- **Pedido.** O dono quer menos estilos de conversa e um padrão mais bonito e legível para quem não programa. O Etapas entrou ao lado dos
+  outros, sem mudar quem já escolheu um; a retirada dos demais fica para depois do uso dele. O Terminal não muda.
+- **Como se escolheu.** Ele montou a conversa peça por peça num protótipo e aprovou o resultado no app, com vídeo sobre conversas reais.
+- **A estrutura é a do Claude e da Árvore.** A primeira versão trocou "Pensou N×" por "Trabalhou por X" e tirou as abas e o "Copiar
+  raciocínio". Ele reprovou: a contagem diz quanto o agente pensou. Bloco sem pensamento é que mostra a duração no título.
+- **Resultado em campos.** JSON vira campos com nome, também quando o comando escreve texto antes ou depois dele (`exit=0`). O original
+  fica em "Ver dados originais", porque a conversão omite campo vazio e corta lista longa.
+- **Descartado.** Mostrar a primeira linha do script como nome da etapa: não diz nada a quem não programa.
+- **Só no computador.** O celular ficou de fora a pedido dele.
+- **Padrão da instalação nova e dos temas Claro, Dark, Clássico e Neutro.** O dono pediu logo depois do merge, sem mexer em quem já tem tema.
+  Claro e Dark ligam pelo `settings` do tema; Clássico e Neutro, pelo padrão da Aparência. Vale ao escolher o tema. O estilo gravado fica, e
+  arquivo sem o campo ou instalação antiga sem arquivo continua no Clássico (`tool_look_before_steps`). Os outros temas seguem com o deles.
+- **Codex.** O servidor só reconhece o comando e o patch escritos entre aspas duplas dentro da chamada. Nos outros formatos chega só o código: o
+  Etapas mostra "Rodou um script" e tira dele o nome dos arquivos, mas a contagem de linhas pode faltar.
+- **Sem prova ainda.** Cartão da lista de tarefas, pensamento aberto por padrão, o texto copiado e Windows.
 
 ## Folha única como opção, e paleta nova do Claro (30/12/2026)
 
@@ -3985,3 +4245,119 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
   atrás, então na folha ele é opaco.
 - **Cantos da folha.** O GPUI só recorta em retângulo: `chrome::sheet_edge` cobre as pontas com a cor da moldura.
 - **Fora desta entrega.** O interior da conversa e o app do celular.
+
+## Quadro do Assistente (31/12/2026)
+
+A página do Assistente abria na conversa, e o que esperava a pessoa ficava numa gaveta. O dono aprovou o quadro: personagem com
+balão no meio, peças dos lados, cor, fundo e ordem escolhidos por ele. A aparência mora na máquina dona (`look.json`).
+
+**Cor.** O quadro pode ser claro num app escuro, e o contraste do texto é garantido por `Colors::of`, não pelo tema. Copiar linhas,
+detalhe e rascunho da gaveta com cores por parâmetro daria duas versões de cada uma; por isso a troca fica nos tokens, presa ao
+desenho do quadro (`with_page` desfaz ao sair, também em erro). O limite é o kit: `Button` resolve a cor no desenho, quando a troca
+já acabou, e aí entram `page_button` e `page_off`; o campo de texto ganhou `colors` na cópia do kit, usado por `page_field`.
+
+**Personagem.** A respiração, a 15 quadros por segundo, redesenhava a página inteira e, com ela, a janela. A página virou área
+guardada e a raiz pinta só o personagem. Fora da vista ele não pede quadro.
+
+**Gravação.** O `PATCH` exige o `rev` lido e leva a lista inteira de peças. Dois toques seguidos com o mesmo `rev` dariam 409 no
+segundo; a fila manda um e usa o `rev` da resposta. Ela guarda a intenção, e não a lista: reenviar a lista de antes do 409 apagava o
+que outro aparelho tinha acabado de mudar. Em `look_changed` ela relê e tenta a mesma mudança uma vez; na segunda recusa,
+avisa.
+
+**Dona fora do ar.** Na abertura do app, a máquina que não responde nunca chega a ser escolhida como dona, e o botão do Assistente
+sumia. A última aparência guardada diz qual era ela. Quando essa máquina responde com o Assistente desligado, a cópia é apagada.
+
+**Arraste.** A GPUI não gira nem escala uma `div`: a peça no ar fica 3% mais larga, com sombra e borda na cor escolhida, no lugar da
+inclinação do mock.
+
+**Orbe da chamada.** A regra anterior mandava usar a pílula em qualquer página. No quadro o personagem dá o lugar, e a orbe encolhe
+para as palavras caberem embaixo dela (`Seat::Board`).
+
+## Orbe da voz (31/12/2026)
+
+O dono pediu algo mais bonito que o cartão da voz e aprovou em vídeo a orbe: os três arcos da marca feitos de 104 pontos, com uma forma
+por estado. No computador, dois lugares com encaixe no mais perto.
+
+- **Por que o lugar é cedido, e não flutuante.** Por cima da lista ou do painel, ela cobriria a sessão ou o arquivo que a pessoa lê.
+  Cada lugar cede 212 px, 256 px com os botões do aviso lado a lado ou 296 px com um embaixo do outro, quando a largura não dá para
+  os dois ("Interromper agora" e "Deixar trabalhando" em 300 px). Com menos de 560 px de janela não sobra altura útil, e a pílula fica.
+- **Por que na raiz.** As áreas da janela são guardadas entre quadros. Pintada dentro de uma, cada quadro da animação a redesenharia
+  inteira, e a viagem não atravessaria a janela.
+- **Formas ponto a ponto.** Toda forma tem os mesmos 104 pontos, e a troca liga o ponto N de uma ao N da outra em 380 ms.
+- **O brilho é sombra desfocada** no nativo: o GPUI não tem gradiente radial.
+- **Ação rápida.** A luz leva 0,55 s até a linha. O "certo" espera por ela, mesmo que a sessão já tenha saído da lista.
+- **Movimento reduzido.** A forma troca sem viagem, luz nem ondulação; a linha da sessão ainda acende.
+- **Página do assistente próprio.** Recados da página: `{"type":"voice","action":"start"|"stop"|"mute"|"unmute"}`,
+  `{"type":"voice","action":"resolve","run":true|false}`, que responde ao último aviso que ela recebeu, e
+  `{"type":"voice","action":"orb","rect":[x,y,largura,altura]|null}`, em px da página, com lado de 8 a 1024. O app responde pelo evento
+  `hangar-assistant`: `{"type":"voice","state","text","level"}`, com `state` = `off`, `connecting`, `idle`, `listening`, `thinking`,
+  `speaking`, `acting`, `done`, `unfulfilled`, `muted`, `paused` ou `error`, `text` ou `null`, e `level` de 0 a 1. Em `unfulfilled` vêm
+  também `action`, o rótulo de fazer agora ou `null` quando não dá, e `dismiss`, o de deixar como está.
+- **Falha de uma ação.** Ela não encerra a chamada. O servidor limpa a dele na fala seguinte, e o app faz o mesmo com a sua (ajuste
+  que não salvou): sem isso a orbe ficava no "!" até o fim.
+- **Prova.** No Linux, o app aberto numa chamada de verdade: estados, luz, mudo, arraste entre os dois lugares e encerrar. Sem prova no
+  Windows, no macOS e num celular de verdade.
+
+## Peças do Assistente no celular (31/12/2026)
+
+O dono aprovou em vídeo a tela do Assistente montada por peças, com personagem, cor e ordem de cada pessoa. A aparência mora na máquina do
+Assistente (`/api/assistant/look`) e vale em todos os aparelhos.
+
+- **A mesma linha em dois lugares.** A folha "Esperando você" e a peça "Precisa de você" usam as mesmas linhas e a mesma leitura
+  (`usePendingInbox`). Na folha elas seguem o tema do app; na peça, a cor escolhida. Por isso a cor passa pela paleta, e não por token.
+- **Toques em fila.** Cada mudança aparece na hora e grava uma por vez. Com 409 `look_changed`, o app relê e repete a mesma mudança sobre a
+  aparência nova, uma vez; a mudança é uma função da aparência, e não a lista pronta, para não desfazer a do outro aparelho. Depois de uma falha, ou com a
+  aparência só do disco, a máquina é lida antes de qualquer gravação. O "Tentar de novo" não refaz a escolha que outra do mesmo campo já trocou, e o
+  "Voltar ao padrão" ou a peça movida se refazem por baixo do que veio depois. Cada mudança guarda o que a pessoa via no campo: se a máquina traz
+  outro valor ali, foi outro aparelho, e a mudança daqui sai da fila com o aviso dela. O que foi enviado sem resposta fica guardado por campo até a
+  máquina ser lida, e não conta como de outro aparelho. O lugar se compara pela ordem entre as peças, nunca pelo índice: outra peça movida lá não derruba a mudança desta.
+  O que veio depois e se refaz junto passa pela mesma conferência, e a escolha de outro aparelho não volta atrás. O Desfazer sem resposta não diz o que
+  deixou: na leitura seguinte vale a escolha mais nova da pessoa. O "Voltar ao padrão" que gravou sem resposta oferece o Desfazer ao ser repetido.
+- **Releitura automática que falha não avisa, nos dois apps.** Com a aparência, os itens da peça ou a conversa já na tela, a falha vai só ao diário (o do
+  `apiFetch` no celular, o `native.log` no computador), nada sai da tela e a falha de gravação à vista continua. O aviso com "Tentar de novo" é da primeira
+  leitura, sem nada para mostrar, e do que a pessoa pediu, inclusive o toque que esperava a leitura. Máquina do Assistente fora do ar continua dita na tela.
+- **A Agenda de ontem não passa pela de hoje.** A releitura que falha mantém os compromissos sem aviso, como nas outras peças, mas só enquanto o dia lido
+  ainda é hoje na máquina do Assistente: depois a peça volta a "carregando" e, se a leitura falhar, diz o motivo. O `native.log` leva só o status e o
+  código da falha, porque o motivo pode trazer o nome dos compromissos. A versão da máquina fica guardada com a aparência, para a
+  Agenda não piscar na abertura nem aparecer, com a máquina fora do ar, em quem nunca a teve.
+- **Sessão que espera só some pelo que a pessoa fez.** "Precisa de você" esconde a sessão quando a pergunta dela foi respondida, adiada ou tirada
+  neste aparelho, e só enquanto a pergunta e a atividade são as do toque. A hora da pendência fechada não serve: a rodada a fecha bem depois.
+- **Falha sem linha à vista vira aviso do app.** Peça desligada, grupo fechado e folha fechada contam como fora da vista.
+- **Arrastar sem altura guardada.** As peças ficam no fluxo normal da tela, e o arraste só as desloca: o tamanho medido serve para saber onde a
+  peça cai, não para desenhar. Medida que não chega não esconde conteúdo. Só o título pega a peça, para dar para segurar e selecionar texto nas
+  linhas, e a ordem que muda no meio encerra o arraste inteiro: sem isso a rolagem ficava travada.
+- **O balão responde o envio.** Rodada que falhou, ação feita e resposta que é só cartão aparecem nele, e o cartão abre a conversa na mensagem dele.
+  A fala não esconde o resumo depois que a conta do que espera muda.
+- **Máquina do Assistente fora do ar.** Com outra máquina respondendo, a tela diz que falta a dona e mostra a última aparência, em vez de
+  oferecer ligar o Assistente na outra.
+- **Voltar é das peças.** A conversa aberta por elas é a mesma rota: o `usePreventRemove` segura o gesto do iOS e o voltar do Android. O toque na
+  notificação abre direto na conversa (`?talk=1`).
+- **Cor livre em três faixas horizontais.** Um quadro de cor pede arraste na vertical, que dentro da folha briga com rolar e fechar.
+- **Por OTA.** Tudo com o que o binário já tem (gesture-handler, Reanimated, SVG e expo-image): nenhuma dependência nova.
+- **Cabeçalho de uma linha de botões.** Nas peças, as configurações viram ícone e a linha de baixo diz só a máquina e a rodada: em duas linhas de botões
+  o personagem descia para o meio da tela.
+- **Máquina sem resposta não é "nada precisa de você".** Com uma delas em erro, a peça vazia diz que não dá para saber.
+- **Prova.** Emulador Android, com servidor de teste: troca de personagem e de cor, arraste, menu de mover, imagem de fundo, arquivo quebrado e leitura que
+  falhou. **Não visto no iPhone**, nem o teclado com um campo aberto dentro da peça, nem a leitura de tela.
+
+## Vídeo e antes e depois no celular (01/01/2027)
+
+Relatos do dono no mesmo dia, com vídeo do aparelho (Android).
+
+- **A tela apagava com o vídeo tocando.** O `expo-video` 57.0.5 marca "tela acesa" só nas vistas que existem quando o vídeo começa a tocar
+  (`VideoManager.applyKeepAwake`). A da tela cheia nasce com ele tocando. `keepScreenOn` desliga e liga a propriedade no primeiro
+  quadro de cada vista, e a marca é refeita. Medido num emulador com a tela em 15 s: sem isso apagou antes de 12 s; com isso,
+  acesa aos 36 s.
+- **As barras do Android ficavam na tela cheia.** O Modal do React Native copia as barras da janela do app só ao abrir, e a ordem de esconder
+  vinha depois e só para a de cima. Com o visor já num Modal, nem a ordem antes resolveria: quem manda nas barras é a janela em foco. Visor e
+  tela cheia passaram para uma camada da janela do app, e o `react-native-edge-to-edge` esconde as duas. As margens também passam a
+  ser as da tela deitada.
+- **Zoom.** A pinça corre contra o toque (`Gesture.Race`): uma pinça rápida contava como toque e trazia os controles de volta. O arrasto
+  de um dedo só liga com zoom.
+- **Cortina do antes e depois.** A página diz onde está cada cortina (`ui/compare-stages`), e o app pega o dedo no primeiro toque na
+  linha. Segurar a rolagem por aviso da página foi testado e perdia nos arrastos rápidos e inclinados. Fora da linha, o dedo que desce rola a
+  conversa.
+- **Lado a lado é o padrão no toque** (`pointer: coarse`) e até 480 px de largura, para a altura que o servidor mede ser a do celular, com um botão por página. A escolha fica no aparelho (`compareMode.ts`) e vale para
+  todas as páginas e para a tela cheia; ela vai no documento, porque aplicada depois de carregar mudava a altura do cartão. Página publicada antes desta mudança continua como foi gravada.
+- **Prova.** Emulador Android 15 com botões de navegação: pinça, arrasto com zoom, barras, voltar, tela acesa, seis arrastos
+  inclinados na cortina e a escolha ao expandir. **Não visto no iPhone.**

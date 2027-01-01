@@ -28,6 +28,8 @@ hangar-video = { path = "../crates/hangar-video" }
 # Os campos de abertura que a tarefa agendada guarda: a mesma lista que o servidor confere.
 hangar-session-open-fields = { path = "../crates/hangar-session-open-fields" }
 hangar-themes = { path = "../crates/hangar-themes" }
+# A aparência do Assistente: os tipos e a conta das cores do servidor, sem a parte de disco e imagens dele.
+hangar-assistant-look = { path = "../crates/hangar-assistant-look", default-features = false }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.151"
 futures = "=0.3.34"
@@ -84,6 +86,8 @@ fontconfig-parser = { version = "=0.5.8", default-features = false }
 aes = "=0.8.4"
 cbc = { version = "=0.1.2", features = ["block-padding"] }
 gpui_renderer_wgpu = "=0.3.0"
+# Abre o pacote do navegador do assistente próprio, com o bit de execução dele; a mesma versão do `hangar-themes`.
+zip = { version = "=8.6.0", default-features = false, features = ["deflate"] }
 # Ícone na bandeja (StatusNotifierItem) sobre o zbus que o notify-rust já traz. Sem a feature padrão `tokio`: ela
 # trocaria o executor do zbus para todos os usuários dele.
 ksni = { version = "=0.3.6", default-features = false, features = ["async-io", "blocking"] }

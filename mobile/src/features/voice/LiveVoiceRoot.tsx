@@ -1,17 +1,11 @@
 import { useEffect } from 'react';
-import { AppState, View } from 'react-native';
+import { AppState } from 'react-native';
 import { useGlobalSearchParams, useRouter, useSegments } from 'expo-router';
-import { useShallow } from 'zustand/shallow';
 import { useServers } from '../../stores/servers';
-import { LiveVoiceButton } from './LiveVoiceButton';
-import { LiveVoiceSheet, type LiveVoiceLevels } from './LiveVoiceSheet';
+import { LiveVoiceSheet } from './LiveVoiceSheet';
 import { useLiveVoice, type LiveVoiceDestination } from './liveVoiceStore';
-import { WorkingMarkPaused } from '../../ui/WorkingMark';
-
-const levels: LiveVoiceLevels = {
-  get: () => useLiveVoice.getState().view.levels,
-  subscribe: listener => useLiveVoice.subscribe(listener),
-};
+import { useCallView, voiceLevels } from './voiceLevels';
+import { VoiceOrbDirector } from './VoiceOrbDirector';
 
 const first = (value: string | string[] | undefined) => Array.isArray(value) ? value[0] : value;
 
@@ -22,8 +16,7 @@ export function LiveVoiceRoot() {
   const params = useGlobalSearchParams<{ server?: string | string[]; name?: string | string[] }>();
   const servers = useServers(state => state.servers);
   const open = useLiveVoice(state => state.open);
-  // Sem os níveis: eles mudam 10 vezes por segundo e só as barras os leem.
-  const view = useLiveVoice(useShallow(state => { const { levels: _, ...rest } = state.view; return rest; }));
+  const view = useCallView();
   const server = useLiveVoice(state => state.server);
   const serverId = first(params.server);
   const name = first(params.name);
@@ -64,24 +57,16 @@ export function LiveVoiceRoot() {
   useEffect(() => { useLiveVoice.getState().reconcileServers(); }, [servers]);
 
   const store = useLiveVoice.getState();
-  // A tela inicial, a lista e a conversa já têm o botão no topo; nas outras a chamada aberta precisa de um caminho de volta.
-  const topBarRoute = segments.length === 0 || chatRoute;
-  const hasCall = view.phase === 'connecting' || view.phase === 'live' || !!view.error;
   return <>
-    {!topBarRoute && !open && hasCall ? <View pointerEvents="box-none" style={{ position: 'absolute', right: 16, bottom: 32 }}>
-      {/* Os painéis da sessão sobem como folha nativa por cima da raiz e cobrem o botão. */}
-      <WorkingMarkPaused.Provider value={sessionRoute && !chatRoute}>
-        <LiveVoiceButton phase={view.phase} muted={view.muted} error={!!view.error} visible
-          onPress={() => useLiveVoice.setState({ open: true })} />
-      </WorkingMarkPaused.Provider>
-    </View> : null}
-    <LiveVoiceSheet open={open} view={view} levels={levels} serverId={server?.id ?? null}
+    <VoiceOrbDirector />
+    <LiveVoiceSheet open={open} view={view} levels={voiceLevels} serverId={server?.id ?? null}
       servers={servers.filter(s => !s.invite && !s.inviteEnded && !s.removed && !s.disabled && !!s.token)}
       onSelectServer={store.selectServer} onDismiss={store.dismiss}
       onStart={() => { void store.start(); }} onStop={() => { void store.stop(); }} onToggleMute={store.toggleMute}
       onToggleSpeechPause={store.toggleSpeechPause}
       onMode={store.setMode} onRetry={() => { void store.retry(); }}
       onSaveSettings={next => { void store.saveSettings(next); }} onSettingsOpen={store.openSettings}
-      onForgetMemory={id => { void store.forgetMemory(id); }} />
+      onForgetMemory={id => { void store.forgetMemory(id); }} onOpenMemory={store.openMemory} onGoogleSignIn={store.signInGoogle} onGoogleTerms={store.openGoogleTerms}
+      onUnfulfilled={store.resolveUnfulfilled} />
   </>;
 }

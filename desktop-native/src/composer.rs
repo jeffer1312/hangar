@@ -42,10 +42,13 @@ impl InputHistory {
         self.edits.retain(|id, _| Some(*id) == self.position || self.entries.iter().any(|(entry, _)| entry == id));
     }
 
+    /// Nada que venha desta conversa muda mais o histórico.
+    pub fn seed_complete(&self, source: &str) -> bool { matches!(&self.seeded, SeedState::Complete(seen) if seen == source) }
+
     /// Semeia o histórico com as mensagens do usuário já carregadas da conversa, sem duplicar envios locais nem
     /// perder rascunho ou edição em curso.
     pub fn seed(&mut self, source: &str, prior: &[String], complete: bool) {
-        if source.is_empty() || matches!(&self.seeded, SeedState::Complete(seen) if seen == source) { return; }
+        if source.is_empty() || self.seed_complete(source) { return; }
         let same_partial_with_entries = matches!(&self.seeded, SeedState::Partial { source: seen, had_entries: true } if seen == source);
         // Transcript novo da mesma sessão (recriada com o nome, /clear) é mais recente que tudo o que já estava.
         let newer_source = matches!(&self.seeded, SeedState::Partial { source: seen, .. } | SeedState::Complete(seen) if seen != source);

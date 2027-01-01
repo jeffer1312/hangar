@@ -1011,7 +1011,7 @@ pub(super) fn renamed_path(path: &str, old: &str, new: &str, windows: bool) -> O
     Some(format!("{new}{sep}{}", &rest[1..]))
 }
 
-fn is_image(path: &str) -> bool {
+pub(super) fn is_image(path: &str) -> bool {
     let extension = std::path::Path::new(path).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp")
 }

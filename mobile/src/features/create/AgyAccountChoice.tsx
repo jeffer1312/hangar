@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react';
 import { Text } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { AntigravityAccount } from '@hangar/core';
@@ -6,12 +5,11 @@ import { antigravityAccountLabel, antigravityLoginText } from '../accounts/antig
 import type { PillAction } from './QuietPill';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-/** As linhas do menu "Conta do Google": as mesmas na criação de sessão e na animação da novidade. */
-export function antigravityAccountActions(accounts: readonly AntigravityAccount[], selected: string,
-  leading?: (account: AntigravityAccount) => ReactNode): PillAction[] {
+/** As contas do Google como linhas de menu, para a animação da novidade. */
+export function antigravityAccountActions(accounts: readonly AntigravityAccount[], selected: string): PillAction[] {
   return accounts.map((account) => ({
     id: account.id, title: antigravityAccountLabel(account), state: account.id === selected ? 'on' : 'off',
-    leading: leading?.(account), subtitle: antigravityLoginText(account.logado),
+    subtitle: antigravityLoginText(account.logado),
   }));
 }
 

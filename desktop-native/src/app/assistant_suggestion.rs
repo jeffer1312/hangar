@@ -2,6 +2,7 @@
 //! parte, o Iniciar que cria a sessão direto, o Mandar e o descarte com Desfazer. A lógica pura repete a do
 //! `assistantSuggestion.ts` do core, que o celular usa.
 use super::*;
+use super::board::{Weight, page_button, page_off};
 use super::feed::logo_image;
 use super::pending::since;
 use super::super::controls::effort_label;
@@ -1024,10 +1025,10 @@ impl Hangar {
         let divider = dismissable.then(|| div().flex_none().mx(px(4.)).w(px(1.)).h(px(16.)).bg(theme::border_strong()));
         let (label, icon) = if send { (tr_shared("assistant_suggest_send", &[]), IconName::ArrowRight) } else { (tr("assistant_start"), IconName::Zap) };
         let go = if flash {
-            Button::new(SharedString::from(format!("{place}-go"))).small().primary().icon(IconName::Check).label(label)
+            page_button(Button::new(SharedString::from(format!("{place}-go"))).small().primary().icon(IconName::Check).label(label), Weight::Full, cx)
         } else {
             let card = id.clone();
-            Button::new(SharedString::from(format!("{place}-go"))).small().primary().icon(icon).label(label).loading(busy).disabled(busy)
+            page_off(page_button(Button::new(SharedString::from(format!("{place}-go"))).small().primary().icon(icon).label(label), Weight::Full, cx), busy).loading(busy)
                 .when(focused, |el| el.child(div().ml(px(2.)).px(px(5.)).rounded(px(5.)).bg(theme::on_accent().opacity(0.12)).font_family(theme::MONO).text_size(px(11.)).child("↵")))
                 .on_click(cx.listener(move |this, _, window, cx| this.suggestion_go(&card, window, cx)))
         };
@@ -1039,7 +1040,8 @@ impl Hangar {
         let undo = self.assistant.suggest.undo.as_ref()?;
         let button = Button::new("assistant-undo-button").on_click(cx.listener(|this, _, _, cx| this.restore_suggestion(cx)));
         let toast = undo_toast(&format!("assistant-undo-{}", undo.seq), undo_text(&undo.cards), button, cx);
-        Some(div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center().child(toast).into_any_element())
+        Some(div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center()
+            .child(div().relative().child(self.mark_cover(panes::Area::Assistant)).child(toast)).into_any_element())
     }
 
     // ------------------------------------------------------------------------------------------------- menu
@@ -1830,7 +1832,7 @@ impl Hangar {
             Settle::Unmarked(created, error) => {
                 self.assistant.suggest.created.insert(id.to_owned(), created);
                 self.assistant.card_errors.insert(id.to_owned(), error);
-                self.load_assistant_messages(cx);
+                self.load_assistant_messages(false, cx);
             }
             Settle::Failed(error) => { self.assistant.card_errors.insert(id.to_owned(), error); }
         }
@@ -1884,7 +1886,7 @@ impl Hangar {
                         // Volta para o lugar: nada mudou no servidor.
                         this.assistant.suggest.leaving.remove(&id);
                         this.assistant.card_errors.insert(id.clone(), Self::assistant_failure(&error));
-                        if error.code.as_deref() == Some("assistant_card_not_open") { this.load_assistant_messages(cx); }
+                        if error.code.as_deref() == Some("assistant_card_not_open") { this.load_assistant_messages(false, cx); }
                         return;
                     }
                     Ok(Err(error)) => eprintln!("[assistente] resposta ilegível ao descartar o cartão {id}: {error}"),
@@ -1922,7 +1924,7 @@ impl Hangar {
                     Reread::Missing => {
                         this.assistant.suggest.leaving.remove(&id);
                         this.assistant.card_errors.insert(id.clone(), tr("assistant_err_uncertain"));
-                        this.load_assistant_messages(cx);
+                        this.load_assistant_messages(false, cx);
                     }
                 }
                 cx.notify();
@@ -2012,13 +2014,13 @@ impl Hangar {
                         eprintln!("[assistente] resposta ilegível ao restaurar o cartão {card}: {error}");
                         this.assistant.suggest.undo = drop_restored(this.assistant.suggest.undo.take(), card, dismissal);
                         this.settle_restore_notice(card);
-                        this.load_assistant_messages(cx);
+                        this.load_assistant_messages(false, cx);
                     }
                     // Este descarte já não é o atual do cartão: não há o que desfazer, e a conversa relida mostra como ficou.
                     Err(error) if error.code.as_deref() == Some(NOT_DISMISSED) => {
                         this.assistant.suggest.undo = drop_restored(this.assistant.suggest.undo.take(), card, dismissal);
                         this.settle_restore_notice(card);
-                        this.load_assistant_messages(cx);
+                        this.load_assistant_messages(false, cx);
                     }
                     // O que falhou fica no aviso, com a janela reaberta para tentar de novo.
                     Err(error) => {
@@ -2240,7 +2242,7 @@ mod tests {
     fn assistant_suggestion_dismiss_reread_asks_for_the_window_that_holds_the_card() {
         let message = |id: &str, card_id: Option<&str>| hangar_api::assistant::Message { id: id.into(), at: "2026-12-16T12:00:00Z".into(), round: None,
             kind: hangar_api::assistant::MessageKind::Assistant, text: String::new(), card: card_id.map(|c| card(c, task(None, None), CardState::Open, None)),
-            summary: false, attachments: Vec::new(), mentions: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None };
+            summary: false, attachments: Vec::new(), mentions: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None, look_undo: None };
         let list = [message("m1", None), message("m2", Some("t")), message("m3", None)];
         assert_eq!(reread_before(&list, "t").as_deref(), Some("m3"), "as anteriores à seguinte trazem o cartão");
         assert_eq!(reread_before(&list[..2], "t"), None, "o último vem na página mais nova");

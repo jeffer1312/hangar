@@ -8,6 +8,9 @@ use super::device::Remote;
 use serde::Deserialize;
 use std::{collections::BTreeMap, rc::Rc};
 
+mod panel;
+pub(super) use panel::Uncommitted;
+
 /// O chip relê a revisão da branch depois disto; o servidor ainda guarda a resposta por uns segundos.
 const CHIP_TTL: Duration = Duration::from_secs(90);
 
@@ -108,6 +111,22 @@ pub(super) struct Detail {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct BranchReview { pub(super) state: String, host: String, pub(super) branch: String, pub(super) cli: Option<String>, pub(super) summary: Option<Summary>, review: Option<Detail> }
+
+impl BranchReview {
+    /// O resumo do detalhe, mais novo que o avulso.
+    fn best_summary(&self) -> Option<&Summary> { self.review.as_ref().map(|d| &d.summary).or(self.summary.as_ref()) }
+
+    /// O servidor não consegue ler revisões daquele host: título e o que fazer.
+    fn unread_text(&self) -> Option<(String, String)> {
+        let cli = self.cli.as_deref().unwrap_or("gh");
+        match self.state.as_str() {
+            "no_login" => Some((tr("review_no_login_title").replace("{host}", &self.host),
+                tr("review_no_login_hint").replace("{comando}", &format!("{cli} auth login --hostname {}", self.host)))),
+            "cli_missing" => Some((tr("review_cli_missing_title").replace("{cli}", cli), tr("review_cli_missing_hint"))),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -543,20 +562,18 @@ pub(super) fn failure_text(error: &Failure) -> String {
 
 impl ReviewView {
     fn render_state(&self, data: &BranchReview, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let command = |cli: &str, host: &str| format!("{cli} auth login --hostname {host}");
+        let unread = data.unread_text();
+        let retry = unread.is_some();
         let (title, hint) = match data.state.as_str() {
             "ok" => return None,
             "none" => (tr("review_none_title").replace("{branch}", &data.branch), tr("review_none_hint").replace("{host}", &data.host)),
-            "no_login" => (tr("review_no_login_title").replace("{host}", &data.host),
-                tr("review_no_login_hint").replace("{comando}", &command(data.cli.as_deref().unwrap_or("gh"), &data.host))),
-            "cli_missing" => (tr("review_cli_missing_title").replace("{cli}", data.cli.as_deref().unwrap_or("gh")), tr("review_cli_missing_hint")),
             "unsupported" => (tr("review_unsupported_title").replace("{host}", &data.host), tr("review_unsupported_hint")),
-            _ => (tr("review_no_remote_title"), tr("review_no_remote_hint")),
+            _ => unread.unwrap_or_else(|| (tr("review_no_remote_title"), tr("review_no_remote_hint"))),
         };
         Some(div().py(px(36.)).px_4().flex().flex_col().items_center().gap(px(6.))
             .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).whitespace_normal().child(title))
             .child(div().max_w(px(520.)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().text_center().child(hint))
-            .when(matches!(data.state.as_str(), "no_login" | "cli_missing"), |el| el.child(
+            .when(retry, |el| el.child(
                 Button::new("review-retry").outline().small().mt_2().label(tr("retry")).on_click(cx.listener(|this, _, _, cx| this.load(cx)))))
             .into_any_element())
     }
@@ -842,6 +859,8 @@ pub(super) struct Reviews {
     /// Chip da faixa: por (servidor, pasta), quando foi pedido e o resumo da revisão da branch (sem revisão ou com
     /// falha, nada).
     chips: HashMap<(String, String), (Instant, Option<Summary>)>,
+    /// O detalhe da revisão da pasta aberta, para o painel lateral.
+    panel: Option<panel::PanelRead>,
 }
 
 impl Hangar {
@@ -877,6 +896,7 @@ impl Hangar {
     pub(super) fn reset_reviews_connection(&mut self) {
         self.reviews.machines.clear();
         self.reviews.chips.clear();
+        self.reviews.panel = None;
         self.reviews.open = None;
     }
 
@@ -1004,6 +1024,7 @@ impl Hangar {
                 for (key, (_, value)) in this.reviews.chips.iter_mut() {
                     if chip.as_ref() == Some(key) || value.as_ref().is_some_and(|v| v.url == summary.url) { *value = Some(summary.clone()); }
                 }
+                this.forget_panel_review();
                 cx.notify();
             });
         })
@@ -1039,6 +1060,7 @@ impl Hangar {
 
     /// A branch da pasta trocou: o chip dela é pedido de novo no próximo desenho, sem mostrar o da anterior.
     pub(super) fn forget_review_chip(&mut self, key: &(String, String), cx: &mut Context<Self>) {
+        self.forget_panel_review();
         if self.reviews.chips.remove(key).is_some() { cx.notify(); }
     }
 

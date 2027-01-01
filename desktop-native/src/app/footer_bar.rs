@@ -152,8 +152,8 @@ impl Hangar {
         }
         self.bar_tucked = false;
         if !lean && !has_bar { return out; }
-        // Com o painel "Na fila" no meio, ela não encosta na caixa; fora da bandeja, nem com o grupo na mesma faixa.
-        self.bar_tucked = meets_composer && theme::tucks_bar() && (lean || group.is_none()) && self.queue.settled_closed();
+        // Fora da bandeja, ela não encosta na caixa com o grupo na mesma faixa.
+        self.bar_tucked = meets_composer && theme::tucks_bar() && (lean || group.is_none());
 
         // Não muta `footer_drawer` durante `render`: no quadro de carregamento ou em prévia de aba
         // as listas ainda podem estar vazias; `effective_drawer` decide o desenho atual sem apagar a escolha.

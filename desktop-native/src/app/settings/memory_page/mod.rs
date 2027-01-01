@@ -41,9 +41,9 @@ const TARGET_HABITS: &str = "memory-habits";
 
 /// O cartão da peça que uma novidade aponta (`None` dentro: a peça mora no topo, sem rolar); `None` = âncora de outra página.
 fn news_place(anchor: &str) -> Option<Option<&'static str>> {
-    use crate::tour::anchors::{MEMORY_FIRST_PROMPT, MEMORY_HABITS, MEMORY_SEMANTIC, MEMORY_SYNC, MEMORY_TEAM, PRIVATE_MEMORY};
+    use crate::tour::anchors::{MEMORY_EACH_MESSAGE, MEMORY_FIRST_PROMPT, MEMORY_HABITS, MEMORY_SEMANTIC, MEMORY_SYNC, MEMORY_TEAM, PRIVATE_MEMORY};
     Some(match anchor {
-        MEMORY_SEMANTIC | MEMORY_FIRST_PROMPT => Some(TARGET_SEARCH),
+        MEMORY_SEMANTIC | MEMORY_FIRST_PROMPT | MEMORY_EACH_MESSAGE => Some(TARGET_SEARCH),
         MEMORY_SYNC => Some(TARGET_SYNC),
         MEMORY_TEAM => Some(TARGET_EXPLORER),
         MEMORY_HABITS => Some(TARGET_HABITS),

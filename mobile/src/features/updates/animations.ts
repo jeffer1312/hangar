@@ -1,4 +1,4 @@
-import { FirstPromptAnimation, MemoryHabitsAnimation, MemorySyncAnimation, PrivateMemoryAnimation, SemanticSearchAnimation, TeamDecisionAnimation } from './PrivateMemoryAnimation';
+import { EachMessageAnimation, FirstPromptAnimation, MemoryHabitsAnimation, MemorySyncAnimation, PrivateMemoryAnimation, SemanticSearchAnimation, TeamDecisionAnimation } from './PrivateMemoryAnimation';
 import { KimiPermissionsAnimation } from './kimi-permissions-animation';
 import { AssistantEnginesAnimation } from './AssistantEnginesAnimation';
 import { PresentationAnimation } from './PresentationAnimation';
@@ -106,8 +106,12 @@ import { BenchRequestAnimation } from './BenchRequestAnimation';
 import { ModelMentionAnimation } from './ModelMentionAnimation';
 import { ActivityScreenAnimation } from './ActivityScreenAnimation';
 import { TranscriptionModelsAnimation } from './TranscriptionModelsAnimation';
+import { VoiceOrbAnimation } from './VoiceOrbAnimation';
+import { VoiceProvidersAnimation } from './VoiceProvidersAnimation';
 import { ShareIntoAnimation } from './ShareIntoAnimation';
 import { MainMachineAnimation } from './MainMachineAnimation';
+import { AssistantLookAnimation } from './AssistantLookAnimation';
+import { NewChatMenusAnimation } from './NewChatMenusAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -171,6 +175,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'sonho-da-memoria': DreamAnimation,
   'private-memory': PrivateMemoryAnimation,
   'memory-team': TeamDecisionAnimation,
+  'memory-each-message': EachMessageAnimation,
   'memory-first-prompt': FirstPromptAnimation,
   'memory-habits': MemoryHabitsAnimation,
   'memory-sync': MemorySyncAnimation,
@@ -226,8 +231,12 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'atividade-do-celular': ActivityScreenAnimation,
   'computer-steps': ComputerStepsAnimation,
   'modelos-transcricao': TranscriptionModelsAnimation,
+  'voz-codex-ou-google': VoiceProvidersAnimation,
+  'orbe-da-voz': VoiceOrbAnimation,
   'compartilhar-para-o-hangar': ShareIntoAnimation,
   'maquina-principal': MainMachineAnimation,
+  'assistente-do-seu-jeito-celular': AssistantLookAnimation,
+  'menus-da-conversa-nova': NewChatMenusAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

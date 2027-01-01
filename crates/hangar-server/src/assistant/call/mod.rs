@@ -25,6 +25,7 @@ use super::zap::OwnerNotice;
 use super::{lock, with_store};
 use crate::routes::AppState;
 
+pub(crate) use gemini::{VOICE_LIVE, turn_on};
 pub(crate) use owner::call_owner;
 
 /// O fim da ligação visto pelo motor: `None` enquanto ela está no ar.
@@ -298,7 +299,7 @@ fn quote_of(text: &str) -> String {
 }
 
 /// O começo do texto, numa linha só.
-fn excerpt(text: &str, max: usize) -> String {
+pub(super) fn excerpt(text: &str, max: usize) -> String {
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= max {
         return flat;

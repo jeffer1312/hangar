@@ -834,6 +834,8 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     };
     if !owner && guest.is_none() { return pass(parts, bytes).await; }
     let Ok(mut request) = SessionOpenRequest::parse(&bytes) else { return crate::session_write::invalid_body(&parts.headers) };
+    request.from_bench = owner && parts.headers.get(hangar_bench::OPEN_KEY_HEADER)
+        .is_some_and(|key| key.as_bytes() == hangar_bench::open_key(&st.cfg.auth_token).as_bytes());
     let _progress = super::open::Progress::track(request.name.as_deref().unwrap_or(""));
     let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone(), asks_approval: g.asks_approval });
     let done = |mut response: Response| {
@@ -842,6 +844,8 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         response
     };
     use crate::placement::suggest::Step;
+    // Antes da escolha de máquina: lá o pedido chegaria sem dizer de quem veio.
+    if let Some(error) = request.bench_refusal() { return done(reply(&error)); }
     // A sessão de convidado abre filha pelo token do dono: vale a mesma recusa, antes de a pasta nascer.
     let by_guest = || guest.is_some() || request.creator.as_deref().is_some_and(|creator| match read_guests(&st.accounts.env.claude_base) {
         Ok(raw) => raw.is_some_and(|raw| raw["sessions"].get(creator).is_some()),

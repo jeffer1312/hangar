@@ -1,6 +1,7 @@
 //! Ferramentas de sessão e o Jev: o nome falado vira sessão pela lista fresca e a ação roda numa tarefa.
 use super::{Controller, Ctx, Done, Forwarded, Key, Want, watch};
 use crate::call::CallId;
+use crate::claims::Act;
 use hangar_peer_store::client::TOO_LARGE;
 use crate::machines::{HERE, Machines};
 use crate::organizer::{OpenRequest, SEND_DUPLICATE, confirmed_switch_target, mentions_session, session_context, switch_asked, switch_confirmed,
@@ -40,7 +41,7 @@ impl Controller {
         match want {
             Want::List(call) => self.list(call, &rows, &unreachable),
             Want::Switch { call, name } => self.switch(call, &rows, &unreachable, &name),
-            Want::Close { call, name, confirmed, turn } => self.close(call, &rows, &unreachable, &name, confirmed, &turn),
+            Want::Close { call, name } => self.close(call, &rows, &unreachable, &name),
             Want::Pair(call, a, b) => self.pair(call, &rows, &unreachable, &a, &b),
             Want::Unpair(call, name) => self.unpair(call, &rows, &unreachable, &name),
             Want::Follow(call, name, on) => self.follow(call, &rows, &unreachable, &name, on),
@@ -52,7 +53,7 @@ impl Controller {
                 Ok(i) => self.send_plan_to((rows[i].0.clone(), rows[i].1.name.clone()), text),
                 Err(why) => self.voice.plan_failed(format!("{why} Para reenviar, diga para qual sessão mandar e chame finish_plan de novo com session.")),
             },
-            Want::Interrupt { call, name, confirmed, turn } => self.interrupt(call, &rows, &unreachable, &name, confirmed, &turn),
+            Want::Interrupt { call, name } => self.interrupt(call, &rows, &unreachable, &name),
             Want::Machines(call) => self.list_machines(call, &rows, &unreachable),
             Want::Read { call, name, user_turns } => match self.resolve("read_session", &rows, &unreachable, &name) {
                 Ok(i) => {
@@ -132,7 +133,7 @@ impl Controller {
     }
 
     /// O aparelho abre a sessão: `server` vazio é este servidor; de um peer, o endereço dele no `peers.json`.
-    fn switch_args(&self, key: &Key) -> Value {
+    pub(super) fn switch_args(&self, key: &Key) -> Value {
         let base_url = (key.0 != HERE).then(|| self.machines.peers.base_url(&key.0)).flatten();
         json!({"server": key.0, "base_url": base_url, "name": key.1})
     }
@@ -179,19 +180,18 @@ impl Controller {
         }
         log("switch_session result=switched");
         let text = format!("Sessão {} aberta; a troca já foi anunciada, não repita. {}", key.1, after_switch(&key.1));
+        self.did(call.tapped(), format!("Foi para a sessão {}", key.1), Some(Act::Open), Some(key.clone()));
         self.talked.insert(key, Instant::now());
         self.voice.reply(call, tool_reply(text, true));
     }
 
-    /// Fechar em duas chamadas (`ConfirmGate`): a primeira só arma e pede a confirmação.
-    fn close(&mut self, call: CallId, rows: &Rows, unreachable: &[String], spoken: &str, confirmed: bool, turn: &str) {
+    fn close(&mut self, call: CallId, rows: &Rows, unreachable: &[String], spoken: &str) {
         let i = match self.resolve("close_session", rows, unreachable, spoken) {
             Ok(i) => i,
             Err(text) => { self.voice.reply(call, tool_reply(text, false)); return; }
         };
         let (machine, session) = &rows[i];
-        // Orquestrador e par de fora não têm "Fechar" no menu.
-        if session.provider == "orq" || session.guest_kind.as_deref() == Some("pair") {
+        if !closable(session) {
             self.voice.reply(call, tool_reply("Essa sessão não pode ser fechada por aqui.", false));
             return;
         }
@@ -199,15 +199,13 @@ impl Controller {
             self.voice.reply(call, tool_reply("Já há um fechamento em andamento; espere o resultado.", false));
             return;
         }
-        let key = (machine.clone(), session.name.clone());
-        if !self.close_gate.check(key.clone(), confirmed, turn, Instant::now()) {
-            log("close_session armed");
-            self.voice.reply(call, tool_reply(format!("Nada foi fechado. Confirme com o usuário: fechar a sessão {} em {}? \
-                Só depois de um sim explícito, chame close_session de novo com confirmed true.", key.1, self.machines.label(&key.0)), true));
-            return;
-        }
+        self.close_key(call, (machine.clone(), session.name.clone()));
+    }
+
+    pub(super) fn close_key(&mut self, call: CallId, key: Key) {
         log("close_session sent");
         self.closing = true;
+        self.doing(Act::Close, &key.1, Some(key.clone()));
         let ctx = self.ctx();
         tokio::spawn(async move {
             let result = ctx.machines.close(&key.0, &key.1).await;
@@ -224,10 +222,11 @@ impl Controller {
         if let Err(refusal) = can_pair(&first.1, &second.1, first.0 == second.0) { self.voice.reply(call, tool_reply(refusal, false)); return; }
         log("pair_sessions sent");
         let (machine, origin, target) = (first.0.clone(), first.1.name.clone(), second.1.name.clone());
+        let deed = format!("Agrupou as sessões {origin} e {target}");
         let ctx = self.ctx();
         tokio::spawn(async move {
             let result = ctx.machines.pair(&machine, &target, &origin).await;
-            grouped(&ctx, call, "pair_sessions", "Falhou o agrupamento.", result);
+            grouped(&ctx, call, "pair_sessions", "Falhou o agrupamento.", deed, result);
         });
     }
 
@@ -243,7 +242,7 @@ impl Controller {
         let ctx = self.ctx();
         tokio::spawn(async move {
             let result = ctx.machines.unpair(&machine, &name).await;
-            grouped(&ctx, call, "unpair_session", "Falhou a saída do grupo.", result);
+            grouped(&ctx, call, "unpair_session", "Falhou a saída do grupo.", format!("Tirou a sessão {name} do grupo"), result);
         });
     }
 
@@ -255,6 +254,7 @@ impl Controller {
         };
         let entry = (rows[i].0.clone(), rows[i].1.name.clone());
         let name = entry.1.clone();
+        self.did(false, format!("{} a sessão {name}", if on { "Passou a acompanhar" } else { "Parou de acompanhar" }), None, Some(entry.clone()));
         let text = if on {
             self.muted.remove(&entry);
             self.followed.insert(entry);
@@ -296,13 +296,14 @@ impl Controller {
         }
         // Vigiada antes do envio: um turno curto pode acabar antes de a resposta do POST voltar.
         self.watched.insert(key.clone());
+        self.doing(Act::Send, &key.1, Some(key.clone()));
         let ctx = self.ctx();
         tokio::spawn(async move {
             let result = ctx.machines.send(&key.0, &key.1, &request).await;
             log(format!("send result {}", match &result {
                 Ok(d) if d.delivered => "sent", Ok(_) => "queued", Err(e) if e.certain => "refused", Err(_) => "uncertain" }));
             ctx.voice.reply(call, send_reply(&key.1, &result.clone().map_err(|e| e.text)));
-            let _ = ctx.done.send(Done::Sent { key, turn, error: result.err() });
+            let _ = ctx.done.send(Done::Sent { key, turn, accepted: result.as_ref().is_ok_and(|d| d.ok), error: result.err() });
         });
     }
 
@@ -318,7 +319,11 @@ impl Controller {
         self.pending_question = Some((key.clone(), Instant::now()));
         let ctx = self.ctx();
         tokio::spawn(async move {
-            if ctx.machines.send(&key.0, &key.1, &text).await.is_err() { let _ = ctx.done.send(Done::AskFailed(key)); }
+            let sent = ctx.machines.send(&key.0, &key.1, &text).await;
+            let _ = ctx.done.send(match sent {
+                Ok(_) => Done::Did { tapped: false, text: format!("Perguntou à sessão {}", key.1), act: Some(Act::Send), session: Some(key) },
+                Err(_) => Done::AskFailed(key),
+            });
         });
     }
 
@@ -339,11 +344,12 @@ impl Controller {
         }
         let ctx = self.ctx();
         tokio::spawn(async move {
-            match ctx.machines.send(&key.0, &key.1, &text).await {
+            let sent = ctx.machines.send(&key.0, &key.1, &text).await;
+            match sent {
                 Ok(_) => {
                     log("plan delivered");
                     ctx.voice.plan_delivered();
-                    let _ = ctx.done.send(Done::PlanDelivered);
+                    let _ = ctx.done.send(Done::PlanDelivered(key));
                 }
                 Err(error) => {
                     ctx.voice.plan_failed(error.text.clone());
@@ -425,6 +431,7 @@ impl Controller {
         self.dirty = true;
         let steps = ctx.done.clone();
         let on_step = Box::new(move |step: String| { let _ = steps.send(Done::ComputerStep { run, step }); });
+        let deed = format!("Fez no computador: {}", super::assist::cut(&objective, 100));
         let running = (self.computer_runner)(objective, on_step);
         // Pela mesma fila das etapas, o fim chega depois de todas elas; no Drop, sai também se a tarefa entrar em pânico.
         struct Ended(tokio::sync::mpsc::UnboundedSender<Done>, u64);
@@ -439,6 +446,7 @@ impl Controller {
                     let done = !text.trim_start().starts_with("parou");
                     log(format!("computer done completed={done}"));
                     ctx.voice.reply(call, tool_reply(text, done));
+                    if done { ctx.did_anything(deed); }
                 }
                 Err(text) => ctx.fail(call, "computer", text),
             }
@@ -449,11 +457,12 @@ impl Controller {
     /// sessão nasce, e a resposta ao organizador espera a entrega e a troca no aparelho.
     pub(super) fn open(&mut self, call: CallId, request: OpenRequest) {
         log(format!("open_session start provider={} request={}", request.provider, request.request.is_some()));
+        self.doing(Act::Open, request.name.as_deref().unwrap_or_default(), None);
         let ctx = self.ctx();
         tokio::spawn(async move {
             let machine = match pick_machine(&ctx.machines, request.server.as_deref()) {
                 Ok(machine) => machine,
-                Err(text) => { ctx.voice.reply(call, tool_reply(text, false)); return; }
+                Err(text) => { ctx.fail(call, "open_session", text); return; }
             };
             let work = request.request.clone();
             let created = create(&ctx.machines, &machine, &request).await;
@@ -476,6 +485,10 @@ impl Controller {
         notice: String) {
         log(format!("open_session created request={} reopened={reopened}", sent.is_some()));
         let key = (machine, name.clone());
+        let asked = sent.as_ref().is_some_and(|sent| sent.as_ref().is_ok_and(|d| d.ok));
+        let deed = if reopened { format!("Reabriu a conversa {name}") } else { format!("Abriu a sessão {name}{}", if asked { " e mandou o pedido" } else { "" }) };
+        self.did(false, deed, Some(Act::Open), Some(key.clone()));
+        if asked { self.deeds.sent_too(key.clone(), super::deeds::now_ms()); }
         if sent.is_some() { self.watched.insert(key.clone()); }
         if self.can("switch_session") {
             let args = self.switch_args(&key);
@@ -606,6 +619,7 @@ impl Controller {
             return;
         }
         let name = key.1.clone();
+        self.did(false, format!("Foi para a sessão {name}"), Some(Act::Open), Some(key.clone()));
         self.jev_switched = Some((key.0.clone(), key.1.clone(), Instant::now()));
         self.talked.insert(key, Instant::now());
         log("jev act=switched");
@@ -617,6 +631,7 @@ impl Controller {
 
     pub(super) fn jev_acted(&mut self, turn: String, label: String, ok: bool, text: String) {
         log(format!("jev act=screen ok={ok}"));
+        if ok { self.did_anything(format!("Na tela: {label}")); }
         let (speech, note) = if ok {
             (Some(format!("Pronto. {text}")), format!("O Hangar já fez na tela, a pedido do usuário: {label}. {text} Já confirmou \
                 por voz. Não repita a ação; se faltar um passo (uma seção, um botão), complete com as ferramentas de tela; se a \
@@ -643,13 +658,18 @@ async fn read_text(ctx: &Ctx, key: &Key, head: String, user_turns: usize) -> Res
     read.map(|events| session_context(&head, &events, user_turns, cut))
 }
 
-/// Resposta de agrupar/sair: aviso de quem não foi avisado vai junto; falha sem motivo usa a frase do web.
-fn grouped(ctx: &Ctx, call: CallId, code: &'static str, fallback: &str, result: Result<crate::rules::PairResult, String>) {
+/// Orquestrador e par de fora não têm "Fechar" no menu.
+pub(super) fn closable(session: &SessionRow) -> bool { session.provider != "orq" && session.guest_kind.as_deref() != Some("pair") }
+
+/// Resposta de agrupar/sair: aviso de quem não foi avisado vai junto; falha sem motivo usa a frase do web. `deed`: o que
+/// entra na lista do que foi feito.
+fn grouped(ctx: &Ctx, call: CallId, code: &'static str, fallback: &str, deed: String, result: Result<crate::rules::PairResult, String>) {
     match result {
         Ok(result) => {
             log(format!("group done warning={}", result.warning.is_some()));
             let text = result.warning.map_or_else(|| "Feito.".to_owned(), |w| format!("Feito, mas com aviso: {w}"));
             ctx.voice.reply(call, tool_reply(text, true));
+            let _ = ctx.done.send(Done::Did { tapped: false, text: deed, act: None, session: None });
         }
         Err(text) => {
             log(format!("{code} failed"));

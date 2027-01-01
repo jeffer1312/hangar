@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
-use hangar_agy_mic::{AgyMic, Links, MicClock, MicOptions, Pause, SpeechSink};
+use hangar_agy_mic::{AgyMic, Links, MicClock, MicOptions, Pause, Speech, SpeechSink};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -52,9 +52,12 @@ fn recorder() -> (SpeechSink, Spoken) {
     let samples = Arc::new(Mutex::new(Vec::new()));
     let (counter, count) = watch::channel(0);
     let kept = Arc::clone(&samples);
-    let sink: SpeechSink = Arc::new(move |pcm: &[i16]| {
+    let sink: SpeechSink = Arc::new(move |speech: Speech<'_>| {
         let mut kept = kept.lock().unwrap();
-        kept.extend_from_slice(pcm);
+        match speech {
+            Speech::Pcm(pcm) => kept.extend_from_slice(pcm),
+            Speech::Cleared => kept.clear(),
+        }
         counter.send_replace(kept.len());
     });
     (sink, Spoken { samples, count })
@@ -72,7 +75,7 @@ impl Spoken {
 
 async fn speaker_server() -> (AgyMic, Spoken) {
     let (sink, spoken) = recorder();
-    let mic = AgyMic::bind(sink, MicOptions { clock: no_ticks(), pause: never() }).await.expect("servidor");
+    let mic = AgyMic::bind(sink, MicOptions { clock: no_ticks(), pause: never(), ..MicOptions::default() }).await.expect("servidor");
     (mic, spoken)
 }
 
@@ -190,6 +193,33 @@ async fn speech_above_8_khz_does_not_fold_into_the_16_khz_line() {
     assert!(folded < 350.0, "10 kHz rebatido com força {folded}");
 }
 
+/// A interrupção chega entre dois quadros, no mesmo envio: só a fala de depois dela sobra, do começo.
+#[tokio::test]
+async fn an_interruption_drops_the_speech_that_came_before_it() {
+    let payload: Vec<u8> = [900_i16; 1_200].iter().flat_map(|sample| sample.to_le_bytes()).collect();
+    let after = speaker_frames(&payload, &[payload.len()]);
+    let (mic, mut spoken) = speaker_server().await;
+    let mut agy = open_speaker(&mic).await;
+    let mut stream = speaker_frames(&[7; 6_000], &[6_000]);
+    stream.extend([b'C', 0, 0, 0, 0]);
+    stream.extend(&after);
+    agy.write_all(&stream).await.expect("fala, interrupção e fala");
+    let kept = tokio::time::timeout(CEILING, async {
+        loop {
+            spoken.count.changed().await.expect("servidor vivo");
+            let kept = spoken.samples.lock().unwrap().clone();
+            if kept.len() == 800 { break kept; }
+        }
+    }).await.expect("a fala de depois a tempo");
+
+    let (alone, mut expected) = speaker_server().await;
+    let mut agy = open_speaker(&alone).await;
+    agy.write_all(&after).await.expect("só a fala de depois");
+    assert_eq!(kept, expected.wait(800).await, "o filtro também recomeça");
+    mic.stop().await;
+    alone.stop().await;
+}
+
 #[tokio::test]
 async fn a_different_greeting_is_refused() {
     let (mic, _spoken) = speaker_server().await;
@@ -273,7 +303,7 @@ async fn read_bytes(agy: &mut TcpStream, n: usize) -> Vec<u8> {
 async fn the_microphone_sends_whatsapp_audio_at_once_and_silence_in_real_time() {
     let metronome = Metronome::new();
     let (sink, _spoken) = recorder();
-    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause: at_once() }).await.expect("servidor");
+    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause: at_once(), ..MicOptions::default() }).await.expect("servidor");
     let mut agy = TcpStream::connect(mic.addr()).await.expect("conexão");
     metronome.wait_microphone(1).await;
     let frame = samples(WHATSAPP_FRAME);
@@ -293,7 +323,7 @@ async fn the_microphone_sends_whatsapp_audio_at_once_and_silence_in_real_time() 
 async fn microphone_server() -> (AgyMic, Metronome) {
     let metronome = Metronome::new();
     let (sink, _spoken) = recorder();
-    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause: at_once() }).await.expect("servidor");
+    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause: at_once(), ..MicOptions::default() }).await.expect("servidor");
     (mic, metronome)
 }
 
@@ -364,7 +394,7 @@ async fn a_connection_silent_for_700_ms_is_the_microphone() {
     let metronome = Metronome::new();
     let (pause, mut pauses) = held_pause();
     let (sink, _spoken) = recorder();
-    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause }).await.expect("servidor");
+    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause, ..MicOptions::default() }).await.expect("servidor");
     let _agy = TcpStream::connect(mic.addr()).await.expect("conexão");
     let (duration, release) = tokio::time::timeout(CEILING, pauses.recv()).await.expect("espera pedida a tempo").expect("servidor vivo");
     assert_eq!(duration, Duration::from_millis(700));
@@ -378,7 +408,7 @@ async fn a_connection_silent_for_700_ms_is_the_microphone() {
 async fn a_speaker_that_greets_after_the_wait_still_speaks_and_hands_the_microphone_back() {
     let metronome = Metronome::new();
     let (sink, mut spoken) = recorder();
-    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause: at_once() }).await.expect("servidor");
+    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause: at_once(), ..MicOptions::default() }).await.expect("servidor");
     let mut microphone = TcpStream::connect(mic.addr()).await.expect("microfone");
     metronome.wait_microphone(1).await;
     // A espera já passou quando o alto-falante saúda: ele tomou a vez de microfone.
@@ -405,7 +435,7 @@ async fn links_show_when_the_agy_microphone_and_speaker_are_open() {
     let metronome = Metronome::new();
     let (pause, mut pauses) = held_pause();
     let (sink, _spoken) = recorder();
-    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause }).await.expect("servidor");
+    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause, ..MicOptions::default() }).await.expect("servidor");
     let mut links = mic.links();
     assert_eq!(*links.borrow(), Links::default(), "nada ligado antes do agy");
 

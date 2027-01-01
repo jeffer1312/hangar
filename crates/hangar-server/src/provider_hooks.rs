@@ -9,6 +9,9 @@ impl hangar_provider_hooks::Host for ServerHost {
     fn memory_brief(&self, context: &hangar_agent_hooks::Context, conversation: &str) -> Option<String> {
         hangar_agent_hooks::memory_brief(context, conversation, crate::connectors_cli::local_server)
     }
+    fn memory_message(&self, context: &hangar_agent_hooks::Context, conversation: &str, prompt: &str) -> Option<String> {
+        hangar_agent_hooks::memory_message_for(context, conversation, prompt, crate::connectors_cli::local_server)
+    }
     fn log_base(&self) -> Option<PathBuf> {
         crate::runtime::local_policy::log_base()
     }

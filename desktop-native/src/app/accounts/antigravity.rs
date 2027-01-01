@@ -401,6 +401,7 @@ impl Hangar {
                         // Com Contas fechada a lista do agy não vem junto, e é ela que diz que a conta entrou.
                         if self.settings != Some(Page::Accounts) { self.load_agy_accounts(cx); }
                         self.recheck_new_chat_agy(true, cx);
+                        self.refresh_voice_gate(cx);
                         // Concluído com Contas fechada: o resultado fica, o foco de onde a pessoa está também.
                         if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
                     }

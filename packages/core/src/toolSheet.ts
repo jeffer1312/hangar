@@ -208,12 +208,15 @@ export function plainMarkdown(markdown: string): string {
     .trim();
 }
 
+/** Até `max` caracteres, com reticências no corte. */
+export const cutText = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
+
 /** "Em uma frase": a primeira frase do texto sem markdown, até `max` caracteres (corte com reticências). */
 export function firstSentence(markdown: string, max = 200): string {
   const plain = plainMarkdown(markdown);
   const end = /[.!?…](?=\s|$)/.exec(plain);
   const sentence = end ? plain.slice(0, end.index + 1) : plain;
-  return sentence.length > max ? `${sentence.slice(0, max - 1).trimEnd()}…` : sentence;
+  return cutText(sentence, max);
 }
 
 const EXIT = /^Exit code (-?\d+)$/;

@@ -378,7 +378,7 @@ fn window_label(label: &str) -> String {
 
 fn window_order(label: &str) -> u8 { match label { "5h" => 0, "7d" => 1, _ => 2 } }
 
-fn host(url: &str) -> &str {
+pub(super) fn host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     rest.split('/').next().unwrap_or("")
 }
@@ -992,6 +992,12 @@ impl Hangar {
             });
             if !matches!(open, Ok(true)) { break; }
         }).detach();
+    }
+
+    /// Contas, já no login da conta Google padrão do servidor conectado.
+    pub(super) fn open_google_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(Page::Accounts, window, cx);
+        self.start_agy(Some("default".into()), window, cx);
     }
 
     fn accounts_send_later(&self) -> impl Fn(AccountsReply) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + 'static {

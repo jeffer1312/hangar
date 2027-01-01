@@ -47,8 +47,9 @@ function fmtParam(v: unknown): string {
   return v == null ? '' : String(v);
 }
 
-// Falhas do serviço do OpenCode: só o motivo que ele deu diz o que houve. Igual ao app de PC.
-const OPENCODE_WITH_REASON = new Set(['opencode_service_failed', 'opencode_service_refused', 'opencode_conversation_failed', 'opencode_provider_refused']);
+// Falhas de um serviço de fora (OpenCode, Google): só o motivo que ele deu diz o que houve. As do OpenCode, igual ao app de PC.
+const WITH_REASON = new Set(['opencode_service_failed', 'opencode_service_refused', 'opencode_conversation_failed', 'opencode_provider_refused',
+  'assistant_agenda_unreadable']);
 
 /**
  * Formata um erro que pode ser string crua (endpoint antigo) OU envelope {code, params, msg}.
@@ -58,12 +59,13 @@ const OPENCODE_WITH_REASON = new Set(['opencode_service_failed', 'opencode_servi
 export function formataErro(e: unknown): string | undefined {
   if (typeof e === 'string') return e;
   if (e && typeof e === 'object' && typeof (e as EnvelopeErro).code === 'string') {
-    // O erro lançado pelo `apiFetch` guarda os parâmetros dentro do `envelope`.
+    // O erro lançado pelo `apiFetch` guarda os parâmetros e o texto do servidor dentro do `envelope`.
     const env = e as EnvelopeErro & { envelope?: Partial<EnvelopeErro> };
     const known = mensagemDeErro(env.code, env.params ?? env.envelope?.params ?? {});
-    if (known && env.msg && OPENCODE_WITH_REASON.has(env.code)) return `${known} — ${env.msg}`;
+    const msg = env.msg ?? env.envelope?.msg;
+    if (known && msg && WITH_REASON.has(env.code)) return `${known} — ${msg}`;
     return known
-      ?? env.msg
+      ?? msg
       ?? (env.code.startsWith('codex_account_') || env.code.startsWith('codex_login_')
         ? m.codex_account_error_unknown() : env.code);
   }
@@ -785,6 +787,13 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   assistant_not_found: () => m.assistant_error_not_found(),
   assistant_note_not_found: () => m.assistant_error_note_not_found(),
   assistant_send_failed: () => m.assistant_error_send_failed(),
+  assistant_agenda_unreadable: () => m.assistant_agenda_err_unreadable(),
+  look_changed: () => m.assistant_look_err_changed(),
+  look_invalid: () => m.assistant_look_err_invalid(),
+  look_image_missing: () => m.assistant_look_err_image_missing(),
+  look_undo_missing: () => m.assistant_look_err_undo_missing(),
+  look_unavailable: () => m.assistant_look_err_unavailable(),
+  look_personality_too_long: () => m.assistant_personality_too_long(),
   memory_note_unreadable: (p) => m.memory_note_unreadable({ note: fmtParam(p.note) }),
 };
 

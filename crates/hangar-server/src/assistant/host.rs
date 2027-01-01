@@ -124,6 +124,10 @@ impl Host for AppState {
         super::round::claude_outcome(out)
     }
 
+    fn personality(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(super::look::personality(&self.hangar_dir))
+    }
+
     fn media_unread(&self, code: &str) -> bool {
         super::media::unread(code)
     }

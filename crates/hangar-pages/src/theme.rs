@@ -73,7 +73,7 @@ const stop=()=>e.preventDefault();for(const k of["stopPropagation","stopImmediat
 addEventListener("submit",x=>{if(x===e)stop()},{once:true})},true);
 const submit=HTMLFormElement.prototype.submit;HTMLFormElement.prototype.submit=function(){if(this.method==="dialog")return submit.call(this)};
 const cb=navigator.clipboard,direct=t=>{ask(t);return Promise.resolve()};
-if(cb&&cb.writeText){const w=cb.writeText.bind(cb);try{Object.defineProperty(cb,"writeText",{configurable:true,value:window.hangarHost?direct:t=>w(t).catch(()=>ask(t))})}catch(_){}}
+if(cb&&cb.writeText){const w=cb.writeText.bind(cb);try{Object.defineProperty(cb,"writeText",{configurable:true,value:window.hangarHost?direct:t=>w(t).catch(e=>{if(!window.ReactNativeWebView&&window.parent===window)throw e;ask(t)})})}catch(_){}}
 else try{Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:direct}})}catch(_){}
 const ask=t=>send({jsonrpc:"2.0",method:"ui/copy",params:{text:String(t)}});
 let last=0,inner=innerHeight;const size=()=>{const d=document.documentElement,b=document.body;if(!d)return;

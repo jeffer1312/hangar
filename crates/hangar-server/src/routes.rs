@@ -129,6 +129,8 @@ pub struct AppState {
     pub artifacts: Arc<crate::artifacts::Catalogs>,
     /// Onde está o Chromium do servidor, perguntado a cada medição; o teste força "ausente".
     pub chromium: fn() -> Option<std::path::PathBuf>,
+    /// O programa que pinta o fundo do Assistente (`assistant::background`): este; o teste aponta o `hangar-server` compilado.
+    pub background_program: fn() -> std::io::Result<std::path::PathBuf>,
     /// Units do CLIProxy que o sistema pode ter, a partir da HOME; o teste troca por uma lista sem as do sistema.
     pub cliproxy_units: fn(&std::path::Path) -> Vec<std::path::PathBuf>,
     /// Quanto uma escrita espera a porta de entrada da sessão reabrir (os testes encurtam).
@@ -457,6 +459,7 @@ impl AppState {
             mermaid: Arc::new(crate::mermaid::cache::Cache::new(crate::mermaid::cache::Cache::default_root())),
             artifacts: Arc::default(),
             chromium: crate::pages::chrome::find,
+            background_program: std::env::current_exe,
             cliproxy_units: hangar_cliproxy_setup::detect::system_units,
             write_gate_wait: WRITE_GATE_WAIT,
             btw_programs: Default::default(),
@@ -520,6 +523,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     // Guarda a porta real vinculada (mesmo quando cfg.listen usa :0) para o callback OAuth.
     state.integrations.set_local_port(local_addr.port());
     state.voice.set_self(local_addr, &state.cfg.auth_token);
+    crate::voice::google::sweep(&state);
     crate::bench_service::bind(&state, local_addr);
     let reserved_ports: Vec<u16> = [local_addr.port()].into_iter()
         .chain(plugin.as_ref().and_then(|plugin| plugin.local_addr().ok()).map(|addr| addr.port()))
@@ -1036,8 +1040,9 @@ fn router_with(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
     let assistant_tools = Arc::new(crate::mcp::tools::Tools::new(state.clone(), api.clone()));
     let assistant = crate::assistant::mcp::router(state.clone(), api.clone(), assistant_tools.clone());
     let agent_call = crate::agent_call::router(state.clone(), crate::assistant::mcp::router(state.clone(), api.clone(), assistant_tools.clone()));
+    let voice_mcp = crate::voice::google::router(state.clone(), api.clone(), assistant_tools.clone());
     let assistant_routes = crate::assistant::http::router(state.clone(), api.clone(), assistant_tools);
-    api.clone().merge(crate::mcp::router(state.clone(), api)).merge(assistant).merge(agent_call).merge(assistant_routes)
+    api.clone().merge(crate::mcp::router(state.clone(), api)).merge(assistant).merge(agent_call).merge(voice_mcp).merge(assistant_routes)
         // Por dentro do porteiro: o login do convidado e a marca `NotOwner` já estão no pedido.
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::telemetry_hooks::count_feature))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::login_guests::gate::guard))
@@ -1333,6 +1338,15 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/sessions/{name}/move/preview", get(crate::machine_move::preview::route))
         .route("/api/machine-moves/{id}", get(crate::machine_move::outgoing::state_route))
         .route("/api/machine-moves/{id}/back", axum::routing::post(crate::machine_move::outgoing::back_route))
+        // Comando de uma sessão em outra máquina do dono: só o dono, nunca na 8766 nem repassada.
+        .route("/api/remote-runs", axum::routing::post(crate::remote_run::executor::start))
+        .route("/api/remote-runs/config", get(crate::remote_run::executor::config).put(crate::remote_run::executor::config))
+        .route("/api/remote-runs/{id}/package", axum::routing::put(crate::remote_run::executor::package))
+        .route("/api/remote-runs/{id}/output", get(crate::remote_run::executor::output))
+        .route("/api/remote-runs/{id}/cancel", axum::routing::post(crate::remote_run::executor::cancel))
+        .route("/api/remote-runs/outgoing", axum::routing::post(crate::remote_run::origin::start))
+        .route("/api/remote-runs/outgoing/{machine}/{id}/output", get(crate::remote_run::origin::output))
+        .route("/api/remote-runs/outgoing/{machine}/{id}/cancel", axum::routing::post(crate::remote_run::origin::cancel))
         // O que já foi visto do tour do nativo: só o dono, nunca repassado (o Python não tem a rota).
         .merge(crate::scheduled_tasks::router())
         .route("/api/tour-progress", axum::routing::get(crate::tour_progress::handle).put(crate::tour_progress::handle))

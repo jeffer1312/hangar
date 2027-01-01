@@ -258,6 +258,18 @@ pub struct Input {
 
     /// The list offered under the field while typing; see [`Input::list`].
     list: Option<Rc<dyn super::list_popup::InputList>>,
+
+    /// Cores no lugar das do tema; ver [`Input::colors`].
+    colors: Option<InputColors>,
+}
+
+/// Cores do texto digitado de um campo num painel que não segue o tema do app.
+#[derive(Clone, Copy, Debug)]
+pub struct InputColors {
+    pub text: Hsla,
+    pub muted: Hsla,
+    pub caret: Hsla,
+    pub selection: Hsla,
 }
 
 impl Sizable for Input {
@@ -368,7 +380,14 @@ impl Input {
             token_click_listener: None,
             token_hover_listener: None,
             list: None,
+            colors: None,
         }
+    }
+
+    /// Texto, texto apagado, cursor e seleção no lugar das cores do tema.
+    pub fn colors(mut self, colors: InputColors) -> Self {
+        self.colors = Some(colors);
+        self
     }
 
     pub(crate) fn gutter_style(mut self, style: GutterStyle) -> Self {
@@ -702,14 +721,20 @@ impl RenderOnce for Input {
         sync_focused_input_registry(&state, window, cx);
 
         state.ensure_highlighter_factory(crate::highlighter::input_highlighter_factory(), cx);
+        let colors = self.colors.unwrap_or_else(|| InputColors {
+            text: cx.theme().foreground,
+            muted: cx.theme().muted_foreground,
+            caret: cx.theme().caret,
+            selection: cx.theme().selection,
+        });
         state.set_editor_style(
             gpui_base::input::InputEditorStyle {
-                foreground: cx.theme().foreground,
-                muted_foreground: cx.theme().muted_foreground,
+                foreground: colors.text,
+                muted_foreground: colors.muted,
                 background: cx.theme().editor_background(),
                 border: cx.theme().border,
-                selection: cx.theme().selection,
-                caret: cx.theme().caret,
+                selection: colors.selection,
+                caret: colors.caret,
                 diagnostics: gpui_base::input::DiagnosticColors {
                     error: cx.theme().highlight_theme.style.status.error(cx),
                     warning: cx.theme().highlight_theme.style.status.warning(cx),
@@ -954,7 +979,7 @@ impl RenderOnce for Input {
             .gap(gap_x)
             // The text element paints in the color it inherits, and a host
             // other than `Root` may hand down none.
-            .text_color(cx.theme().foreground)
+            .text_color(colors.text)
             .refine_style(&self.style)
             .when(
                 focused && self.appearance && self.bordered && self.focus_bordered,

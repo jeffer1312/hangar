@@ -555,10 +555,24 @@ jobs:
           # Versão da API que este servidor atende; o app compara com a que exige antes de se atualizar.
           api=$(sed -n 's/^pub const CLIENT_API: u32 = \([0-9][0-9]*\);.*/\1/p' ../hangar-api/src/lib.rs)
           test -n "$api" || { echo "::error::CLIENT_API não encontrado em crates/hangar-api/src/lib.rs"; exit 1; }
-          gh release upload "$tag" hangar-server-* hangar-cano-* hangar-auth-* --repo "$GITHUB_REPOSITORY" --clobber
+          # O --clobber apaga o arquivo antes de subir o novo: um 500 do GitHub no meio deixaria a release sem ele.
+          retry() {
+            local try
+            for try in 1 2 3 4 5; do
+              "$@" && return
+              [ "$try" -eq 5 ] || sleep $((try * 10))
+            done
+            return 1
+          }
+          # Um arquivo por chamada: repetir o lote apagaria de novo os que já subiram.
+          for f in hangar-server-* hangar-cano-* hangar-auth-*; do
+            retry gh release upload "$tag" "$f" --repo "$GITHUB_REPOSITORY" --clobber
+          done
           # O bootstrap baixa o servidor compactado. Por último, para ficar pouco tempo à frente do manifesto.
           gzip -nk hangar-server-*
-          gh release upload "$tag" hangar-server-*.gz --repo "$GITHUB_REPOSITORY" --clobber
+          for f in hangar-server-*.gz; do
+            retry gh release upload "$tag" "$f" --repo "$GITHUB_REPOSITORY" --clobber
+          done
           python3 - "$tag" "$PLATFORM" "$protocol" "$api" <<'EOF'
           import hashlib, json, os, pathlib, random, re, shutil, subprocess, sys, time
 
@@ -569,9 +583,15 @@ jobs:
           def gh(*args):
               subprocess.run(["gh", *args, "--repo", repo], check=True)
 
-          def put(path, data):
+          def put(path, data, tries=1):
               path.write_bytes(json.dumps(data, indent=2, sort_keys=True).encode())
-              gh("release", "upload", tag, str(path), "--clobber")
+              for n in range(1, tries + 1):
+                  try:
+                      return gh("release", "upload", tag, str(path), "--clobber")
+                  except subprocess.CalledProcessError:
+                      if n == tries:
+                          raise
+                      time.sleep(n * 10)
 
           # A fonte de cada sistema é o server-<sistema>.json, que só o job dele grava; o server-latest.json é
           # composto das fontes e continua no formato que o instalador e o rust_release.py leem.
@@ -585,7 +605,7 @@ jobs:
               if name == "hangar-server":
                   files[f"{plat}/{name}"]["gzip"] = f.name + ".gz"
           put(pathlib.Path(f"server-{plat}.json"),
-              {"platform": plat, "commit": sha, "protocol": int(protocol), "api": int(api), "files": files})
+              {"platform": plat, "commit": sha, "protocol": int(protocol), "api": int(api), "files": files}, tries=5)
 
           apis = {}
           def api_at(commit):
@@ -687,7 +707,13 @@ jobs:
               sys.exit(f"{LATEST} não estabilizou")
           EOF
           if [ "$(cat topo)" = "$SHA" ]; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$SHA" -F force=true >/dev/null
+            # O GitHub às vezes recusa (403) levar a tag a um commit com workflow diferente do da main. Os arquivos já subiram com
+            # este mesmo token e nada lê o commit da tag: vira aviso, e ela anda na próxima. Outra falha segue vermelha.
+            if ! refused=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$SHA" -F force=true 2>&1 >/dev/null); then
+              echo "$refused" >&2
+              grep -qF 'Resource not accessible by integration' <<<"$refused" || exit 1
+              echo "::warning::o GitHub recusou mover a tag $tag (403); a versão foi publicada e a tag anda na próxima"
+            fi
           else
             echo "::notice::a release já tem commit mais novo ($(cat topo)); a tag $tag fica nele."
           fi

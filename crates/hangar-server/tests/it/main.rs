@@ -25,6 +25,7 @@ mod workspace_fixture;
 
 mod accounts_catalog;
 mod assistant_enable;
+mod assistant_look;
 mod assistant_mcp;
 mod assistant_routes;
 mod assistant_round;
@@ -82,6 +83,7 @@ mod remote_browser {
     mod transport_gaps_cases;
     mod url_cases;
 }
+mod remote_run;
 mod runtime_boot;
 mod runtime_cano;
 #[cfg(target_os = "linux")]

@@ -18,7 +18,6 @@ const calls = vi.hoisted(() => ({
   realRow: false,
   reduced: false,
   dismissSheet: null as (() => void) | null,
-  layoutAnimation: vi.fn(),
   listHeight: 4000,
   listContentSize: null as ((height: number) => void) | null,
   listLayout: null as ((height: number) => void) | null,
@@ -127,7 +126,7 @@ vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...a
   pair_level_view: () => 'view-only',
 }));
 
-interface Section { id: string; data: AggSession[] }
+interface Section { id: string; key?: string; data: AggSession[] }
 vi.mock('react-native', async (original) => {
   const actual = await original<typeof import('react-native')>();
   return {
@@ -140,12 +139,12 @@ vi.mock('react-native', async (original) => {
         onClick: () => onAccessibilityAction?.({ nativeEvent: { actionName: a.name } } as never) }, a.label))),
   View: ({ testID, ...props }: React.ComponentProps<typeof actual.View>) => React.createElement(actual.View, { ...props, ...{ 'data-testid': testID } }),
   Alert: { alert: calls.alert },
-  LayoutAnimation: { configureNext: calls.layoutAnimation, create: (duration: number) => ({ duration }), Types: {}, Properties: {} },
   RefreshControl: () => null,
   TextInput: ({ ref, value, onChangeText, accessibilityLabel }: { ref?: React.Ref<HTMLInputElement>; value: string; onChangeText: (value: string) => void; accessibilityLabel: string }) =>
     React.createElement('input', { ref, value, 'aria-label': accessibilityLabel, onInput: (event: React.FormEvent<HTMLInputElement>) => onChangeText(event.currentTarget.value) }),
   SectionList: ({ ref, sections, ListHeaderComponent, ListEmptyComponent, ListFooterComponent, renderSectionHeader, renderSectionFooter, renderItem,
-    contentOffset, onScroll, onScrollBeginDrag, onLayout, onContentSizeChange, keyboardDismissMode }: {
+    contentOffset, onScroll, onScrollBeginDrag, onLayout, onContentSizeChange, keyboardDismissMode, CellRendererComponent: Cell = 'div' }: {
+    CellRendererComponent?: React.ElementType;
     keyboardDismissMode?: string;
     ref?: React.Ref<{ getScrollResponder: () => { scrollTo: (offset: { x: number; y: number; animated: boolean }) => void } }>;
     sections: Section[]; ListHeaderComponent: React.ReactNode; ListEmptyComponent: React.ReactNode; ListFooterComponent?: React.ReactNode;
@@ -186,9 +185,10 @@ vi.mock('react-native', async (original) => {
       onScroll: (event: React.UIEvent<HTMLDivElement>) => onScroll?.({ nativeEvent: {
         contentOffset: { x: event.currentTarget.scrollLeft, y: event.currentTarget.scrollTop },
       } }),
-    }, ListHeaderComponent, sections.length ? sections.map((section) =>
-      React.createElement('div', { key: section.id, 'data-section': section.id }, renderSectionHeader({ section }),
-        section.data.map((item, index) => React.createElement(React.Fragment, { key: `${item.serverId}::${item.name}` }, renderItem({ item, section, index }))),
+    }, ListHeaderComponent, sections.length ? sections.map((section, at) =>
+      // A chave é a da lista de verdade: sem `key`, a posição da seção.
+      React.createElement('div', { key: section.key || String(at), 'data-section': section.id }, React.createElement(Cell, { 'data-cell': true }, renderSectionHeader({ section })),
+        section.data.map((item, index) => React.createElement(Cell, { key: `${item.serverId}::${item.name}`, 'data-cell': true }, renderItem({ item, section, index }))),
         renderSectionFooter?.({ section }),
       )) : ListEmptyComponent, ListFooterComponent);
   },
@@ -376,41 +376,36 @@ describe('SessionList', () => {
     expect(names('srv1')).toEqual(['ready-z', 'waiting-z', 'outside-partner', 'working-z']);
   });
 
-  it('anima só quando uma sessão muda de seção, e nunca com Reduzir movimento', async () => {
+  it('quem muda de seção surge, quem fica desliza sem remontar, e nada anima com Reduzir movimento', async () => {
     waitingOnTop();
     await mount();
     const row = useSessions.getState().rows[0];
-    await act(async () => useSessions.setState({ loading: false, rows: [{ ...row, name: 'a', state: 'working', label: 'lendo' }, { ...row, name: 'b', state: 'idle' }] }));
-    calls.layoutAnimation.mockClear();
-    await act(async () => useSessions.setState({ rows: [{ ...row, name: 'a', state: 'working', label: 'editando' }, { ...row, name: 'b', state: 'idle' }] }));
-    expect(calls.layoutAnimation, 'atualização sem troca de seção não anima').not.toHaveBeenCalled();
-    await act(async () => useSessions.setState({ rows: [{ ...row, name: 'a', state: 'idle' }, { ...row, name: 'b', state: 'idle' }] }));
-    expect(calls.layoutAnimation, 'terminou o turno: desce animando').toHaveBeenCalledTimes(1);
+    const setA = (part: Partial<AggSession>) => act(async () => useSessions.setState({ loading: false,
+      rows: [{ ...row, name: 'a', state: 'working', ...part }, { ...row, name: 'b', state: 'idle' }] }));
+    const cell = (name: string) => container.querySelector(`[data-row="srv1::${name}"]`)!.closest('[data-cell]')!;
+    await setA({});
+    const a = cell('a');
+    const b = cell('b');
+    await setA({ label: 'editando' });
+    expect(cell('a'), 'atualização sem troca de seção não remonta').toBe(a);
+    expect(cell('b').hasAttribute('layout')).toBe(true);
+    await setA({ state: 'idle' });
+    expect(cell('a').hasAttribute('entering'), 'terminou o turno: surge no lugar novo').toBe(true);
+    expect(cell('b'), 'a seção do topo sumiu e quem ficou na sua não remonta').toBe(b);
     calls.reduced = true;
-    await act(async () => useSessions.setState({ rows: [{ ...row, name: 'a', state: 'awaiting_input' }, { ...row, name: 'b', state: 'idle' }] }));
-    expect(calls.layoutAnimation).toHaveBeenCalledTimes(1);
-    const header = () => container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
-    await act(async () => header().click());
-    expect(calls.layoutAnimation, 'recolher também respeita Reduzir movimento').toHaveBeenCalledTimes(1);
-    calls.reduced = false;
-    await act(async () => useSessions.setState({ rows: [...useSessions.getState().rows] }));
-    await act(async () => header().click());
-    expect(calls.layoutAnimation).toHaveBeenCalledTimes(2);
+    await setA({ state: 'awaiting_input' });
+    expect(cell('a').hasAttribute('entering')).toBe(false);
+    expect(container.querySelector('[data-cell][layout]')).toBeNull();
   });
 
-  it('coberta pela conversa, a troca de seção não anima, nem depois ao voltar', async () => {
-    waitingOnTop();
-    await show(false);
-    const row = useSessions.getState().rows[0];
-    const setState = (state: 'working' | 'idle') => act(async () => useSessions.setState({ loading: false, rows: [{ ...row, name: 'a', state }] }));
-    await setState('working');
-    calls.layoutAnimation.mockClear();
-    await show(true);
-    await setState('idle');
-    await show(false);
-    expect(calls.layoutAnimation).not.toHaveBeenCalled();
-    await setState('working');
-    expect(calls.layoutAnimation).toHaveBeenCalledTimes(1);
+  it('linha que volta pela busca não surge animada', async () => {
+    await mount();
+    const search = container.querySelector<HTMLInputElement>('input[aria-label="lista_filtrar"]')!;
+    const type = (value: string) => act(async () => setFieldValue(search, value));
+    await type('nada');
+    expect(container.querySelector('[data-row]')).toBeNull();
+    await type('');
+    expect(container.querySelector('[data-row]')!.closest('[data-cell]')!.hasAttribute('entering')).toBe(false);
   });
 
   it('com uma máquina rotula as paradas só quando há sessão no topo', async () => {

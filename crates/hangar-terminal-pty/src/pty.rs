@@ -504,6 +504,23 @@ pub async fn teardown(_cfg: &TermConfig, _target: &str, pty: Pty, _saved: Option
     close(pty).await.map(|_| ())
 }
 
+/// O filho e o pseudoterminal que não são o `tmux attach` de ninguém: SIGHUP, e SIGKILL a quem o ignora.
+#[cfg(unix)]
+pub(crate) async fn close(mut pty: Pty) -> Result<(), &'static str> {
+    signal(&pty, libc::SIGHUP);
+    if reaped(&mut pty, Duration::from_secs(3)).await { return Ok(()); }
+    signal(&pty, libc::SIGKILL);
+    if reaped(&mut pty, Duration::from_secs(1)).await { Ok(()) } else { Err("client_not_reaped") }
+}
+
+/// Como o `close`, para quem largou o pseudoterminal sem esperar: numa thread, na mesma ordem.
+pub(crate) fn discard(mut pty: Pty) {
+    std::thread::spawn(move || {
+        kill(&mut pty);
+        let _ = pty.child.wait();
+    });
+}
+
 /// Mata o filho e só então fecha o pseudoconsole: `ClosePseudoConsole` com o cliente vivo pode
 /// travar esperando ele sair (microsoft/terminal#17716).
 #[cfg(windows)]

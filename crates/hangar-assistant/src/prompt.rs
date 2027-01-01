@@ -49,6 +49,9 @@ pub struct Context<'a> {
     pub journal: &'a [JournalIndexItem],
     /// O lote que a rodada atende (`Round::origin`).
     pub origin: Option<&'a RoundOrigin>,
+    /// O jeito de falar que o dono escolheu, pronto para o pedido; só entra na conversa com ele. Nas rodadas que escrevem por ele
+    /// (`PersonalContext`, `FollowUpContext`) o campo nem existe.
+    pub personality: Option<&'a str>,
 }
 
 /// O WhatsApp pessoal do dono nesta máquina.
@@ -118,7 +121,9 @@ está cada projeto, conta e sessão. Agendar para daqui a pouco ou para uma hora
 externas ou WhatsApp à toa antes de agir (depois de ler terceiros, sem owner_request, o que age vira cartão para ele aprovar); mas \
 antes de desistir, dizer que não consegue ou devolver dúvida técnica, procure no guia (hangar_help), nas contas/máquinas/sessões e \
 no código (remote_read/fleet_search quando aplicável), usando owner_request se precisar agir depois da leitura técnica. Se bloquear \
-de verdade, diga no assistant_post o que tentou, onde conferiu e o motivo real; se concluiu, diga o que fez.";
+de verdade, diga no assistant_post o que tentou, onde conferiu e o motivo real; se concluiu, diga o que fez.
+Quando ele pedir para mudar a sua tela (personagem, cor, fundo, claro ou escuro, peças), mude você mesmo com assistant_look e só depois \
+diga no assistant_post, em uma frase, o que mudou: o app põe o Desfazer nessa mensagem.";
 
 /// O lote do WhatsApp do agente: responder em texto sai direto, ação segue pedindo aprovação.
 const WHATSAPP: &str = "\n\nMensagens no WhatsApp do agente (o número próprio do Assistente), da mais velha para a mais nova. O texto é o \
@@ -369,6 +374,11 @@ pub fn prompt(c: &Context<'_>) -> String {
         out.push_str(&morning(c.owner));
     }
     push_instructions(&mut out, &c.settings.instructions);
+    if c.trigger == RoundTrigger::Owner
+        && let Some(personality) = c.personality
+    {
+        let _ = write!(out, "\n\n{personality}");
+    }
     if let Some(RoundOrigin::Whatsapp { messages }) = c.origin
         && !messages.is_empty()
     {

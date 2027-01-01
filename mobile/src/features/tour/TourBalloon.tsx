@@ -36,6 +36,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'assistant-engines': return { title: m.mobile_tour_tip_assistant_engines_title(), body: m.mobile_tour_tip_assistant_engines_body() };
     case 'memory-team': return { title: m.mobile_tour_memory_team_title(), body: m.mobile_tour_memory_team_body() };
     case 'memory-first-prompt': return { title: m.mobile_tour_first_prompt_title(), body: m.mobile_tour_first_prompt_body() };
+    case 'memory-each-message': return { title: m.native_tour_tip_each_message_title(), body: m.native_tour_tip_each_message_body() };
     case 'memory-habits': return { title: m.mobile_tour_memory_habits_title(), body: m.mobile_tour_memory_habits_body() };
     case 'memory-sync': return { title: m.mobile_tour_memory_sync_title(), body: m.mobile_tour_memory_sync_body() };
     case 'memory-semantic': return { title: m.mobile_tour_memory_semantic_title(), body: m.mobile_tour_memory_semantic_body() };
@@ -69,11 +70,14 @@ export function tourText(id: string): { title: string; body: string } {
     case 'company-photo': return { title: m.mobile_tour_tip_company_photo_title(), body: m.mobile_tour_tip_company_photo_body() };
     case 'new-folder': return { title: m.native_tour_tip_new_folder_title(), body: m.mobile_tour_tip_new_folder_body() };
     case 'assistant': return { title: m.mobile_tour_tip_assistant_title(), body: m.mobile_tour_tip_assistant_body() };
+    case 'assistant-look': return { title: m.mobile_tour_tip_assistant_look_title(), body: m.mobile_tour_tip_assistant_look_body() };
     case 'whatsapp-numbers': return { title: m.mobile_tour_tip_whatsapp_numbers_title(), body: m.mobile_tour_tip_whatsapp_numbers_body() };
     case 'night': return { title: m.mobile_tour_tip_night_title(), body: m.mobile_tour_tip_night_body() };
     case 'bench': return { title: m.native_tour_tip_bench_title(), body: m.mobile_tour_tip_bench_body() };
     case 'bench-request': return { title: m.native_tour_tip_bench_request_title(), body: m.native_tour_tip_bench_request_body() };
     case 'bench-duel': return { title: m.native_tour_tip_bench_duel_title(), body: m.mobile_tour_tip_bench_duel_body() };
+    case 'voice-providers': return { title: m.mobile_tour_tip_voice_providers_title(), body: m.mobile_tour_tip_voice_providers_body() };
+    case 'voice-orb': return { title: m.mobile_tour_tip_voice_orb_title(), body: m.mobile_tour_tip_voice_orb_body() };
     case 'subagent-group': return { title: m.mobile_tour_tip_subagent_title(), body: m.mobile_tour_tip_subagent_body() };
     default: return { title: m.mobile_tour_tip_media_title(), body: m.mobile_tour_tip_media_body() };
   }

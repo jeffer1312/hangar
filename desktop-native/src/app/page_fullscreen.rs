@@ -241,8 +241,8 @@ impl PageFullscreen {
         let kept = self.source.home == Home::Kept;
         let task = self.host.runtime.spawn(async move {
             if kept {
-                let found = api.server_send(reqwest::Method::GET, &["presentations", &id], None, 30).await?;
-                return Ok::<_, Failure>(Ok(found["html"].as_str().unwrap_or_default().to_owned()));
+                // Inteira, com a chave e as cenas: aberta pela lista das guardadas, a tela só sabe o id.
+                return Ok::<_, Failure>(Err(api.server_send(reqwest::Method::GET, &["presentations", &id], None, 30).await?));
             }
             match api.page(&name, &id, &[], &[("raw", "1")]).await {
                 Ok(bytes) => Ok(Ok(String::from_utf8_lossy(&bytes).into_owned())),

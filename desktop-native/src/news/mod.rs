@@ -40,6 +40,7 @@ mod compact_limit;
 mod computer_steps;
 mod context_chips;
 mod expanded_top_actions;
+mod assistant_board;
 mod assistant_engines;
 mod composer_history;
 mod connect_approval;
@@ -54,6 +55,7 @@ mod pair_access_level;
 mod webhooks_connect;
 mod conversation_gallery;
 mod desktop_tool_look;
+mod steps_look;
 mod dictation_pill;
 mod login_browser;
 mod login_expiring;
@@ -65,6 +67,7 @@ mod model_mention;
 mod my_messages;
 mod music_player;
 mod claude_providers;
+mod new_chat_menus;
 mod new_chat_mode;
 mod new_conversation;
 mod no_project;
@@ -109,6 +112,8 @@ mod slack_app;
 mod google_app;
 mod remote_integrations;
 mod speech_pause;
+mod voice_orb;
+mod voice_providers;
 mod speed_choice;
 mod session_vault;
 mod telemetry_consent;
@@ -191,9 +196,12 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "adormecer-ocultas" => Some(sleep_hidden::render),
         "sem-projeto" => Some(no_project::render),
         "nova-pasta-raiz" => Some(new_folder_root::render),
+        "menus-da-conversa-nova" => Some(new_chat_menus::render),
         "modo-da-conversa" => Some(new_chat_mode::render),
         "pilula-do-ditado" => Some(dictation_pill::render),
         "pausar-fala" => Some(speech_pause::render),
+        "voz-codex-ou-google" => Some(voice_providers::render),
+        "orbe-da-voz" => Some(voice_orb::render),
         "hangar-connect" => Some(connect_approval::render),
         "worktree-atualizada" => Some(worktree_fresh::render),
         "compactar-parada" => Some(compact_idle::render),
@@ -210,9 +218,11 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "atualizacoes-e-manual" => Some(updates_manual::render),
         "tutorial-gallery" => Some(tutorial_gallery::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),
+        "estilo-etapas" => Some(steps_look::render),
         "sonho-da-memoria" => Some(memory_dream::render),
         "memory-habits" => Some(private_memory::habits),
         "memory-team" => Some(private_memory::team),
+        "memory-each-message" => Some(private_memory::each_message),
         "memory-first-prompt" => Some(private_memory::first_prompt),
         "memory-sync" => Some(private_memory::sync),
         "memory-semantic" => Some(private_memory::semantic),
@@ -287,6 +297,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "api-keys" => Some(api_keys::render),
         "aviso-login-vencendo" => Some(login_expiring::render),
         "assistente" => Some(assistant::render),
+        "assistente-do-seu-jeito" => Some(assistant_board::render),
         "numero-de-agente" => Some(agent_number::render),
         "ligacao-do-assistente" => Some(agent_call::render),
         "ordem-das-contas" => Some(account_order::render),

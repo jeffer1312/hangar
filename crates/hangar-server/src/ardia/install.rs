@@ -20,17 +20,17 @@ pub use hangar_managed_binary::jobs::Busy;
 const DOWNLOAD_BASE: &str = "https://github.com/ardia-browser/ardia/releases/download";
 /// Versão testada que o Hangar instala. Versão nova entra trocando esta e os SHA-256 de `PINNED_SHA256` depois de
 /// conferida: a release mais nova pode mudar o pacote e quebrar a instalação de quem ainda não tem o Ardia.
-pub(crate) const PINNED_VERSION: &str = "0.2.52";
+pub(crate) const PINNED_VERSION: &str = "0.2.53";
 /// O `digest` que o GitHub publica em cada pacote da versão fixada.
 const PINNED_SHA256: &[(&str, &str)] = &[
-    ("Ardia-0.2.52-linux-x64.tar.xz", "e0cd7236df2c0fb97c758a1a8fb88cbef0be6418cd801cb9b13492346a9b4414"),
-    ("Ardia-0.2.52-linux-arm64.tar.xz", "e83c88092b63328663644018cdcba3995158f919de41d9908394c5fceb95ff13"),
-    ("Ardia-0.2.52.zip", "674719bbb13bb27657a9d3b8028e44bbfc5e063359e13dd4a4ad62a6aec847f0"),
-    ("Ardia-0.2.52-x86_64.zip", "2783a466991705186cb3c9f2867b3130747693c42b0e73f1a737ec76043ee2ec"),
-    ("Ardia-0.2.52-windows-x64-setup.exe", "10e39aff5b8e2c958050e5c8e152e315780adaae6b9bf2975e6ce5d7f1e47111"),
-    ("Ardia-0.2.52-windows-arm64-setup.exe", "f5b87eb71f197609495f2829d1f531310c060f8d69021bc2a383445fd7a97cc0"),
-    ("ardia-cli-0.2.52-linux-x64.tar.gz", "8bd06957192dea3e6ad49b54d886460855a4f9aa0943b0f76e4f4c07071d45b6"),
-    ("ardia-cli-0.2.52-linux-arm64.tar.gz", "e7bf0085447fdb6992dae95c190fa5cf84feda9a07eee41bed2407802e1c8e6a"),
+    ("Ardia-0.2.53-linux-x64.tar.xz", "d7de386dd2307b7b50ec9f72070c76d72b86705d5d9f0065143a89f1efb2ebd9"),
+    ("Ardia-0.2.53-linux-arm64.tar.xz", "b03be3e058477ee89b343c4036aadd24f9bb253e29f0d63aa23113a00669c731"),
+    ("Ardia-0.2.53.zip", "b04b3613888ea6c954a0dbbb0da2d90a4a4491879ba2fd866eae4dcb2f5e6a7c"),
+    ("Ardia-0.2.53-x86_64.zip", "669a4e7530fde71c19eb2bcab328845d4d66ce235400574576878f70b2a84fa5"),
+    ("Ardia-0.2.53-windows-x64-setup.exe", "c6699966f2c8c6360f32b189d180a00ef461797206942d556ab397b789d0c7da"),
+    ("Ardia-0.2.53-windows-arm64-setup.exe", "8e30171a980f4853c616040ba013378f3b8b8bf6438e7cdb02ac0c65407b9e19"),
+    ("ardia-cli-0.2.53-linux-x64.tar.gz", "85487c0b2f02ed17f77bbacb38ada351e3692bf2cf9a9fbe5f646df44b63edf8"),
+    ("ardia-cli-0.2.53-linux-arm64.tar.gz", "61d89e5399308cb04228b29978317bd9e604685b8a248757c41e16d95c70a4f8"),
 ];
 const USER_AGENT: &str = concat!("Hangar/", env!("CARGO_PKG_VERSION"));
 /// Limite generoso para o tarball oficial do Ardia (~200–300 MB).

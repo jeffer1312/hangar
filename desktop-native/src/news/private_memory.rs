@@ -2,11 +2,11 @@
 use std::time::Instant;
 
 use gpui_kit::{
-    component::{Sizable, button::Button, checkbox::Checkbox},
+    component::{Sizable, button::Button, checkbox::Checkbox, switch::Switch},
     *,
 };
 
-use crate::{app, i18n::tr_shared, theme};
+use crate::{app, i18n::{tr, tr_shared}, theme};
 
 pub(super) fn render(
     started: Instant,
@@ -122,6 +122,24 @@ pub(super) fn habits(started: Instant, width: Pixels, window: &mut Window, cx: &
     let mark = div().text_sm().text_color(if active { theme::success() } else { theme::warning() }).child(state);
     let row = app::setting_row_plain(true, tr_shared("memory_habits_example", &[]), div().child(percent), true, mark.into_any_element());
     preview("news-memory-habits", width, row)
+}
+
+/// A opção liga, e a nota que serve chega junto com a mensagem.
+pub(super) fn each_message(started: Instant, width: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
+    let on = ready(started, window, cx);
+    let switch = Switch::new("news-each-message").tab_stop(false).checked(on);
+    let option = app::setting_row_plain(
+        true,
+        tr("memory_page_each_message"),
+        div().whitespace_normal().child(tr("memory_page_each_message_sub")),
+        !on,
+        switch.into_any_element(),
+    );
+    let note = on.then(|| {
+        let title = tr_shared("memory_each_message_example", &[]);
+        app::setting_row_plain(false, title, div().child(tr_shared("memory_each_message_example_note", &[])), true, div().into_any_element())
+    });
+    preview("news-memory-each-message", width, div().flex().flex_col().child(option).children(note))
 }
 
 pub(super) fn first_prompt(

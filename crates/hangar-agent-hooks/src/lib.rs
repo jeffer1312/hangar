@@ -20,7 +20,7 @@ pub mod state;
 pub mod tree;
 
 pub use integrations::line as integrations_line;
-pub use memory::{brief as memory_brief, context_text, recall, recall_request};
+pub use memory::{brief as memory_brief, context_text, message as memory_message, message_for as memory_message_for, drop_previous as drop_previous_recall, recall, recall_request};
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};

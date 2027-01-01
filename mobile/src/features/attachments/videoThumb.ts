@@ -9,6 +9,7 @@ const MAX_THUMBS = 40;
 const MAX_WIDTH = 480;
 // Vídeo que não responde não segura a fila das outras miniaturas.
 const TIMEOUT_MS = 15000;
+const CHECK_TIMEOUT_MS = 5000;
 
 type Slot = { value: VideoThumbnail | null; done: boolean; wanted: number; waiters: ((v: VideoThumbnail | null) => void)[] };
 
@@ -58,14 +59,32 @@ function sourceReady(player: VideoPlayer, subs: { remove(): void }[]): Promise<v
   });
 }
 
+// No Android, o `expo-video` abre o endereço na fila nativa que os módulos do Expo dividem, e um vídeo que não existe prende
+// a rede do app junto: um byte pedido antes diz se ele está lá.
+async function available(uri: string, headers?: Record<string, string>): Promise<boolean> {
+  if (Platform.OS !== 'android' || !/^https?:/i.test(uri)) return true;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), CHECK_TIMEOUT_MS);
+  try {
+    return (await fetch(uri, { headers: { ...headers, Range: 'bytes=0-0' }, signal: ctl.signal })).ok;
+  } finally {
+    clearTimeout(timer);
+    // Só o status interessa: servidor que ignora o Range mandaria o vídeo inteiro.
+    ctl.abort();
+  }
+}
+
 async function generate(uri: string, headers?: Record<string, string>): Promise<VideoThumbnail | null> {
-  const player = createVideoPlayer({ uri, headers });
+  let player: VideoPlayer | undefined;
   const subs: { remove(): void }[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    if (!await available(uri, headers)) return null;
+    const source = createVideoPlayer({ uri, headers });
+    player = source;
     // Um prazo só para carregar a fonte e tirar o quadro.
     const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), TIMEOUT_MS); });
-    const work = sourceReady(player, subs).then(() => player.generateThumbnailsAsync(0, { maxWidth: MAX_WIDTH }));
+    const work = sourceReady(source, subs).then(() => source.generateThumbnailsAsync(0, { maxWidth: MAX_WIDTH }));
     const frames = await Promise.race([work, timeout]);
     return frames?.[0] ?? null;
   } catch (e) {
@@ -76,7 +95,7 @@ async function generate(uri: string, headers?: Record<string, string>): Promise<
   } finally {
     clearTimeout(timer);
     for (const s of subs) s.remove();
-    player.release();
+    player?.release();
   }
 }
 

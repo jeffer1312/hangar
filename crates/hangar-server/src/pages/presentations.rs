@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::presentation::{self, STATE_MAX};
-use super::store::{KEPT, Store};
+use super::store::{KEPT, Store, answered};
 use crate::routes::AppState;
 
 #[derive(Deserialize)]
@@ -58,7 +58,13 @@ async fn save_state(st: &AppState, key: String, id: String, body: Choices) -> Re
 
 async fn put_state(State(st): State<Arc<AppState>>, Path((name, id)): Path<(String, String)>, body: Bytes) -> Result<Response, Response> {
     let key = session_key(&st, &name).await?;
-    save_state(&st, key, id, choices(&body)?).await
+    let body = choices(&body)?;
+    // Respondida, ela fica entre as anteriores sem a pessoa pedir.
+    let copy = body.state.as_ref().filter(|state| answered(state)).map(|state| (key.clone(), id.clone(), state.to_string()));
+    let sent = save_state(&st, key, id, body).await?;
+    // A escolha já está gravada: a cópia que falhou não a recusa, e a próxima escolha tenta de novo.
+    if let Some((key, id, state)) = copy { let _ = disk(&st, move |pages| pages.keep(&key, &id, &name, Some(&state))).await; }
+    Ok(sent)
 }
 
 async fn keep(State(st): State<Arc<AppState>>, Path((name, id)): Path<(String, String)>, body: Bytes) -> Result<Response, Response> {

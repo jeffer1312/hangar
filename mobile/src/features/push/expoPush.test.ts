@@ -227,7 +227,7 @@ describe('openFromNotification', () => {
 
   it('aviso do Assistente abre a conversa dele pela máquina que avisou', () => {
     openFromNotification({ server_id: 'casa', assistant_message_id: 'm1' }, [casa]);
-    expect(h.push).toHaveBeenCalledWith({ pathname: '/assistant', params: { server: 'casa' } });
+    expect(h.push).toHaveBeenCalledWith({ pathname: '/assistant', params: { server: 'casa', talk: '1' } });
   });
 
   it('fim da rodada da bancada abre a página da bancada da máquina que avisou', () => {

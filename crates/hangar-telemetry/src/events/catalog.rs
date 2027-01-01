@@ -221,14 +221,19 @@ pub const SERVER_CODES: &[&str] = &[
     "machine_move_spec_missing", "machine_move_summary_failed", "machine_move_task_failed", "machine_move_undone",
     "machine_move_unknown", "machine_move_unknown_machine", "machine_move_worktree_location",
     "session_machine_move_busy", "session_moved",
+    "remote_run_invalid", "remote_run_io", "remote_run_no_repo", "remote_run_off", "remote_run_outdated",
+    "remote_run_package_late", "remote_run_refused", "remote_run_secret", "remote_run_shared", "remote_run_stranger", "remote_run_unknown",
+    "remote_run_unknown_machine", "remote_run_unreachable",
     "bench_case_check_active", "bench_case_exists", "bench_case_last_test", "bench_case_not_checked",
     "bench_case_run_unfinished", "bench_clone_missing", "bench_competitor_exists", "bench_competitor_not_paused", "bench_competitor_ran", "bench_draft_conflict",
     "bench_duel_blind", "bench_duel_image_failed", "bench_duel_no_image", "bench_duel_not_last_vote", "bench_duel_not_ready",
     "bench_duel_not_revealed", "bench_duel_revealed", "bench_duel_stale", "bench_duel_vote_conflict", "bench_duel_votes_missing",
     "bench_env_conflict", "bench_estimate_refused", "bench_holdout_hidden", "bench_invalid_request", "bench_io_error",
     "bench_isolation_invalid", "bench_isolation_io", "bench_isolation_unavailable", "bench_not_found",
-    "bench_owner_only", "bench_request_conflict", "bench_run_active", "bench_run_finished", "bench_run_not_active", "bench_run_not_found",
+    "bench_open_owner_only", "bench_owner_only", "bench_request_conflict", "bench_run_active", "bench_run_finished", "bench_run_not_active", "bench_run_not_found",
     "bench_unavailable",
+    "look_changed", "look_character_missing", "look_image_dimensions", "look_image_missing", "look_image_name", "look_image_too_large", "look_image_unsupported",
+    "look_invalid", "look_personality_too_long", "look_unavailable", "look_undo_missing",
 ];
 
 /// Os `code = "…"` dos `tracing::warn!`/`error!` dos crates: só eles saem em `server_warn`, nunca a mensagem.
@@ -461,8 +466,10 @@ pub const WARN_CODES: &[&str] = &[
     "assistant_integration_secrets_unreadable", "assistant_integration_still_failing", "assistant_integrations_unreadable",
     "assistant_machine_failed", "assistant_media_refused", "assistant_media_transcription_failed", "assistant_personal_watch_failed", "assistant_peer_silent", "assistant_peer_unreadable", "assistant_quotas_failed", "assistant_agy_refused", "assistant_registry_unreadable", "assistant_settings_unreadable", "assistant_action_note_unsaved", "assistant_link_error_unparsed", "assistant_hangar_preview_raw", "assistant_help_timeout", "assistant_help_refused", "assistant_help_failed", "assistant_task_name_unresolved",
     "assistant_owner_request_already_used", "assistant_owner_request_consume_failed", "assistant_owner_request_no_message", "assistant_owner_request_unmatched", "assistant_owner_request_unread", "assistant_send_uncertain", "assistant_slack_channel_unreadable", "assistant_watched_rename_failed",
+    "assistant_agenda_unreadable", "assistant_agenda_event_unreadable", "assistant_agenda_cut",
     "assistant_round_failed", "assistant_round_panicked", "assistant_snooze_wake_failed", "assistant_card_expiry_wake_failed", "assistant_supersede_failed", "assistant_journal_write_failed", "assistant_pending_notify_twice", "assistant_snooze_unreadable", "assistant_send_failed", "assistant_tools_unreadable",
     "assistant_unavailable", "assistant_answer_failed", "assistant_answer_unsaved",
+    "look_background_kept", "look_last_good_unsaved", "look_read_failed", "look_storage_failed", "look_svg_failed", "look_watch_failed",
     "coordination_beta_unavailable", "coordination_beta_join_failed", "coord_parent_rows_unavailable", "coord_turn_read_failed", "coord_parent_sidecar_read_failed",
     "idle_parent_links_unread",
     "assistant_call_transcript_missing", "assistant_call_voice_unsaved", "assistant_call_replaced", "assistant_call_fallback_unsent",
@@ -472,6 +479,7 @@ pub const WARN_CODES: &[&str] = &[
     "assistant_zap_claim_failed", "assistant_zap_decision_reply_failed", "assistant_zap_gone", "assistant_zap_unknown_request",
     "assistant_zap_off_reply_failed", "assistant_zap_finish_failed", "assistant_zap_notify_failed", "agent_call_stop_failed",
     "agent_call_file_left", "assistant_zap_mark_read_failed", "assistant_zap_typing_failed", "assistant_zap_typing_off_failed",
+    "voice_google_close_failed", "voice_google_file_left", "voice_google_pane_unsaved",
 ];
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
@@ -493,7 +501,7 @@ pub const WARN_MODULES: &[&str] = &[
     "permission_control", "placement", "plans", "plugin", "plugin_listener", "plugin_state", "plugin_token", "plugins",
     "port_preview", "port_stop", "port_tunnel", "presence", "preview", "prewarm", "problem_gate", "projects", "projects_routes",
     "provider_accounts", "provider_discovery", "provider_hooks", "provider_info", "provider_models", "proxy",
-    "psmux", "push", "push_expo", "queue_confirm", "queue_feed", "queue_panel", "quota_history", "quota_priority", "registration", "remote_browser", "remote_fs", "resource_catalog",
+    "psmux", "push", "push_expo", "queue_confirm", "queue_feed", "queue_panel", "quota_history", "quota_priority", "registration", "remote_browser", "remote_fs", "remote_run", "resource_catalog",
     "restart_intent", "reviews", "routes", "runtime", "runtime_queue", "scheduled_tasks", "search", "search_context",
     "search_hits", "send", "send_cli", "server", "session_defaults", "session_media", "session_open",
     "session_description", "session_open_fields", "session_open_policy", "session_ports", "session_rename", "session_sleep",
@@ -509,7 +517,7 @@ pub const WARN_MODULES: &[&str] = &[
     "worktree_routes", "telemetry_log", "telemetry_names", "telemetry_scrub", "orgs", "org", "webhooks",
     "assistant", "agent_call", "agy_mic", "webrtc", "zap", "zap_update",
     // Recursos em crate próprio e a ligação deles com o servidor.
-    "accounts_service", "assistant_service", "integrations_host", "integrations_service", "memory_host", "memory_service", "runtime_host", "search_host", "session_base", "telemetry_marks", "vault_host",
+    "accounts_service", "assistant_look", "assistant_service", "integrations_host", "integrations_service", "memory_host", "memory_service", "runtime_host", "search_host", "session_base", "telemetry_marks", "vault_host",
 ];
 
 /// Rotas que os apps chamam e que não têm nome próprio em `FEATURE_ROUTES`/`CLIENT_READS`: o modelo (`{}` é um
@@ -752,8 +760,12 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/assistant/pendings", "assistant.pendings"), ("/api/assistant/pendings/{}/resolve", "assistant.pendings.resolve"),
     ("/api/assistant/pendings/{}/snooze", "assistant.pendings.snooze"), ("/api/assistant/pendings/{}/mute", "assistant.pendings.mute"),
     ("/api/assistant/uploads", "assistant.uploads"), ("/api/assistant/uploads/{}", "assistant.uploads.item"), ("/api/assistant/overview", "assistant.overview"),
+    ("/api/assistant/agenda", "assistant.agenda"),
     ("/api/assistant/whatsapp", "assistant.whatsapp"), ("/api/assistant/whatsapp/watched", "assistant.whatsapp.watched"),
     ("/api/assistant/whatsapp/unignore", "assistant.whatsapp.unignore"),
+    ("/api/assistant/look", "assistant.look"), ("/api/assistant/look/undo", "assistant.look.undo"), ("/api/assistant/look/restore", "assistant.look.restore"),
+    ("/api/assistant/look/personality", "assistant.look.personality"), ("/api/assistant/look/images", "assistant.look.images"),
+    ("/api/assistant/look/images/{}", "assistant.look.images.item"), ("/api/assistant/look/characters/{}", "assistant.look.characters.item"),
     ("/api/zap", "zap"), ("/api/zap/install", "zap.install"), ("/api/zap/account", "zap.account"), ("/api/zap/update", "zap.update"),
     ("/api/zap/pair", "zap.pair"), ("/api/zap/disconnect", "zap.disconnect"), ("/api/zap/pause", "zap.pause"),
     ("/api/zap/resume", "zap.resume"), ("/api/zap/uninstall", "zap.uninstall"), ("/api/zap/allowed", "zap.allowed"),

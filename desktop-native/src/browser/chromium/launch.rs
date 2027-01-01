@@ -115,7 +115,7 @@ fn snap(bin: &Path) -> bool {
     head.starts_with(b"#!") && head.windows(6).any(|w| w == b"/snap/")
 }
 
-fn usable(bin: &Path) -> bool {
+pub(super) fn usable(bin: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(bin).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
@@ -205,7 +205,9 @@ pub fn spawn(bin: &Path, profile: &Path, scale: f32, keep_background_active: boo
     let (reader, their_out) = io::pipe()?;
     let (fd_in, fd_out) = (their_in.as_raw_fd(), their_out.as_raw_fd());
     let mut command = Command::new(bin);
-    command.args(args(bin, profile, scale, keep_background_active)).args(if assistant { assistant_args(bin) } else { Vec::new() }).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log_file());
+    if super::fluid::is(bin) { command.args(super::fluid::args(profile, &scale_arg(scale))); }
+    else { command.args(args(bin, profile, scale, keep_background_active)).args(if assistant { assistant_args(bin) } else { Vec::new() }); }
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(log_file());
     // SAFETY: só chamadas async-signal-safe entre o fork e o exec.
     unsafe {
         command.pre_exec(move || {

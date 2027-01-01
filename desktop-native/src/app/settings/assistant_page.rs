@@ -18,7 +18,7 @@ const TWO_COLUMNS: f32 = 760.;
 /// A partir desta largura os cartões da esquerda se dividem em duas colunas.
 const THREE_COLUMNS: f32 = 1240.;
 /// A gravação do texto espera a pessoa parar de digitar.
-const TYPING_PAUSE: Duration = Duration::from_millis(700);
+pub(super) const TYPING_PAUSE: Duration = Duration::from_millis(700);
 /// Desta API em diante o servidor grava só o que veio no `PUT /assistant/settings`; o anterior troca a configuração
 /// inteira pelo corpo, e o campo que faltar volta ao padrão (o Assistente desligaria).
 const PATCH_API: u32 = 48;
@@ -1028,7 +1028,7 @@ impl Hangar {
     fn page_machine_key(&self) -> Option<String> { self.page_machine().map(|m| m.key.clone()) }
 
     /// "Conectar": as integrações da máquina do Assistente; outra máquina vira a ativa antes, como no seletor.
-    fn open_assistant_integrations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_assistant_integrations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(key) = self.page_machine_key() && !self.is_active_key(&key)
             && let Some(entry) = self.servers.iter().find(|s| super::servers::norm(&s.address) == key).cloned() {
             self.activate_server(entry, window, cx);
@@ -1262,7 +1262,7 @@ impl Hangar {
             .on_click(cx.listener(|this, _, _, cx| { this.assistant.page.touch(Field::Run); this.run_assistant(cx); }));
         let beta = self.assistant.beta;
         let open = press("assistant-page-open", Look::Plain).disabled(!beta).when(!beta, |el| el.opacity(0.5)).child(tr("assistant_page_open_chat"))
-            .on_click(cx.listener(|this, _, window, cx| this.open_assistant(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.open_assistant_conversation(window, cx)));
         let weak = cx.entity().downgrade();
         let master = toggle("assistant-page-master".into(), on, busy_master, tr("assistant_page_master_label"), window, cx, move |next, window, cx| {
             let _ = weak.update(cx, |this, cx| {
@@ -1786,7 +1786,7 @@ impl Hangar {
                 })),
         };
         let all = press("assistant-page-activity-all", Look::Ghost).child(tr("assistant_page_see_all"))
-            .on_click(cx.listener(|this, _, window, cx| this.open_assistant(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.open_assistant_conversation(window, cx)));
         card(ICON_ACTIVITY, tr("assistant_page_activity_title"), None, Some(all.into_any_element()), body)
     }
 

@@ -1,17 +1,19 @@
 //! Uma chamada por servidor; o aparelho que abriu por último é o dono. Sem dono, a chamada espera um prazo e encerra.
 use super::call::{CallOptions, Spawn, Voice};
+use super::google::{self, AgyHost, GoogleCalls, Reach, Served};
 use super::controller::{Controller, DeviceLink};
 use super::machines::{Machines, SelfApi};
 use super::organizer::{guest_tools_for, tools_for};
 use super::protocol::{ClientMsg, Screen, ServerMsg, ToController};
 use super::rpc::Rpc;
-use super::settings::{self, VOICES, VoiceSettings};
+use super::settings::{self, Provider, VOICES, VoiceSettings};
 use crate::accounts::AccountService;
 use crate::routes::AppState;
+use hangar_voice::google::GoogleOptions;
 use serde_json::Value;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, atomic::{AtomicU64, Ordering}};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -78,7 +80,11 @@ struct LiveCall {
     /// Fica aqui a chamada inteira: o controlador encerra quando o canal fecha.
     to_controller: mpsc::UnboundedSender<ToController>,
     link: DeviceLink,
+    /// De onde o aparelho dono conectou: a voz do Google responde a oferta dele por aí.
+    device: DeviceAddress,
 }
+
+type DeviceAddress = Arc<Mutex<Option<IpAddr>>>;
 
 /// Espera depois de uma leitura falha da lista de vozes.
 const VOICE_LIST_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
@@ -96,17 +102,22 @@ pub struct VoiceHub {
     live: Mutex<Option<LiveCall>>,
     /// Dois aparelhos abrindo juntos não sobem duas chamadas.
     opening: tokio::sync::Mutex<()>,
+    /// `CallOptions::spoken_turn` da chamada do dono.
+    spoken_turn: Arc<AtomicBool>,
     next: AtomicU64,
     /// Vozes que o Codex instalado aceita, lidas dele uma vez, e quando a última leitura falhou. A trava assíncrona faz
     /// pedidos simultâneos esperarem a mesma leitura em vez de subir um app-server cada.
     voices: tokio::sync::Mutex<(Option<Vec<String>>, Option<std::time::Instant>)>,
+    google: GoogleCalls,
 }
 
 /// O que a conexão do aparelho recebe ao virar dono.
 pub struct Attached { pub epoch: u64, pub from_call: mpsc::UnboundedReceiver<ServerMsg> }
 
 /// O `hello` do aparelho.
-pub struct Hello { pub client: String, pub screen: Option<Screen>, pub caps: Vec<String>, pub actions: Vec<Value> }
+pub struct Hello { pub client: String, pub screen: Option<Screen>, pub caps: Vec<String>, pub actions: Vec<Value>,
+    /// O endereço dele, já sem o proxy.
+    pub address: Option<IpAddr> }
 
 impl Default for VoiceHub {
     fn default() -> Self { Self::new() }
@@ -123,11 +134,20 @@ impl VoiceHub {
     /// Sem a chave do Jev do ambiente: o teste nunca fala com o Jev de verdade.
     pub fn with_parts(p: TestParts) -> Self {
         Self { home: p.home, claude_dir: p.claude_dir, env_jev_key: None, grace: p.grace, accounts: p.accounts, spawn: p.spawn,
-            own: OnceLock::new(), live: Mutex::new(None), opening: tokio::sync::Mutex::new(()), next: AtomicU64::new(0),
-            voices: tokio::sync::Mutex::new((None, None)) }
+            own: OnceLock::new(), live: Mutex::new(None), opening: tokio::sync::Mutex::new(()), spoken_turn: Arc::default(), next: AtomicU64::new(0),
+            voices: tokio::sync::Mutex::new((None, None)), google: GoogleCalls::default() }
     }
 
     pub fn home(&self) -> &Path { &self.home }
+
+    pub(crate) fn google(&self) -> &GoogleCalls { &self.google }
+
+    /// Se a voz do Google serve nesta máquina. O teste, que traz as próprias contas, nunca pergunta ao `agy` de verdade.
+    pub(crate) async fn google_reach(&self, st: &Arc<AppState>) -> Reach {
+        if self.accounts.is_some() { return Reach::NoAgy; }
+        let st = st.clone();
+        tokio::task::spawn_blocking(move || google::reach(&st)).await.unwrap_or(Reach::NoAgy)
+    }
 
     /// As vozes do Codex e se a lista é dele (`true`) ou a fixa de reserva. A primeira leitura sobe um app-server e fica
     /// guardada; falha espera `VOICE_LIST_RETRY` antes de tentar de novo.
@@ -169,6 +189,17 @@ impl VoiceHub {
 
     pub fn set_self(&self, addr: SocketAddr, token: &str) { let _ = self.own.set(SelfApi::new(addr, token)); }
 
+    /// A chamada do dono está no turno de uma fala nova dele.
+    pub fn spoken_turn(&self) -> &Arc<AtomicBool> { &self.spoken_turn }
+
+    /// O número da chamada aberta do dono.
+    pub(crate) fn owner_call(&self) -> Option<u64> { self.lock().as_ref().filter(|call| call.who.is_owner()).map(|call| call.call_id) }
+
+    /// Conta à chamada `call` algo que o servidor fez por ela. O fim de uma ferramenta de chamada que já acabou não entra na seguinte.
+    pub(crate) fn tell(&self, call: u64, msg: ToController) {
+        if let Some(live) = &*self.lock() && live.call_id == call && live.who.is_owner() { let _ = live.to_controller.send(msg); }
+    }
+
     pub fn self_api(&self) -> Option<SelfApi> { self.own.get().cloned() }
 
     fn lock(&self) -> MutexGuard<'_, Option<LiveCall>> { self.live.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -191,11 +222,11 @@ impl VoiceHub {
     }
 
     /// O aparelho vira dono: assume a chamada viva ou abre uma. `Err` é o código que vai ao aparelho.
-    pub async fn attach(self: &Arc<Self>, st: &AppState, hello: Hello, who: Identity) -> Result<Attached, &'static str> {
+    pub async fn attach(self: &Arc<Self>, st: &Arc<AppState>, hello: Hello, who: Identity) -> Result<Attached, &'static str> {
         let _opening = self.opening.lock().await;
         let (owner, from_call) = mpsc::unbounded_channel();
         let epoch = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-        let Hello { client, screen, caps, actions } = hello;
+        let Hello { client, screen, caps, actions, address } = hello;
         let device_hello = ClientMsg::Hello { client: client.clone(), screen: screen.clone(), caps: caps.clone(), actions };
         {
             let mut live = self.lock();
@@ -216,6 +247,7 @@ impl VoiceHub {
                 log_owner("voice call taken over", &client);
                 if let Some(old) = call.link.replace_owner(owner, caps, screen) { let _ = old.send(ServerMsg::Taken); }
                 (call.epoch, call.client) = (epoch, client);
+                *call.device.lock().unwrap_or_else(|e| e.into_inner()) = address;
                 // A oferta que o aparelho manda em seguida vira a passagem da conversa falada para ele.
                 let _ = call.to_controller.send(ToController::OwnerChanged);
                 let _ = call.to_controller.send(ToController::Device(device_hello));
@@ -227,7 +259,11 @@ impl VoiceHub {
         let (gate, chosen) = tokio::task::spawn_blocking(move || {
             (settings::read_gate(&hub.home, &hub.claude_dir, hub.env_jev_key.clone()), hub.settings_for(&reader))
         }).await.map_err(|_| "failed")?;
-        let spawn = self.spawn_for(st, &chosen.codex_account).await?;
+        let google = who.is_owner() && chosen.provider == Provider::Google;
+        let spawn = if google {
+            if let Some(code) = self.google_reach(st).await.refusal() { return Err(code); }
+            None
+        } else { Some(self.spawn_for(st, &chosen.codex_account).await?) };
         let Some(own) = self.self_api() else { super::log("voice refused: own api not ready"); return Err("failed") };
         // O convidado passa pelo porteiro com o token dele: só as sessões que ele vê, na pasta dele, nesta máquina.
         let (own, peers, jev, guest_root) = match &who {
@@ -236,16 +272,31 @@ impl VoiceHub {
                 Arc::new(crate::groups::peers::PeerClient::new(crate::groups::peers::PeerBook::new(None))), None, Some(root.clone())),
         };
         let name = screen.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+        let target_server = screen.as_ref().map(|s| s.server.clone()).unwrap_or_default();
         let context = if name.is_empty() { "Nenhuma sessão aberta na tela.".to_owned() } else { format!("A sessão na tela agora é {name}.") };
         let hangar_mcp = if who.is_owner() { own.voice_mcp(&st.cfg.internal_secret) } else { None };
         if who.is_owner() && hangar_mcp.is_none() { super::log("voice mcp off: no random bytes for the signature"); }
+        let call_id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        let (assistant, round) = match &who {
+            Identity::Owner => { let (kit, round) = super::assistant_kit::kit(st, &own, call_id).await; (Some(kit), round) }
+            Identity::Guest { .. } => (None, None),
+        };
+        let spoken_turn = if who.is_owner() { self.spoken_turn.clone() } else { Arc::default() };
         let tools = if who.is_owner() { tools_for(&caps) } else { guest_tools_for(&caps) };
-        let options = CallOptions { voice: chosen.voice.filter(|v| self.voice_allowed(v)), context, target: name,
+        let options = CallOptions { voice: chosen.voice.filter(|v| self.voice_allowed(v)), context, target: name, target_server,
             organizer: chosen.organizer, tools, voice_dir: who.voice_dir(&self.home),
             audio_grace: self.grace, hangar_mcp, command_limit: super::call::COMMAND_LIMIT, result_silence: super::organizer::RESULT_SILENCE,
-            style: chosen.style, guest_root: guest_root.clone() };
+            style: chosen.style, guest_root: guest_root.clone(), assistant, spoken_turn };
         let (events_tx, events) = async_channel::unbounded();
-        let voice = Voice::start(options, spawn, events_tx);
+        let device: DeviceAddress = Arc::new(Mutex::new(address));
+        let voice = match spawn {
+            Some(spawn) => Voice::start(options, spawn, events_tx),
+            None => {
+                let (door, tools, served) = google::door(Served::new(st, round.as_ref().map(|round| round.token.clone())));
+                let host = Arc::new(AgyHost::new(st.clone(), door));
+                Voice::start_google(GoogleOptions { call: options, host, tools, served, device: device.clone() }, events_tx)
+            }
+        };
         // Sem id fica vazio: o aparelho mostra o nome que ele mesmo dá a este servidor.
         let own_label = st.groups.as_ref().map(|g| g.server_id().to_owned()).unwrap_or_default();
         let machines = Arc::new(Machines { own, peers, own_label, guest_root });
@@ -254,12 +305,12 @@ impl VoiceHub {
         let controller = Controller::new(voice, machines, jev, link.clone(), st.diag.clone());
         let (to_controller, from_device) = mpsc::unbounded_channel();
         let _ = to_controller.send(ToController::Device(device_hello));
-        let call_id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         log_owner("voice call opened", &client);
-        *self.lock() = Some(LiveCall { call_id, who, epoch, client, to_controller, link });
+        *self.lock() = Some(LiveCall { call_id, who, epoch, client, to_controller, link, device });
         let (hub, telemetry, opened) = (self.clone(), st.telemetry.clone(), std::time::Instant::now());
         tokio::spawn(async move {
             let ended = controller.run(events, from_device).await;
+            drop(round);
             hub.ended(call_id);
             // A chamada inteira, também a que passou de um aparelho a outro, com o que a encerrou.
             if let Some(telemetry) = telemetry {

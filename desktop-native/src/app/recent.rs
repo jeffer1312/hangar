@@ -464,7 +464,7 @@ impl Hangar {
             Some(Ok(lines)) if lines.is_empty() => div().text_sm().text_color(theme::muted()).child(tr("create_no_messages")).into_any_element(),
             Some(Ok(lines)) => render_preview_lines(lines, cx).into_any_element(),
         };
-        let composer = self.render_composer(false, false, false, 0, false, false, window, cx);
+        let composer = self.render_composer(false, false, false, false, window, cx);
         // Mesma view da tela sem sessão: a pílula de conta e o menu dela (com a cota) vêm de lá.
         let account = self.api.clone().and_then(|api| {
             let codex = [&entry.conta, entry.codex_account.as_ref().unwrap_or(&String::new())].into_iter()

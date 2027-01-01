@@ -56,6 +56,36 @@ sai a lista inteira. Vale igual para convidado, sobre as linhas que ele vê.
 das sessões nascem, para ler) e `PUT` grava `name` e/ou `folder` (`""` volta à padrão). `POST /api/sessions` com
 `assistant_folder: true` e `name`, sem `cwd`, abre em `<base>/<name>`, criada se faltar.
 
+**Aparência do Assistente (somente o dono):** guardada em `~/.hangar/assistant/look/` da máquina em que o Assistente roda; o `look.json` também se edita à mão.
+`GET /api/assistant/look` devolve `{look, rev, error, characters, images, undo}`: `characters` traz os ids dos personagens prontos, `images` os arquivos
+da pessoa e os fundos que o Assistente desenhou (`generated-…`, apagados sozinhos quando ninguém mais os usa) e `undo` o id da mudança que o Desfazer volta agora (`null` quando não há ou algo mudou depois). Com o arquivo quebrado, `error` é `{line, message}` e `look`, a última
+aparência que funcionou. Toda mudança manda o `rev` que leu e recebe a aparência nova no mesmo formato.
+
+| Rota | O que faz |
+| --- | --- |
+| `PATCH /api/assistant/look` | `{rev, character?, accent?, surface?, background?, personality?, pieces?}`; campo ausente fica como está |
+| `POST /api/assistant/look/undo` | `{id}`: volta a última mudança |
+| `POST /api/assistant/look/restore` | `{rev}`: troca o arquivo quebrado pelo último que funcionou; o Desfazer devolve o quebrado |
+| `GET` e `PUT /api/assistant/look/personality` | `{text, rev}`, até 2.000 caracteres, com `rev` próprio |
+| `POST /api/assistant/look/images` | o arquivo cru no corpo (PNG, JPEG ou WebP, até 10 MB), reduzido a 2048 px de lado; responde `{file}`, que vale como `background` e, com `own:` na frente, como `character` |
+| `GET` e `DELETE /api/assistant/look/images/{file}` | a imagem, com `ETag` e o nome codificado na URL; apagar a que está em uso volta o personagem ao orbe ou tira o fundo |
+| `GET /api/assistant/look/characters/{id}` | o desenho do personagem pronto, com `ETag`; o `orb` é desenhado pelo app |
+
+Recusas: 409 `look_changed` (outro mudou antes), 409 `look_invalid` (arquivo quebrado), 404 `look_undo_missing`, `look_image_missing` e `look_character_missing`, 400
+`look_image_name` e `look_personality_too_long`, 413 `look_image_too_large` (arquivo) e `look_image_dimensions` (lado ou total de pixels), 415 `look_image_unsupported`, 503 `look_unavailable`. O evento `assistant` da lista do dono traz
+`look_rev`, um valor que muda quando o `look.json`, o `personality.md`, a lista de arquivos de `images/` ou o `undo` mudam, também por um editor: a tela relê. Ele não é o `rev`
+dos pedidos, e falta até a primeira leitura da aparência e do banco do Assistente.
+
+A pedido do dono, o Assistente muda a aparência pela tool `assistant_look` do MCP dele. A mensagem da rodada, em `GET /api/assistant/messages`, e a linha
+"Mudou a aparência" de `steps`, em `GET /api/assistant/rounds/{id}`, trazem então `look_undo`, o `id` de `POST /api/assistant/look/undo`, que volta o que a
+rodada mudou; se a pessoa mexeu na aparência no meio dela, só a parte depois dessa edição, que fica. O campo falta nas outras, e só vale enquanto for igual ao `undo` da aparência.
+
+**Agenda do Assistente (somente o dono):** `GET /api/assistant/agenda` devolve `{state, day, time_zone, events}` com os compromissos de hoje no fuso da máquina do
+Assistente, lidos da Google Agenda ligada nela sem rodada e sem cartão. `state` é `ready`, `missing` (nenhuma agenda ligada, ou só agenda restrita a projetos) ou `excluded` (há, mas está em
+`excluded_integrations`); nos dois últimos, `events` vem vazio. Cada evento é `{id, title, start, end, all_day}`: `title` é `null` sem nome, e `start` e `end` são RFC 3339
+com fuso, `null` no dia todo. Dia todo primeiro, depois pela hora; cancelado e recusado pela pessoa ficam fora. A leitura vale 5 min, e `?fresh=1` a refaz. A que falha é
+503 `assistant_agenda_unreadable` com o motivo, nunca uma lista vazia. Desde a API 89 (`AGENDA_API`).
+
 **Sessões de todos os PCs (somente o dono):** `GET /api/fleet/sessions` devolve `{machines: [{id, name?, this_machine, online, error?, sessions}]}`, esta
 máquina primeiro e depois cada PC ativo do `peers.json`. `sessions` traz as linhas de `GET /api/sessions` como cada PC as deu, e `name` é o rótulo do
 perfil da máquina. O PC cuja lista não veio aparece com `online: false`, o motivo em `error` e `sessions` vazia; se a lista que falhou é a daqui, vem
@@ -109,3 +139,39 @@ avisos com o mesmo valor seguirem numa conversa só; em `target` `new`, o opcion
 até 256 caracteres cada) diz a etapa e o título do cartão do pedido na conversa; sem ele na edição os dois ficam, e `{}` os tira.
 O app nativo e o app do celular apresentam a lista e o editor em Configurações > Tarefas agendadas.
 Veja [os horários, destinos e a retomada](USAGE.md#tarefas-agendadas).
+
+**Voz ao vivo:** `GET /api/voice/settings` traz `settings.provider` (`codex` ou `google`) e `providers`, com
+`{id, available, reason}` de cada um nesta máquina; `enabled` responde pelo escolhido. `reason` é `null` quando serve; senão,
+`codex_missing`, `no_account`, `google_missing` (sem o `agy`), `google_signed_out` (falta entrar na conta), `google_terms` (faltam os Termos do Google) ou `google_checking`
+(a conferência ainda corre: consulte de novo). `PUT` com `provider` troca o fornecedor; sem o campo, fica o gravado. Na volta
+do Google ao Codex, se a `codex_account` gravada já não existe, vale a `default` (ou a primeira visível) e a resposta traz a que ficou; nos
+outros casos, conta que não existe volta 400 `unknown_account`. Convidado não vê
+`provider` nem `providers` e usa sempre o Codex. No WebSocket `/api/voice`, a abertura recusa com `error{code}` `google_missing`,
+`google_signed_out` ou `google_terms`. A chamada do Codex acaba com `account_without_voice` quando a conta do ChatGPT não tem a voz (plano grátis). A do Google acaba com `network` (sem caminho direto entre o aparelho e o servidor), `google_open` (a voz
+não abriu) ou `google_closed` (o `agy` encerrou a conversa). A oferta e a resposta WebRTC têm o mesmo formato nos dois fornecedores.
+
+`error` do `state` (`{"code", "text"}` ou `null`) vem da chamada ou de uma ação. O de uma ação some na fala seguinte dele;
+o da chamada, quando `phase` volta a `live`. `phase` só é `live` com o aparelho conectado e, no Google, com o `agy` já
+ouvindo; áudio caído volta a `connecting` até a oferta seguinte.
+
+O `state` do WebSocket traz ainda três campos, iguais nos dois fornecedores; o cliente que não os conhece os ignora, e a tela segue sem eles
+quando o servidor não os manda:
+
+- `doing`: a ação sobre uma sessão que está em andamento, `{"id", "action", "text", "session"}` ou `null`. `action` é
+  `close`, `interrupt`, `open` ou `send`; `text`, a frase pronta ("Fechando a sessão teste") e `session` é `null` enquanto a sessão ainda está nascendo. Sai quando a ação responde: se deu certo, aparece em `done`.
+- `done`: o que a voz fez na chamada, até 20 itens, o mais novo primeiro: `{"id", "text", "asked", "at", "session"}`. `text` é a frase
+  pronta ("Fechou a sessão teste"), `asked` a fala que pediu ou `null`, `at` em ms desde 1970 e `session` `{"server", "name"}` ou `null`
+  (`server` vazio é este servidor). Só entra o que deu certo; leitura não entra. No Google, `asked` pode chegar num retrato seguinte.
+- `unfulfilled`: `null` ou `{"id", "text", "action", "dismiss", "session"}`, quando a voz disse ter feito algo que não aconteceu. `action` é
+  o texto do botão que faz a ação agora, `null` quando não há alvo certo; `dismiss`, o do que só tira o aviso.
+
+O aparelho responde ao aviso com `{"type": "unfulfilled", "id", "run"}`: `run: true` faz a ação e `false` não; os dois tiram o aviso, e `id`
+de um aviso que já saiu não faz nada. O resultado da ação aparece em `done`, ou em `error` se falhou.
+
+**MCP da chamada do Google:** `/mcp/voice/`, só de loopback e só com o token da chamada aberta. Não é rota para clientes.
+
+**Memória pela voz do dono:** as tools `memory_search`, `memory_read`, `memory_save` e `memory_forget` do `/mcp/` aceitam `sessao` quando quem
+chama é a voz: com ela, o projeto da sessão e as camadas Pessoal e Conhecimento; sem ela, só as camadas, e o pedido da memória do
+projeto volta `memory_voice_needs_session`. Pela voz, toda tool que muda algo
+(`memory_save`, `memory_forget`, `send`, `scheduled_tasks`, as do `/mcp/assistant/` na rodada da chamada e a escrita de integração, também a
+"sempre permitida" e a de outra máquina) volta `voice_not_asked` fora do turno de uma fala do dono.

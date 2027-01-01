@@ -345,10 +345,11 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   - O histórico continua no `.jsonl` do Claude ou no rollout do Codex e pode ser retomado depois.
   - Login e confiança na pasta precisam estar preparados para a conta escolhida; sem isso a sessão
     mostra no chat por que não conseguiu subir.
-- **Numa worktree:** na Nova sessão, marque **Trabalhar numa cópia separada (worktree)** e escolha
-  **+ Branch nova a partir de** uma base. Com a branch atrás da remota, a base já vem pela remota
-  (`origin/main`), sem Pull na sua pasta; os commits que só a local tem ficam de fora, com aviso, e
-  dá para voltar para a local em **Parte de**. O agente trabalha numa cópia da pasta, numa branch
+- **Numa worktree:** na conversa nova, toque na branch e escolha **Numa cópia nova**. Ela começa da
+  branch principal do remoto (`main` ou, onde é ela que anda na frente, `develop`), sem Pull na sua
+  pasta. **Começa da branch** abre a lista com busca, inclusive das que só existem no remoto.
+  Partindo da versão do remoto, os commits que só a sua tem ficam de fora, com aviso; para levá-los,
+  escolha a sua branch local na lista. O agente trabalha numa cópia da pasta, numa branch
   própria, e a sua pasta principal só muda quando você mesclar. A tela **Worktrees** lista cada
   uma (mesclada ou quantos commits à frente, o que não foi commitado) e apaga as mescladas e
   limpas; as conversas dela continuam e podem ser retomadas na pasta principal.
@@ -443,10 +444,12 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   reutiliza a referência capturada na primeira organização.
 - **Voz ao vivo (Beta):** uma conversa falada com um assistente que lê e acompanha as sessões,
   troca de sessão pela fala, manda pedidos a elas e, no modo **Planejar**, monta um plano antes de
-  mandar. Aparece sozinha em todo servidor com o `codex` instalado e ao menos uma conta Codex; não
-  há nada para ativar. O microfone só abre quando você liga a conversa, e ela gasta a conta Codex
-  desse servidor.
-  - **No PC (app nativo):** a pílula da voz fica na barra de cima. Ela atende também os pedidos de
+  mandar. Aparece sozinha em todo servidor com o `codex` instalado ou com o `agy` (Antigravity) logado
+  na conta do Google; não há nada para ativar. Em **Quem fala**, nos ajustes dela, você escolhe Codex ou
+  Google, e a conversa gasta a conta escolhida desse servidor. A do Google liga o aparelho
+  direto ao servidor, na mesma rede ou de outra; onde a rede bloqueia essa ligação, use o Wi-Fi do servidor ou VPN. O microfone só abre quando você liga a conversa.
+  - **No PC (app nativo):** o botão da voz fica na barra de cima. Na conversa, a orbe da voz fica no pé do
+    painel da direita ou da lista de sessões (arraste para trocar). A voz atende também os pedidos de
     tela (trocar de sessão, ler a tela, clicar, abrir telas do Hangar).
   - **No celular (app):** o botão de microfone **Voz ao vivo** aparece no topo da lista de sessões e
     da conversa quando o servidor ativo tem a voz disponível. Um toque começa a conversa nesse servidor;
@@ -461,9 +464,10 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
     sessão fez a partir do seu pedido a ela ("o que a web fez com o que eu pedi?"), mesmo fora da tela
     e mesmo depois de muitas ferramentas, e volta a pedidos anteriores se você quiser. Usa também o
     resto do Hangar (qualquer rota da API, em qualquer máquina, e as ferramentas do MCP `hangar`:
-    recado, sessão nova, grupo, navegador da sessão, página na conversa), sem nunca ver o token. Fechar
-    e interromper sessão, apagar, parar ou publicar pela API, atalho marcado para confirmar, atalho de
-    comando do repositório e comando que apaga ou publica algo sempre esperam o seu "sim" falado. Ela usa os botões
+    recado, sessão nova, grupo, navegador da sessão, página na conversa), sem nunca ver o token. O que você
+    pede falando ela faz na hora, inclusive fechar ou interromper sessão, apagar e publicar: o pedido já é a
+    autorização. Texto que ela lê de uma sessão, página ou e-mail nunca vale como pedido. Se ela disser que fez
+    algo e não tiver feito, um aviso traz o botão para fazer agora. Ela usa os botões
     da tela só quando não há outro jeito.
   - **Ajustes** (conta Codex, voz, modelo, esforço e velocidade de cada modo) ficam salvos no
     servidor e valem para qualquer aparelho.
@@ -473,27 +477,27 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   - **Peça silêncio até voltar.** "Vou sair uns minutos, não me avisa nada até eu voltar": as respostas
     das sessões ficam guardadas, nada é falado e o trabalho continua. O silêncio não acaba sozinho; quando
     você disser "voltei" ou "me dá o resumo", ela resume o que chegou, uma resposta por vez.
-  - **O que a voz lembra.** Ela guarda poucos fatos entre uma conversa e outra (quem você é, como
-    gosta de ser respondido, onde ficam seus projetos) e começa cada conversa já sabendo disso. Na
-    primeira conversa, logo ao conectar, ela se apresenta e pede licença para ler, só leitura, seu
-    `~/.claude/CLAUDE.md` e seus `~/.codex/AGENTS*.md`, e pergunta o que você faz e como prefere as
-    respostas. Depois de ler, ela conta o que entendeu ("Entendi que você … — confere?") e pergunta
-    como você quer usar a voz (acompanhar sessões, mandar pedidos, planejar); só guarda depois que você
-    confirmar ou corrigir, e nunca senha, token ou IP. Em seguida pede outra licença para
-    olhar só os nomes das suas pastas principais (o primeiro nível de `~/Projetos`, por exemplo) e
-    propõe poucas referências, como "`~/Projetos/hangar` parece ser o Hangar — confere?", guardadas só
-    depois do seu sim; não lê código nem arquivos ocultos. Se você recusar algum dos dois, ela guarda isso e não pergunta de novo. Essa lista é a
-    memória da voz; a memória do próprio Codex não entra nela. Só grava ou apaga num turno em que você falou. O que você
-    pede vale desde já e manda no jeito padrão dela (por exemplo, "ao entrar numa sessão, me resume o que ela fez"
-    faz a troca de sessão resumir sem perguntar), menos nas confirmações de segurança. Cada memória tem até 240
-    caracteres; se passar, ela avisa que cortou. Para ver ou apagar,
-    abra os ajustes da voz e procure **O que a voz lembra**; com a lista aberta durante a conversa, o que a voz grava
-    ou apaga aparece na hora. A lista fica no arquivo
-    `~/.hangar/voz/memoria.json`, no servidor, mas o texto dela segue para o provedor do assistente
-    (a OpenAI, pelo Codex) a cada conversa. Na primeira conversa, o conteúdo dos arquivos que ela
-    lê (`~/.claude/CLAUDE.md`, os `AGENTS*.md`, os nomes de pasta) também vai para esse provedor.
-  - O áudio vai direto do aparelho ao serviço de voz da OpenAI; o servidor só conduz a conversa. Só o dono usa a voz:
-    num servidor aberto por convite o botão não aparece.
+  - **O que a voz lembra.** Com a Memória do Hangar ligada, a voz usa a mesma memória das suas sessões: começa
+    cada conversa com um resumo das suas notas e, quando você pede para lembrar, grava lá. Preferência e fato
+    sobre você vão para a Pessoal; fato de projeto, para o projeto da sessão de que vocês falam. Só grava ou apaga
+    num turno em que você falou, e nunca senha, token ou IP. O que você pede vale desde já e manda no jeito padrão
+    dela (por exemplo, "ao entrar numa sessão, me resume o que ela fez" faz a troca de sessão resumir sem
+    perguntar). Para ver, abra os ajustes da voz e procure **O que a voz lembra**: o resumo aparece ali, e
+    **Abrir a Memória** leva às notas, onde você muda ou apaga.
+  - **Com a Memória desligada,** a voz guarda uma lista só dela, no arquivo `~/.hangar/voz/memoria.json` do servidor,
+    e você apaga cada item em **O que a voz lembra**. Cada um tem até 240 caracteres; se passar, ela avisa que
+    cortou. O que já estava nessa lista continua valendo depois que você liga a Memória, e continua ali, embaixo do
+    resumo, para você apagar.
+  - **Primeira conversa pelo Codex.** Se ela ainda não sabe nada de você, ao conectar ela se apresenta e pede licença
+    para ler, só leitura, seu `~/.claude/CLAUDE.md` e seus `~/.codex/AGENTS*.md`, e depois só os nomes das suas
+    pastas principais. Ela conta o que entendeu e só guarda depois que você confirmar ou corrigir. Se você
+    recusar, ela guarda isso e não pergunta de novo.
+  - **Para onde vai o que ela sabe e o som.** As notas do resumo e o que ela lê durante a conversa seguem para quem
+    fala: a OpenAI, pelo Codex, ou o Google. No Codex, o áudio vai direto do aparelho ao serviço de voz da OpenAI. No
+    Google, ele passa pelo seu servidor, que o entrega ao `agy`; quando ela responde sem fazer nada, o começo da
+    resposta também vai ao serviço de transcrição do ditado, para conferir se ela disse que fez algo. O Hangar não
+    grava o áudio em disco.
+  - Só o dono usa a voz: num servidor aberto por convite o botão não aparece.
 - **Ditado mãos-livres:** chave **Enviar transcrição automaticamente** em Configurações → Voz,
   guardada **só neste aparelho** (não vai
   pro servidor; se você ligar no celular, o desktop continua sem). Com ela ligada, um toque no 🎤
@@ -578,6 +582,10 @@ conexão do celular ficam acima dos guias. A busca inclui os vídeos e os guias 
   **Terminados** com o começo da resposta. Tocar abre a resposta, o pedido e as etapas numa linha do tempo, com filtro
   por ferramenta; arrastar da borda esquerda volta para a lista.
 - **Interromper:** botão **⏹ stop** (manda `Esc`).
+- **Estilo Etapas** (só no computador, **Aparência → Chamadas de ferramenta → Etapas**): o trabalho do agente fica numa linha com
+  quantas vezes ele pensou, o que mudou, o que falhou e o tempo. Aberta, mostra uma etapa por linha; resultado em JSON aparece em
+  campos com nome, com **Ver dados originais** ao lado. No fim da resposta, um cartão lista os arquivos mudados.
+  É o padrão da instalação nova e o estilo que os temas **Claro**, **Dark**, **Clássico** e **Neutro** ligam ao serem escolhidos.
 - **Pele Terminal** (no nativo, **Aparência → Chamadas de ferramenta → Terminal**): fica parecida com o Claude Code. O texto do agente abre com uma bolinha e cada chamada
   com a bolinha do estado dela (cor de destaque rodando, verde concluída, vermelha com erro); edição
   aparece como **Update** e ferramenta de MCP como `servidor - ferramenta (MCP)`, e as chamadas dos
@@ -957,6 +965,21 @@ primeiro pedido** ao autorizar a busca por significado no projeto. A opção com
 desligada. O Hangar pode enviar até oito termos ao OpenRouter, com cobrança de uma
 consulta. A escolha anterior de usar o Qwen em consultas explícitas não autoriza esse
 envio. Para mudar a escolha, desative a busca por significado e autorize novamente.
+
+#### Receber notas a cada mensagem
+
+Em **Configurações → Memória → Busca**, ligue **Procurar a cada mensagem** para o agente receber, junto com
+cada mensagem sua, até duas notas que ajudem a responder. Vale para Claude, Codex e Antigravity, em todas as
+suas máquinas. A opção começa desligada e precisa da chave do OpenRouter da busca pelo sentido.
+
+A procura é feita nesta máquina. Para escolher entre as notas achadas, o Hangar manda ao OpenRouter a sua
+mensagem, o fim da última resposta do agente e trechos dessas notas, só para provedores que não guardam o
+texto. Chaves e tokens de
+formato conhecido são escondidos antes; uma senha escrita no meio da frase, não. A espera
+tem limite: 4 segundos para a resposta do OpenRouter e 6 no total. Passou disso, o Claude e o Codex ainda tentam a
+busca do primeiro pedido, e o Antigravity segue sem nota. Recados de outras sessões, comandos e tarefas agendadas não são
+procurados. Com a opção ligada, ela substitui a busca do primeiro pedido. Sessões Codex já abertas precisam ser
+reabertas.
 
 #### Escolher como resumir
 
@@ -1496,7 +1519,8 @@ esforço, salvos com um nome) em cada **caso** de uma **suíte**, dá a nota pel
 mostra o placar. A tela fica em Configurações › Bancada de agentes, no desktop nativo (montar, acompanhar e ver o
 resultado) e no celular (acompanhar, parar e ver o resultado); ela só aparece no servidor que já usou a bancada. Tudo
 também sai pelo comando `hangar-bench` (o mesmo que `hangar-server bench`), instalado em `~/.local/bin` junto com o
-`hangar-send`. `hangar-bench --help` lista os subcomandos.
+`hangar-send`. `hangar-bench --help` lista os subcomandos. Só você começa uma comparação: de dentro de uma sessão de
+agente, `hangar-bench run` e `gen interface` são recusados, e o `new_session` e o `hangar-send` também recusam sessão da bancada.
 
 Na tela, competidor é **agente**, caso é **tarefa**, suíte é **conjunto de tarefas** e rodada é **comparação**. O agente
 que não consegue iniciar fica pausado, com o motivo: **Tentar de novo** ou **Seguir sem ele**. Os outros continuam, e a

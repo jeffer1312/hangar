@@ -447,8 +447,16 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|error| format!("runtime do tokio: {error}"))
 }
 
-/// O servidor desta máquina, com endereço e senha de quem chama.
+/// O comando roda de dentro de uma sessão de agente, e não no terminal do dono.
+fn in_agent_session(var: impl Fn(&str) -> Option<String>) -> bool {
+    ["CP_SESSION_KEY", "HANGAR_CANO_KEY", "CP_SESSION_NAME", "CLAUDECODE", "CODEX_THREAD_ID"].iter().any(|name| var(name).is_some_and(|value| !value.is_empty()))
+}
+
+/// O servidor desta máquina, com endereço e senha de quem chama. Só para o que abre sessão: agente é recusado.
 pub(crate) fn connect(server: impl FnOnce() -> Result<(String, String), String>) -> Result<Arc<HttpDriver>, String> {
+    if in_agent_session(|name| std::env::var(name).ok()) {
+        return Err("só o dono roda a bancada, pela tela da Bancada de agentes ou pelo terminal dele".to_owned());
+    }
     server().and_then(|(base, token)| HttpDriver::new(&base, token)).map(Arc::new).map_err(|message| format!("servidor do Hangar: {message}"))
 }
 
@@ -888,6 +896,13 @@ mod tests {
         assert!(error.contains("nenhum caso") && error.contains("front"), "{error}");
         assert_eq!(cli(&ids(&["run", "--resume", "r1", "--category", "back"]), || Err("sem servidor".into())), ExitCode::from(2));
         assert_eq!(cli(&ids(&["report", "r1", "--category", "back"]), || Err("sem servidor".into())), ExitCode::from(2));
+    }
+
+    #[test]
+    fn an_agent_session_is_told_apart_from_the_owner_terminal() {
+        let with = |set: &'static str, value: &'static str| in_agent_session(move |name| (name == set).then(|| value.to_owned()));
+        assert!(with("CP_SESSION_KEY", "k") && with("CP_SESSION_NAME", "pm") && with("HANGAR_CANO_KEY", "k") && with("CLAUDECODE", "1") && with("CODEX_THREAD_ID", "t"));
+        assert!(!with("CP_SESSION_KEY", "") && !with("HOME", "/h"));
     }
 
     #[test]

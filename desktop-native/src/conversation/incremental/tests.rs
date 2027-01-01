@@ -293,7 +293,7 @@ fn teammate_woken_by_send_message_runs_again_and_ignores_the_late_idle() {
 
 fn views() -> Vec<View> {
     [false, true].into_iter().flat_map(|tasks| {
-        [ToolLook::Classic, ToolLook::Tree, ToolLook::Terminal, ToolLook::ClaudeDesktop].into_iter()
+        [ToolLook::Classic, ToolLook::Tree, ToolLook::Terminal, ToolLook::ClaudeDesktop, ToolLook::Steps].into_iter()
             .map(move |look| View::for_look(look, tasks))
     }).collect()
 }

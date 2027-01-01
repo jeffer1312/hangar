@@ -1,9 +1,11 @@
 // Página publicada pelo agente (tool html_render do MCP hangar), desenhada no lugar da chamada.
 // `ownTheme`: a página leva as próprias cores e o app não lhe passa o tema.
 // `url`: site de verdade (modo URL); não há HTML para buscar, o app abre o endereço.
+import { apiFetchForServer } from './api';
 import { isLocalMachineUrl } from './machineImport';
 import { reachedAgent } from './reachedAgent';
 import { hangarToolName, parseToolJson } from './toolSheet';
+import type { Server } from './servers';
 import type { ChatEvent } from './types';
 
 export type HtmlPageRef = { id: string; title: string; height: number | null; heights: Record<string, number>; ownTheme: boolean; url?: string; presentation?: PageDeck };
@@ -161,6 +163,11 @@ export async function fetchPageSource(url: string, headers: Record<string, strin
   return r.text();
 }
 
+/** Uma apresentação guardada: não some com a sessão que a publicou. `created` em segundos. */
+export interface KeptPresentation { id: string; title: string; created: number; session: string }
+/** Da mais nova para a mais antiga. */
+export const listKeptPresentations = (server: Server) => apiFetchForServer<KeptPresentation[]>(server, '/api/presentations');
+
 // Nome do arquivo salvo: o título sem o que os sistemas de arquivo recusam, até 120 caracteres. Mesma regra no nativo.
 export function pageFileName(title: string): string {
   const name = [...title.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, ' ').split(/\s+/).filter(Boolean).join(' ')].slice(0, 120).join('').trim();
@@ -195,7 +202,16 @@ export function pageExpandable(ref: HtmlPageRef, state: PageFetchState): boolean
 }
 
 export type HostMessage = { kind: 'height'; height: number; viewport: boolean } | { kind: 'link'; url: string } | { kind: 'copy'; text: string }
-  | { kind: 'presentation'; ask: PresentationAsk };
+  | { kind: 'presentation'; ask: PresentationAsk } | { kind: 'stages'; stages: CompareStage[] } | { kind: 'compare'; mode: CompareMode };
+
+/** Como as telas de antes e depois se comparam: a cortina de arrastar ou as duas imagens à vista. */
+export type CompareMode = 'side' | 'curtain';
+/** Uma cortina na página: esquerda, topo, largura e altura dela, e onde a linha está, de 0 a 100. */
+export type CompareStage = [left: number, top: number, width: number, height: number, at: number];
+// O `SCREENS_MAX` de `crates/hangar-pages/src/before_after.rs`.
+const STAGES_MAX = 12;
+const isCompareStage = (v: unknown): v is CompareStage => Array.isArray(v) && v.length === 5 && v.every((n) => Number.isFinite(n));
+export const isCompareMode = (v: unknown): v is CompareMode => v === 'side' || v === 'curtain';
 
 // Pedido da apresentação (`ui/presentation`): gravar as escolhas, guardar, listar, abrir e apagar as guardadas, responder.
 export type PresentationAsk = { id: number; key: string } & (
@@ -224,7 +240,7 @@ export function parseHostMessage(data: unknown): HostMessage | null {
     try { d = JSON.parse(d); } catch { return null; }
   }
   if (!d || typeof d !== 'object') return null;
-  const { method, params } = d as { method?: unknown; params?: { height?: unknown; viewport?: unknown; url?: unknown; text?: unknown } };
+  const { method, params } = d as { method?: unknown; params?: { height?: unknown; viewport?: unknown; url?: unknown; text?: unknown; stages?: unknown; mode?: unknown } };
   const h = params?.height;
   if (method === 'ui/notifications/size-changed' && typeof h === 'number' && Number.isFinite(h) && h > 0) {
     return { kind: 'height', height: h, viewport: params?.viewport === true };
@@ -238,5 +254,9 @@ export function parseHostMessage(data: unknown): HostMessage | null {
   // A página não conseguiu gravar na área de transferência (sandbox, contexto inseguro): o app grava por ela.
   const text = params?.text;
   if (method === 'ui/copy' && typeof text === 'string') return { kind: 'copy', text };
+  const stages = params?.stages;
+  if (method === 'ui/compare-stages' && Array.isArray(stages) && stages.length <= STAGES_MAX && stages.every(isCompareStage)) return { kind: 'stages', stages };
+  const mode = params?.mode;
+  if (method === 'ui/compare-mode' && isCompareMode(mode)) return { kind: 'compare', mode };
   return null;
 }

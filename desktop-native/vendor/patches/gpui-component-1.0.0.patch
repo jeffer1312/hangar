@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-component-1.0.0/MODIFICADO.md gpui-component-1.0.0/MODIFICADO.md
 --- gpui-component-1.0.0/MODIFICADO.md
 +++ gpui-component-1.0.0/MODIFICADO.md
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,85 @@
 +# Cópia modificada do gpui-component 1.0.0
 +
 +Origem: crate `gpui-component` 1.0.0 do crates.io (repositório `longbridge/gpui-kit`), checksum `9f7120d6584a1008974c4cd47085dc7e3a418db22dc499fa2fac062961300339`, licença Apache-2.0 (`LICENSE-APACHE`). Entra pelo `[patch.crates-io]` de `desktop-native/Cargo.toml`.
@@ -83,6 +83,10 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +- `menu/popup_menu.rs`: `PopupMenuAppearance::fit_window`. Na 1.0 o kit rola sozinho todo menu com mais de 20 itens, com
 +  teto de metade da janela; com a opção, o teto padrão vira a altura da janela menos as margens do posicionador, e o
 +  menu que cabe abre inteiro (e sobe para caber) como na 0.9.1.
++
++- `src/input/input.rs` e `src/input/textarea.rs`: `InputColors` com `Input::colors` e `Textarea::colors` dizem texto, texto apagado, cursor e
++  seleção. Sem opt-in, valem as do tema. Motivo: o quadro do Assistente pode ser claro num app escuro, e o campo saía com letra clara em
++  fundo claro.
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-component-1.0.0/src/accordion.rs gpui-component-1.0.0/src/accordion.rs
 --- gpui-component-1.0.0/src/accordion.rs
 +++ gpui-component-1.0.0/src/accordion.rs
@@ -392,6 +396,126 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                                          ))
                                      },
                                  ),
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-component-1.0.0/src/input/input.rs gpui-component-1.0.0/src/input/input.rs
+--- gpui-component-1.0.0/src/input/input.rs
++++ gpui-component-1.0.0/src/input/input.rs
+@@ -258,6 +258,18 @@
+ 
+     /// The list offered under the field while typing; see [`Input::list`].
+     list: Option<Rc<dyn super::list_popup::InputList>>,
++
++    /// Cores no lugar das do tema; ver [`Input::colors`].
++    colors: Option<InputColors>,
++}
++
++/// Cores do texto digitado de um campo num painel que não segue o tema do app.
++#[derive(Clone, Copy, Debug)]
++pub struct InputColors {
++    pub text: Hsla,
++    pub muted: Hsla,
++    pub caret: Hsla,
++    pub selection: Hsla,
+ }
+ 
+ impl Sizable for Input {
+@@ -368,9 +380,16 @@
+             token_click_listener: None,
+             token_hover_listener: None,
+             list: None,
++            colors: None,
+         }
+     }
+ 
++    /// Texto, texto apagado, cursor e seleção no lugar das cores do tema.
++    pub fn colors(mut self, colors: InputColors) -> Self {
++        self.colors = Some(colors);
++        self
++    }
++
+     pub(crate) fn gutter_style(mut self, style: GutterStyle) -> Self {
+         self.gutter_style = style;
+         self
+@@ -702,14 +721,20 @@
+         sync_focused_input_registry(&state, window, cx);
+ 
+         state.ensure_highlighter_factory(crate::highlighter::input_highlighter_factory(), cx);
++        let colors = self.colors.unwrap_or_else(|| InputColors {
++            text: cx.theme().foreground,
++            muted: cx.theme().muted_foreground,
++            caret: cx.theme().caret,
++            selection: cx.theme().selection,
++        });
+         state.set_editor_style(
+             gpui_base::input::InputEditorStyle {
+-                foreground: cx.theme().foreground,
+-                muted_foreground: cx.theme().muted_foreground,
++                foreground: colors.text,
++                muted_foreground: colors.muted,
+                 background: cx.theme().editor_background(),
+                 border: cx.theme().border,
+-                selection: cx.theme().selection,
+-                caret: cx.theme().caret,
++                selection: colors.selection,
++                caret: colors.caret,
+                 diagnostics: gpui_base::input::DiagnosticColors {
+                     error: cx.theme().highlight_theme.style.status.error(cx),
+                     warning: cx.theme().highlight_theme.style.status.warning(cx),
+@@ -954,7 +979,7 @@
+             .gap(gap_x)
+             // The text element paints in the color it inherits, and a host
+             // other than `Root` may hand down none.
+-            .text_color(cx.theme().foreground)
++            .text_color(colors.text)
+             .refine_style(&self.style)
+             .when(
+                 focused && self.appearance && self.bordered && self.focus_bordered,
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-component-1.0.0/src/input/textarea.rs gpui-component-1.0.0/src/input/textarea.rs
+--- gpui-component-1.0.0/src/input/textarea.rs
++++ gpui-component-1.0.0/src/input/textarea.rs
+@@ -5,7 +5,7 @@
+     Window, prelude::FluentBuilder as _,
+ };
+ 
+-use super::{Input, TextareaState};
++use super::{Input, InputColors, TextareaState};
+ use crate::native_menu::NativeMenu;
+ use crate::{RoleOverride, Sizable, Size, StyledExt as _};
+ 
+@@ -34,6 +34,9 @@
+     context_menu_builder: Option<Rc<dyn Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu>>,
+ 
+     paste_handler: Option<Rc<dyn Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool>>,
++
++    /// Cores no lugar das do tema; ver [`Input::colors`].
++    colors: Option<InputColors>,
+ }
+ 
+ impl Textarea {
+@@ -86,9 +89,16 @@
+             token_renderer: None,
+             token_click_listener: None,
+             token_hover_listener: None,
++            colors: None,
+         }
+     }
+ 
++    /// Texto, texto apagado, cursor e seleção no lugar das cores do tema.
++    pub fn colors(mut self, colors: InputColors) -> Self {
++        self.colors = Some(colors);
++        self
++    }
++
+     pub fn h(mut self, height: impl Into<DefiniteLength>) -> Self {
+         self.height = Some(height.into());
+         self
+@@ -212,6 +222,7 @@
+             .when_some(self.paste_handler, |this, handler| {
+                 this.on_paste(move |item, window, cx| handler(item, window, cx))
+             })
++            .when_some(self.colors, |this, colors| this.colors(colors))
+             .refine_style(&self.style)
+     }
+ }
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-component-1.0.0/src/menu/context_menu.rs gpui-component-1.0.0/src/menu/context_menu.rs
 --- gpui-component-1.0.0/src/menu/context_menu.rs
 +++ gpui-component-1.0.0/src/menu/context_menu.rs

@@ -97,6 +97,9 @@ pub(in crate::app::settings) struct Config {
     pub(in crate::app::settings) semantic_available: bool,
     #[serde(default)]
     pub(in crate::app::settings) first_prompt: bool,
+    /// Ausente num servidor anterior à busca a cada mensagem.
+    #[serde(default)]
+    pub(in crate::app::settings) each_message: Option<bool>,
 }
 
 /// A marca de quem anota: um texto curto ou o logo do agente.

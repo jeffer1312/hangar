@@ -295,9 +295,16 @@ fn cached(key: &str, make: impl FnOnce() -> Option<Rc<[Edit]>>) -> Option<Rc<[Ed
     })
 }
 
+/// As ferramentas cuja entrada traz o texto mudado, as mesmas de `edits`.
+pub fn is_edit(name: Option<&str>) -> bool {
+    name.is_some_and(|name| ["write", "apply_patch", "edit", "multiedit"].iter().any(|known| name.eq_ignore_ascii_case(known)))
+}
+
 /// As edições da chamada, calculadas uma vez: o desenho pede a cada quadro, e o Myers de uma edição grande pesa.
 // ponytail: o cache inteiro some ao passar de 512 chamadas; um LRU entra se a troca de sessão ficar lenta.
 pub fn of(call: &ChatEvent) -> Option<Rc<[Edit]>> {
+    // Fora do cache: as chamadas que não editam o encheriam, e ele some inteiro quando enche.
+    if !is_edit(call.tool_name.as_deref()) { return None; }
     cached(&call.id, || edits(call.tool_name.as_deref(), call.tool_input.as_ref()).map(Into::into))
 }
 

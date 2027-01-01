@@ -71,7 +71,7 @@
     "panels": "attached",
     "navigation": "bottom_tabs",
     "background": "plain",
-    "tool_look": "terminal",
+    "tool_look": "steps",
     "column": 100,
     "composer_button": "circle",
     "composer_pills": "ghost"

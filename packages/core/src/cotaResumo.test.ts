@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { accountUsedPct, contaComFolga, cotaDaConta, cotaDoModeloAgy, motivoCotaAntiga, resumoCota, type CotaContaResumo } from './cotaResumo';
+import { accountUsedPct, accountWeekPct, contaComFolga, cotaDaConta, cotaDoModeloAgy, motivoCotaAntiga, resumoCota, type CotaContaResumo } from './cotaResumo';
 import { overwriteGetLocale } from './paraglide/runtime';
 import * as m from './paraglide/messages';
 
@@ -145,6 +145,12 @@ describe('% usado da conta', () => {
     ] };
     expect(accountUsedPct(cota, agora)).toBe(35);
     expect(accountUsedPct({ ...cota, janelas: [cota.janelas[0]] }, agora)).toBe(0);
+  });
+  it('a semana que já renovou vale 0, e a de um modelo só não é a da conta', () => {
+    const week = (reset_ts: number): CotaContaResumo => ({ id: 'claude:/a', estado: 'lida', janelas: [{ rotulo: '5h', pct: 90 }, { rotulo: '7d', pct: 97, reset_ts }] });
+    expect(accountWeekPct(week(agora + 60), agora)).toBe(97);
+    expect(accountWeekPct(week(agora - 60), agora)).toBe(0);
+    expect(accountWeekPct({ id: 'claude:/a', estado: 'lida', janelas: [{ rotulo: '7d', pct: 50, por_modelo: true }] }, agora)).toBeNull();
   });
   it('sem janela geral ou sem leitura é null', () => {
     expect(accountUsedPct(undefined, agora)).toBeNull();

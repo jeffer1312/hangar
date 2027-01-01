@@ -65,6 +65,12 @@ impl SelfApi {
         Err(CallError { certain: true, text })
     }
 
+    /// Entrada do MCP do Assistente: o token da rodada da chamada, que só vale enquanto ela dura.
+    pub fn assistant_mcp(&self, token: &str, tools: &[&str]) -> Value {
+        json!({"enabled": true, "url": format!("{}/mcp/assistant/", self.base), "default_tools_approval_mode": "approve",
+            "enabled_tools": tools, "http_headers": {"Authorization": format!("Bearer {token}")}})
+    }
+
     /// Entrada do MCP `hangar` na config da thread do organizador: o bearer do dono e a assinatura da chamada vão só aqui,
     /// nunca no ambiente nem no prompt que o modelo lê. `None` quando o sistema não deu bytes aleatórios.
     /// As tools liberadas ficam em `organizer::thread_config`. `approve`: com `approvalPolicy: never` o Codex nega toda tool

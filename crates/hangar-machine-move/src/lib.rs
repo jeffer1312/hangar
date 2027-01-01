@@ -9,6 +9,7 @@ use hangar_session_open_policy::OpenError;
 pub mod archive;
 pub mod extra;
 pub mod git;
+pub mod git_copy;
 pub mod guard;
 pub mod incoming;
 pub mod intake;

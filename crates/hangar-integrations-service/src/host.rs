@@ -25,7 +25,7 @@ pub struct Machine {
     pub online: bool,
 }
 
-/// Quem pediu a chamada. O Assistente só lê; a voz escreve com o sim falado do dono.
+/// Quem pediu a chamada. O Assistente só lê; a voz escreve no pedido falado do dono.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallOrigin {
@@ -79,6 +79,12 @@ pub trait Host: Send + Sync {
     fn night_includes<'a>(&'a self, session: &'a str) -> BoxFuture<'a, bool>;
     /// A recusa do modo noite para uma escrita da sessão, já anotada no diário dele; `None` fora do modo.
     fn night_refuse<'a>(&'a self, session: &'a str, detail: String) -> BoxFuture<'a, Option<String>>;
+    /// A voz do dono está no turno de uma fala dele: só aí ela escreve num serviço externo.
+    fn voice_in_spoken_turn(&self) -> bool;
+    /// A chamada de voz aberta do dono.
+    fn voice_call(&self) -> Option<u64>;
+    /// A voz escreveu num serviço externo pela chamada `call` e deu certo.
+    fn voice_wrote(&self, call: u64, integration: &str, tool: &str);
     /// Abre o endereço no navegador padrão desta máquina.
     fn open_browser<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<(), AccountError>>;
     /// Antes de gravar uma mudança de integração.
@@ -143,6 +149,18 @@ impl<T: Host + ?Sized> Host for Arc<T> {
 
     fn night_refuse<'a>(&'a self, session: &'a str, detail: String) -> BoxFuture<'a, Option<String>> {
         (**self).night_refuse(session, detail)
+    }
+
+    fn voice_in_spoken_turn(&self) -> bool {
+        (**self).voice_in_spoken_turn()
+    }
+
+    fn voice_call(&self) -> Option<u64> {
+        (**self).voice_call()
+    }
+
+    fn voice_wrote(&self, call: u64, integration: &str, tool: &str) {
+        (**self).voice_wrote(call, integration, tool)
     }
 
     fn open_browser<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<(), AccountError>> {

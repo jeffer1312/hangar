@@ -30,7 +30,7 @@ pub use client::{
     ClientConfig, ClientError, DEFAULT_CALL_TIMEOUT, DEFAULT_CONNECT_TIMEOUT, DEFAULT_EXIT_GRACE,
     DEFAULT_IDLE_TTL, McpCallOutput, McpClientManager, TokenRefresher,
 };
-pub use guard::{MAX_RESPONSE_BYTES, TRUNCATION_NOTICE, truncate_utf8, unwrap_external_result, wrap_external_result};
+pub use guard::{MAX_RESPONSE_BYTES, TRUNCATION_NOTICE, truncate_utf8, unwrap_external_result, without_external_notice, wrap_external_result};
 pub use model::{
     ApprovalDecision, AuthConfig, BuiltinService, IntegrationConfig, IntegrationShare, IntegrationStatus,
     PermissionPolicy, ShareMode, ToolAccess, ToolSummary, Transport, ValidationError, config_fingerprint,

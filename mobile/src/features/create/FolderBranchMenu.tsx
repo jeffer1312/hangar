@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
@@ -9,12 +9,19 @@ import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { superficie } from '../../theme/superficie';
 import { TextTabs } from '../usage/HomeUsageCard';
+import { PageHead } from './ChoiceParts';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = {
   server: Server; cwd: string; info: FolderBranches; git: FolderGit;
   // Fetch ou Pull em curso na mesma pasta: trocar junto disputa o repositório.
   locked: boolean;
+  title?: string;
+  /** O que vem antes das abas (o cartão de Git da pasta); `dirtyTold`: ele já diz que há alteração não commitada. */
+  head?: ReactNode;
+  dirtyTold?: boolean;
+  /** A troca começou, ou falhou; a que dá certo termina em `onDone`. */
+  onSwitching?: (switching: boolean) => void;
   onBack: () => void;
   // O estado relido e o aviso do que mudou.
   onDone: (status: FolderGit, note: string) => void;
@@ -39,7 +46,7 @@ function closeRefusal(e: unknown, folder: string): string {
   return m.native_git_elsewhere_failed({ pasta: folder, motivo: text });
 }
 
-export function FolderBranchMenu({ server, cwd, info, git, locked, onBack, onDone, onRefused, onOpenFolder, onFolderClosed }: Props) {
+export function FolderBranchMenu({ server, cwd, info, git, locked, title, head, dirtyTold = false, onSwitching, onBack, onDone, onRefused, onOpenFolder, onFolderClosed }: Props) {
   const { theme } = useUnistyles();
   const [tab, setTab] = useState<Tab>('switch');
   const [query, setQuery] = useState('');
@@ -57,8 +64,10 @@ export function FolderBranchMenu({ server, cwd, info, git, locked, onBack, onDon
   const typed = name.trim();
   const clear = () => { setFailure(''); setPending(null); setElsewhere(null); };
 
+  const mark = (switching: boolean) => { setBusy(switching); onSwitching?.(switching); };
+
   const run = async (action: Pending, confirm: boolean, closed?: string) => {
-    setBusy(true);
+    mark(true);
     clear();
     try {
       const status = action.kind === 'switch'
@@ -70,7 +79,7 @@ export function FolderBranchMenu({ server, cwd, info, git, locked, onBack, onDon
       if ((e as { code?: string } | null)?.code === SESSIONS_REFUSAL) setPending(action);
       else { setFailure(closed ? m.native_git_elsewhere_closed_failed({ pasta: closed, motivo: reason(e) }) : reason(e)); haptic.error(); }
       onRefused();
-      setBusy(false);
+      mark(false);
     }
   };
 
@@ -91,14 +100,14 @@ export function FolderBranchMenu({ server, cwd, info, git, locked, onBack, onDon
   const closeElsewhere = async (held: Elsewhere, confirm = false) => {
     const { branch, path } = held;
     if (!confirm && sessions.length) { clear(); setPending({ kind: 'switch', branch, close: held }); return; }
-    setBusy(true);
+    mark(true);
     setFailure('');
     try {
       await deleteWorktreeForServer(server, { repo: path, path, confirm: false, delete_branch: false, keep_branch: true });
     } catch (e) {
       setFailure(closeRefusal(e, basename(path)));
       haptic.error();
-      setBusy(false);
+      mark(false);
       return;
     }
     onFolderClosed(path);
@@ -145,15 +154,14 @@ export function FolderBranchMenu({ server, cwd, info, git, locked, onBack, onDon
   );
 
   return (
-    <ScrollView contentContainerStyle={styles.box} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-      <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel={m.comum_voltar()} style={styles.back}>
-        <Icon name="ChevronLeft" size={16} color={theme.tokens.text.muted} />
-        <Text style={styles.title} numberOfLines={1}>{m.native_folder_git_branch_title()}</Text>
-      </Pressable>
+    <View style={styles.page}>
+    <PageHead title={title ?? m.native_folder_git_branch_title()} onBack={onBack} />
+    <ScrollView style={styles.scroll} contentContainerStyle={styles.box} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+      {head}
       <TextTabs<Tab> label={m.native_folder_git_branch_title()} value={tab} onChange={(next) => { setTab(next); setQuery(''); clear(); }}
         options={[{ v: 'switch', label: m.native_folder_git_switch_tab() }, { v: 'create', label: m.native_folder_git_create_tab() }]} />
 
-      {dirty ? <Text style={styles.warn}>{m.native_folder_git_dirty({ n: git.dirty ?? 0 })}</Text> : null}
+      {dirty && !dirtyTold ? <Text style={styles.warn}>{m.native_folder_git_dirty({ n: git.dirty ?? 0 })}</Text> : null}
       {failure ? <Text selectable style={styles.error} accessibilityRole="alert">{failure}</Text> : null}
 
       {pending ? (
@@ -198,13 +206,14 @@ export function FolderBranchMenu({ server, cwd, info, git, locked, onBack, onDon
         </>
       )}
     </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  box: { gap: theme.base.space[2] },
-  back: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], paddingHorizontal: theme.base.space[2] },
-  title: { flex: 1, minWidth: 0, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
+  page: { flexShrink: 1, minHeight: 0 },
+  scroll: { flexGrow: 0, flexShrink: 1 },
+  box: { gap: theme.base.space[2], paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[6] },
   search: {
     minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[3],
     borderRadius: theme.base.radius.md, borderCurve: 'continuous', backgroundColor: superficie(theme),

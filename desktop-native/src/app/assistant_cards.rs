@@ -107,6 +107,7 @@ impl Hangar {
             return;
         }
         self.assistant.cards_inbox.open = true;
+        self.assistant.board.sheet = false;
         self.assistant.cards_inbox.error = None;
         self.reload_inbox(false, cx);
         cx.notify();
@@ -694,6 +695,7 @@ impl Hangar {
                 filtered: Vec::new(),
                 open_pendings: None,
                 done: None,
+                look_undo: None,
             },
             hangar_api::assistant::Message {
                 id: "m-sup".into(),
@@ -709,6 +711,7 @@ impl Hangar {
                 filtered: Vec::new(),
                 open_pendings: None,
                 done: None,
+                look_undo: None,
             },
             hangar_api::assistant::Message {
                 id: "m-open".into(),
@@ -724,6 +727,7 @@ impl Hangar {
                 filtered: Vec::new(),
                 open_pendings: None,
                 done: None,
+                look_undo: None,
             },
         ];
 

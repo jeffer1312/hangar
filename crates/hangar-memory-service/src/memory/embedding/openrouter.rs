@@ -12,7 +12,7 @@ const INSTRUCTION: &str = "Instruct: Given a search query, retrieve relevant pro
 static CLIENT: OnceLock<Result<reqwest::Client, Failure>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Failure {
+pub(in crate::memory) enum Failure {
     InvalidKey,
     Quota,
     /// O pedido foi recusado pelo que levava; traz o status HTTP (0 = recusado aqui, antes de sair).
@@ -74,24 +74,8 @@ fn request(inputs: &[&str]) -> String {
     .to_string()
 }
 
-pub(super) async fn embed(
-    key: &str,
-    inputs: &[&str],
-    timeout: Duration,
-) -> Result<Vec<Vec<f32>>, Failure> {
-    if inputs.is_empty()
-        || inputs.len() > 32
-        || inputs.iter().map(|s| s.len()).sum::<usize>() > 96 * 1024
-    {
-        return Err(Failure::Unavailable);
-    }
-    if inputs
-        .iter()
-        .any(|s| s.trim().is_empty() || s.contains(key))
-    {
-        return Err(rejected("local_check", 0, inputs.len()));
-    }
-    let client = CLIENT
+fn client() -> Result<&'static reqwest::Client, Failure> {
+    CLIENT
         .get_or_init(|| {
             hangar_core::net::http_client()
                 .no_proxy()
@@ -101,13 +85,26 @@ pub(super) async fn embed(
                 .map_err(|_| Failure::Unavailable)
         })
         .as_ref()
-        .map_err(|e| *e)?;
-    let mut response = client
-        .post(ENDPOINT)
+        .map_err(|e| *e)
+}
+
+/// Manda o pedido e devolve o corpo de uma resposta 200 com até `max` bytes. O log nunca leva o texto.
+pub(in crate::memory) async fn post(
+    endpoint: &'static str,
+    key: &str,
+    body: String,
+    timeout: Duration,
+    max: usize,
+) -> Result<Vec<u8>, Failure> {
+    if body.contains(key) {
+        return Err(rejected("local_check", 0));
+    }
+    let mut response = client()?
+        .post(endpoint)
         .bearer_auth(key)
         .header("content-type", "application/json")
         .timeout(timeout)
-        .body(request(inputs))
+        .body(body)
         .send()
         .await
         .map_err(|error| {
@@ -125,61 +122,59 @@ pub(super) async fn embed(
             } else {
                 Failure::Unconfirmed
             };
-            tracing::warn!(
-                failure = ?failure,
-                reason,
-                inputs = inputs.len(),
-                timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
-                "envio de embeddings ao OpenRouter falhou"
-            );
+            let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+            tracing::warn!(?failure, reason, endpoint, timeout_ms, "envio ao OpenRouter falhou");
             failure
         })?;
     let code = response.status().as_u16();
     if let Err(failure) = status(code) {
-        tracing::warn!(
-            failure = ?failure,
-            reason = "http_status",
-            status = code,
-            inputs = inputs.len(),
-            "OpenRouter recusou o pedido de embeddings"
-        );
+        tracing::warn!(?failure, reason = "http_status", endpoint, status = code, "OpenRouter recusou o pedido");
         return Err(failure);
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| {
-            // A conexão caiu no meio da resposta: os textos não têm culpa.
-            tracing::warn!(
-                failure = ?Failure::Unconfirmed,
-                reason = "chunk_read",
-                inputs = inputs.len(),
-                "resposta de embeddings do OpenRouter interrompida"
-            );
-            Failure::Unconfirmed
-        })?
-    {
-        if bytes.len() + chunk.len() > inputs.len() * DIMENSIONS * 32 + 8192 {
-            return Err(rejected("body_too_large", code, inputs.len()));
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        // A conexão caiu no meio da resposta: os textos não têm culpa.
+        let failure = Failure::Unconfirmed;
+        tracing::warn!(?failure, reason = "chunk_read", endpoint, "resposta do OpenRouter interrompida");
+        failure
+    })? {
+        if bytes.len() + chunk.len() > max {
+            return Err(rejected("body_too_large", code));
         }
         bytes.extend_from_slice(&chunk);
     }
+    Ok(bytes)
+}
+
+pub(super) async fn embed(
+    key: &str,
+    inputs: &[&str],
+    timeout: Duration,
+) -> Result<Vec<Vec<f32>>, Failure> {
+    if inputs.is_empty()
+        || inputs.len() > 32
+        || inputs.iter().map(|s| s.len()).sum::<usize>() > 96 * 1024
+    {
+        return Err(Failure::Unavailable);
+    }
+    if inputs
+        .iter()
+        .any(|s| s.trim().is_empty())
+    {
+        return Err(rejected("local_check", 0));
+    }
+    let max = inputs.len() * DIMENSIONS * 32 + 8192;
+    let bytes = post(ENDPOINT, key, request(inputs), timeout, max).await?;
     let count = inputs.len();
     tokio::task::spawn_blocking(move || decode(&bytes, count))
         .await
-        .map_err(|_| rejected("decode_join", code, count))?
-        .map_err(|reason| rejected(reason, code, count))
+        .map_err(|_| rejected("decode_join", 200))?
+        .map_err(|reason| rejected(reason, 200))
 }
 
-fn rejected(reason: &'static str, status: u16, inputs: usize) -> Failure {
+pub(in crate::memory) fn rejected(reason: &'static str, status: u16) -> Failure {
     let failure = Failure::Rejected(status);
-    tracing::warn!(
-        failure = ?failure,
-        reason,
-        inputs,
-        "pedido ou resposta de embeddings do OpenRouter rejeitados"
-    );
+    tracing::warn!(?failure, reason, "pedido ou resposta do OpenRouter rejeitados");
     failure
 }
 

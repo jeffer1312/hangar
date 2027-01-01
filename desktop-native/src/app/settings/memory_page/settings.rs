@@ -756,7 +756,8 @@ impl Hangar {
         let Some(config) = p.config.as_ref() else {
             return section(title, notes, None, stacked, div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading")));
         };
-        let (semantic, available, first_prompt, saving, enabled) = (config.semantic, config.semantic_available, config.first_prompt, p.busy(), config.enabled);
+        let (semantic, available, first_prompt, each_message) = (config.semantic, config.semantic_available, config.first_prompt, config.each_message);
+        let (saving, enabled) = (p.busy(), config.enabled);
         let meaning = semantic || self.settings_ui.memory_page.settings.semantic_draft;
         let option = |n: usize, on: bool, name: &str, detail: &str| choice(SharedString::from(format!("memory-search-{n}")), on, saving, 6.)
             .child(div().flex().items_center().gap(px(8.))
@@ -784,7 +785,9 @@ impl Hangar {
             })));
         let opts = popup::anchor(div().grid().grid_cols(2).gap(px(8.)).child(words).child(by_meaning), crate::tour::anchors::MEMORY_SEMANTIC);
         let body = div().flex().flex_col().child(opts)
-            .when(meaning, |el| el.child(self.render_semantic_box(panel, semantic, available, first_prompt, saving, enabled, window, cx)));
+            .when(meaning || each_message.is_some(), |el| {
+                el.child(self.render_semantic_box(panel, semantic, available, first_prompt, each_message, saving, enabled, window, cx))
+            });
         section(title, notes, None, stacked, body)
     }
 
@@ -810,7 +813,8 @@ impl Hangar {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_semantic_box(&mut self, panel: &Entity<Panel>, semantic: bool, available: bool, first_prompt: bool, saving: bool, enabled: bool,
+    fn render_semantic_box(&mut self, panel: &Entity<Panel>, semantic: bool, available: bool, first_prompt: bool, each_message: Option<bool>,
+        saving: bool, enabled: bool,
         window: &mut Window, cx: &mut Context<Self>) -> Div {
         let reload_panel = panel.clone();
         let weak_owner = cx.entity().downgrade();
@@ -825,11 +829,25 @@ impl Hangar {
             tr("memory_page_no_key"), tr("memory_page_no_key"), true, reload, cx);
         let key_row = div().flex().flex_col()
             .child(row)
-            .children(error.or_else(|| (semantic && !available).then(|| tr("memory_page_key_missing")))
+            .children(error.or_else(|| ((semantic || each_message == Some(true)) && !available).then(|| tr("memory_page_key_missing")))
                 .map(|e| div().mt(px(-4.)).mb(px(8.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(e)));
         let mut items = vec![key_row.into_any_element()];
         if let Some(progress) = self.render_semantic_progress(window, cx) { items.push(progress.into_any_element()); }
-        if semantic {
+        if let Some(on) = each_message {
+            let panel = panel.clone();
+            let weak = cx.entity().downgrade();
+            // Sem a chave não há quem escolha as notas; ligada, ainda dá para desligar.
+            let locked = saving || !on && !available;
+            let switch = toggle("memory-each-message".into(), on, locked, tr("memory_page_each_message"), window, cx, move |next, window, cx| {
+                let panel = panel.clone();
+                let _ = weak.update(cx, |this, cx| this.memory_configure(&panel, json!({"enabled": enabled, "each_message": next}),
+                    tr(if next { "memory_page_each_message_on" } else { "memory_page_each_message_off" }), window, cx));
+            });
+            let row = field_row(tr("memory_page_each_message"), Some(tr("memory_page_each_message_sub")), switch).px(px(0.));
+            items.push(popup::anchor(row, crate::tour::anchors::MEMORY_EACH_MESSAGE).into_any_element());
+        }
+        // A cada mensagem já inclui a primeira.
+        if semantic && each_message != Some(true) {
             let panel = panel.clone();
             let weak = cx.entity().downgrade();
             let switch = toggle("memory-first-prompt".into(), first_prompt, saving, tr("memory_page_first_prompt"), window, cx, move |next, window, cx| {

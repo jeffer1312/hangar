@@ -10,7 +10,8 @@ description: |
 
 Scope authorized for the named PR only: fix code on the PR branch, commit, push to that branch,
 reply to and resolve CodeRabbit threads, and merge when ready (§5). Forbidden: force push, rebase,
-`--admin`, closing PR, pushing to `main`, deleting branch, or running `coderabbit` CLI.
+`--admin`, closing PR, pushing to `main`, deleting a branch (except the merged local one, §5 step 8), or running
+`coderabbit` CLI.
 
 `SKILL_DIR` = this skill's directory; `<repo>` = `gh repo view --json nameWithOwner -q .nameWithOwner`
 in PR tree; `<main tree>` = line 1 of `git worktree list`.
@@ -126,9 +127,9 @@ comment, failure or head. Nitpicks are not tracked.
    `python3 SKILL_DIR/scripts/pr_watch.py <N> --once` returns `ready: true` on the same `head`, which includes `taken_over_by: null`
    (else keep watching).
 2. Never ask the user before merging, also when the description lists a changed rule under `## Regras alteradas`:
-   name each changed rule in the report (step 8).
-3. Merge: `gh pr merge <N> --merge --match-head-commit <head>` (merge commit, keeps branch; fails if new
-   commit arrived). `main` requires no approval: `viewer_permission` `WRITE`, `MAINTAIN` and `ADMIN` all merge, so
+   name each changed rule in the report (step 9).
+3. Merge: `gh pr merge <N> --merge --match-head-commit <head>` (merge commit; GitHub deletes the remote branch
+   on its own; fails if new commit arrived). `main` requires no approval: `viewer_permission` `WRITE`, `MAINTAIN` and `ADMIN` all merge, so
    never report the PR as waiting for an admin.
 4. Not merged: GitHub refused → tell the user its exact message; `viewer_permission` `READ` or `TRIAGE` → tell the
    user the PR is ready and needs someone with write access. Then run `python3 SKILL_DIR/scripts/pr_watch.py <N> --hold-ready`
@@ -139,6 +140,15 @@ comment, failure or head. Nitpicks are not tracked.
    `python3 SKILL_DIR/scripts/board_done.py <N>` (failure → report it; never say the card moved).
 7. In `<main tree>` (if on `main` and clean): `git fetch origin && git merge --ff-only origin/main`
    (if dirty or non-FF, just report it).
-8. Report: PR, merge commit, changed rules, fixed vs answered summary, board lines, and `gh run list --branch main -L 1`.
+8. Delete the local PR branch. The PR author chose its name: let the shell read it into a quoted variable, never paste it
+   into a command:
+   ```bash
+   git fetch --prune origin && branch="$(gh pr view <N> --json headRefName -q .headRefName)" &&
+     git merge-base --is-ancestor "refs/heads/$branch" origin/main && git branch -D -- "$branch"
+   ```
+   Git refuses while a worktree
+   has it checked out: leave it, never remove the worktree or force it; not an ancestor (local commits outside the PR) →
+   leave it and say so in the report.
+9. Report: PR, merge commit, changed rules, fixed vs answered summary, board lines, local branch deleted or kept, and `gh run list --branch main -L 1`.
 
 User says stop → **TaskStop**, do not resume.

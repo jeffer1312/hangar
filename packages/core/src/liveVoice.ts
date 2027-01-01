@@ -1,4 +1,5 @@
 import { probeServerResponse } from './api';
+import { memoryPlace, memoryPlaces, memorySettings, projectPlace, type MemoryPlaceId } from './privateMemory';
 import type { Server } from './servers';
 
 /** IDs dos peers da máquina da chamada, não os IDs locais do aparelho. */
@@ -16,12 +17,18 @@ export interface LiveVoiceSettings {
   organizer: { direct: LiveVoiceModel; plan: LiveVoiceModel };
   /** Ausente: servidor anterior ao estilo, que o ignoraria; a tela esconde a escolha. */
   style?: LiveVoiceStyle;
+  /** `codex` ou `google`. Ausente: servidor só com o Codex, ou convidado. */
+  provider?: string;
 }
+/** `reason`: por que não serve agora (`codex_missing`, `no_account`, `google_missing`, `google_signed_out`, `google_terms`, `google_checking`). */
+export interface LiveVoiceProvider { id: string; available: boolean; reason: string | null }
 export interface LiveVoiceSettingsReply {
   enabled: boolean;
   codex: boolean;
   jev: boolean;
   voices: string[];
+  /** Só o dono de um servidor que oferece a escolha recebe a lista. */
+  providers?: LiveVoiceProvider[] | null;
   settings: LiveVoiceSettings;
   call: { active: boolean; client: string | null };
 }
@@ -35,6 +42,11 @@ export interface VoiceMemory {
 /** Quem fala cada linha dos bastidores: ele, a voz, o que foi repassado ao organizador, resultado de sessão, resposta dele. */
 export const BACKSTAGE_KINDS = ['you', 'voice', 'heard', 'result', 'answer'] as const;
 export type LiveVoiceBackstageKind = typeof BACKSTAGE_KINDS[number];
+export interface LiveVoiceDone { id: number; text: string; asked: string | null; at: number; session: LiveVoiceScreen }
+/** Ação sobre uma sessão que ainda corre. `session` nula: a sessão está nascendo. */
+export interface LiveVoiceDoing { id: number; action?: string; text: string; session: LiveVoiceScreen }
+/** A voz disse que fez e não fez. `action` nulo: sem alvo certo, só o aviso. */
+export interface LiveVoiceUnfulfilled { id: number; text: string; action?: string | null; dismiss: string; session: LiveVoiceScreen }
 export interface LiveVoiceState {
   phase: string;
   mode: 'direct' | 'plan' | null;
@@ -55,6 +67,11 @@ export interface LiveVoiceState {
   action: { kind: 'tool' | 'search' | 'command' | null; text: string } | null;
   progress?: string | null;
   followed: { server: string; name: string }[];
+  /** Servidor antigo não manda: aí só `done` conta o que aconteceu. */
+  doing?: LiveVoiceDoing | null;
+  /** O que a voz fez nesta chamada, do mais novo ao mais velho. Servidor antigo não manda, nem `unfulfilled`. */
+  done?: LiveVoiceDone[];
+  unfulfilled?: LiveVoiceUnfulfilled | null;
   server: string;
   client: string;
   memory?: number;
@@ -79,7 +96,8 @@ export type LiveVoiceClientMessage =
   | { type: 'level'; input: number }
   | { type: 'screen'; screen: LiveVoiceScreen }
   | { type: 'tool_result'; call: number; ok: boolean; text: string }
-  | { type: 'mode'; mode: LiveVoiceMode };
+  | { type: 'mode'; mode: LiveVoiceMode }
+  | { type: 'unfulfilled'; id: number; run: boolean };
 export type LiveVoiceServerMessage =
   | { type: 'answer'; sdp: string }
   | { type: 'state'; state: LiveVoiceState }
@@ -99,11 +117,16 @@ function model(value: unknown): value is LiveVoiceModel {
 function settings(value: unknown): value is LiveVoiceSettings {
   return object(value) && nullableString(value.voice) && typeof value.codex_account === 'string' && !!value.codex_account
     && object(value.organizer) && model(value.organizer.direct) && model(value.organizer.plan)
-    && (value.style === undefined || LIVE_VOICE_STYLES.includes(value.style as LiveVoiceStyle));
+    && (value.style === undefined || LIVE_VOICE_STYLES.includes(value.style as LiveVoiceStyle))
+    && (value.provider === undefined || typeof value.provider === 'string');
+}
+function provider(value: unknown): value is LiveVoiceProvider {
+  return object(value) && typeof value.id === 'string' && typeof value.available === 'boolean' && nullableString(value.reason);
 }
 function settingsReply(value: unknown): value is LiveVoiceSettingsReply {
   return object(value) && typeof value.enabled === 'boolean' && typeof value.codex === 'boolean' && typeof value.jev === 'boolean'
     && Array.isArray(value.voices) && value.voices.every(v => typeof v === 'string') && settings(value.settings)
+    && (value.providers == null || Array.isArray(value.providers) && value.providers.every(provider))
     && object(value.call) && typeof value.call.active === 'boolean' && nullableString(value.call.client);
 }
 function memory(value: unknown): value is VoiceMemory {
@@ -116,6 +139,17 @@ function rateWindow(value: unknown): value is LiveVoiceRateWindow {
 }
 function screen(value: unknown): boolean {
   return object(value) && typeof value.server === 'string' && typeof value.name === 'string';
+}
+function done(value: unknown): value is LiveVoiceDone {
+  return object(value) && finite(value.id) && typeof value.text === 'string' && nullableString(value.asked) && finite(value.at)
+    && (value.session === null || screen(value.session));
+}
+function doing(value: unknown): value is LiveVoiceDoing {
+  return object(value) && finite(value.id) && typeof value.text === 'string' && (value.session === null || screen(value.session));
+}
+function unfulfilled(value: unknown): value is LiveVoiceUnfulfilled {
+  return object(value) && finite(value.id) && typeof value.text === 'string' && (value.action === undefined || nullableString(value.action)) && typeof value.dismiss === 'string'
+    && (value.session === null || screen(value.session));
 }
 export function isLiveVoiceState(value: unknown): value is LiveVoiceState {
   if (!object(value)) return false;
@@ -134,6 +168,9 @@ export function isLiveVoiceState(value: unknown): value is LiveVoiceState {
     && (value.action === null || object(value.action) && typeof value.action.text === 'string' && (value.action.kind === null || value.action.kind === 'tool' || value.action.kind === 'search' || value.action.kind === 'command'))
     && (value.progress === undefined || nullableString(value.progress))
     && Array.isArray(value.followed) && value.followed.every(screen)
+    && (value.doing == null || doing(value.doing))
+    && (value.done === undefined || Array.isArray(value.done) && value.done.every(done))
+    && (value.unfulfilled == null || unfulfilled(value.unfulfilled))
     && typeof value.server === 'string' && typeof value.client === 'string'
     && (value.memory === undefined || finite(value.memory));
 }
@@ -151,6 +188,8 @@ function parseLiveVoiceState(value: unknown): LiveVoiceState | null {
     backstage: Array.isArray(value.backstage) ? value.backstage.map(item => object(item)
       ? { ...item, kind: neutralEnum(item.kind, BACKSTAGE_KINDS) } : item) : value.backstage,
     action: object(value.action) ? { ...value.action, kind: neutralEnum(value.action.kind, ['tool', 'search', 'command']) } : value.action,
+    // Só enfeita a orbe: fora do formato, não derruba o retrato.
+    ...(value.doing == null || doing(value.doing) ? {} : { doing: null }),
   };
   return isLiveVoiceState(state) ? state : null;
 }
@@ -220,6 +259,47 @@ export async function forgetVoiceMemory(server: Server, id: string, signal?: Abo
   if (!object(value) || value.ok !== true) throw new LiveVoiceRequestError('invalid_response');
 }
 
+export const liveVoiceByGoogle = (reply: LiveVoiceSettingsReply | null | undefined): boolean => reply?.settings.provider === 'google';
+
+/** Por que a voz escolhida não liga agora; `null` = pronta. O login do Google ainda sem resposta não segura: a abertura confere. */
+export function liveVoiceBlocked(reply: LiveVoiceSettingsReply): string | null {
+  const google = liveVoiceByGoogle(reply);
+  const row = reply.providers?.find(p => p.id === (google ? 'google' : 'codex'));
+  if (row) return row.available || row.reason === 'google_checking' ? null : row.reason ?? 'disabled';
+  if (!google && !reply.codex) return 'codex_missing';
+  return reply.enabled ? null : google ? 'disabled' : 'no_account';
+}
+
+/** O servidor tem alguma voz para oferecer, ou uma que só espera a conta do Google (login, Termos ou a conferência). */
+export function liveVoiceOffered(reply: LiveVoiceSettingsReply): boolean {
+  return reply.codex || liveVoiceByGoogle(reply)
+    || !!reply.providers?.some(p => p.id === 'google' && (p.available || p.reason === 'google_signed_out' || p.reason === 'google_terms' || p.reason === 'google_checking'));
+}
+
+/** Uma linha do resumo da Memória do Hangar: o lugar e o título da nota. `project`: nome do projeto, só em nota de projeto. */
+export interface VoiceMemoryNote { place: 'pessoal' | 'conhecimento' | 'projeto'; project?: string; title: string }
+
+/** O que a voz lembra pela Memória do Hangar. `null`: desligada, ausente ou fechada a quem pede; aí vale o arquivo da voz. */
+export async function voiceMemorySummary(server: Server): Promise<VoiceMemoryNote[] | null> {
+  let enabled: boolean;
+  try { enabled = (await memorySettings(server)).enabled; }
+  catch (error) {
+    if ([401, 403, 404, 405].includes((error as { status?: number }).status ?? 0)) return null;
+    throw error;
+  }
+  if (!enabled) return null;
+  const places = await memoryPlaces(server);
+  const count = (id: string) => places.layers.find(layer => layer.id === id)?.count ?? 0;
+  const read = async (id: MemoryPlaceId, limit: number, line: Omit<VoiceMemoryNote, 'title'>) =>
+    (await memoryPlace(server, id).list({ sort: 'recent', limit })).notes.map(note => ({ ...line, title: note.title }));
+  const project = places.projects.find(p => p.count > 0);
+  return (await Promise.all([
+    count('pessoal') ? read('pessoal', 2, { place: 'pessoal' }) : [],
+    project ? read(projectPlace(project.id), 1, { place: 'projeto', project: project.label }) : [],
+    count('conhecimento') ? read('conhecimento', 1, { place: 'conhecimento' }) : [],
+  ])).flat();
+}
+
 export interface LiveVoiceAudioSample { audioLevel?: number; totalAudioEnergy?: number; totalSamplesDuration?: number }
 /** `null` não é silêncio: faltou medição ou ainda não há duas amostras para o delta. */
 export function liveVoiceRms(sample: LiveVoiceAudioSample, previous?: LiveVoiceAudioSample): number | null {
@@ -254,6 +334,8 @@ export function liveVoiceClock(at: number): string {
   const d = new Date(at);
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
 }
+/** Hora local HH:MM de uma ação feita. */
+export const liveVoiceMinute = (at: number): string => liveVoiceClock(at).slice(0, 5);
 /** Chave por tipo e hora de início: a linha mais velha que sai não troca a chave das outras. */
 export function liveVoiceBackstageKeys(lines: readonly { kind: string | null; at?: number }[]): string[] {
   const seen = new Map<string, number>();

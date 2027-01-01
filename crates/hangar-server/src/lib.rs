@@ -141,6 +141,7 @@ pub mod visual;
 pub mod whatsapp_outbox;
 pub mod machine_peers;
 pub mod machine_move;
+pub mod remote_run;
 pub mod install_root;
 pub mod update;
 pub use hangar_vault as vault;

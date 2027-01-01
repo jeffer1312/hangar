@@ -6,6 +6,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 const api = vi.hoisted(() => ({ acceptPair: vi.fn() }));
 vi.mock('react-native', async (original) => ({ ...await original<typeof import('react-native')>(),
+  ScrollView: ({ children }: { children: ReactNode }) => createElement('div', { 'data-testid': 'scroll' }, children),
   TextInput: (p: { accessibilityLabel?: string; value?: string; onChangeText?: (t: string) => void }) =>
     createElement('input', { 'aria-label': p.accessibilityLabel, value: p.value ?? '', onChange: (e: { target: { value: string } }) => p.onChangeText?.(e.target.value) }) }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
@@ -83,6 +84,14 @@ describe('PairAcceptSheet', () => {
     await act(async () => { resolver({ alias: 'pc-ana', owner: 'Ana', session: 'web', level: 'view' }); });
     expect(el.textContent).not.toContain('native_par_aceito');
     expect(toast.ok).toHaveBeenCalledWith('native_par_aceito:Ana,web');
+  });
+
+  it('o botão de aceitar fica fora da rolagem da lista', async () => {
+    const el = await montar(null);
+    const scroll = el.querySelector('[data-testid="scroll"]')!;
+    expect(scroll.querySelector('[aria-label="web"]')).not.toBeNull();
+    expect(scroll.querySelector('[aria-label="native_par_aceitar"]')).toBeNull();
+    expect(el.querySelector('[aria-label="native_par_aceitar"]')).not.toBeNull();
   });
 
   it('sem sessão viva diz que não há o que parear', async () => {

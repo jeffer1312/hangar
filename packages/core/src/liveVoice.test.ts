@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi } from './apiEnv';
 import {
-  forgetVoiceMemory, isLiveVoiceState, listVoiceMemory, liveVoiceBackstageKeys, liveVoiceBarLevel, liveVoiceRms, liveVoiceStatus,
-  loadLiveVoiceSettings, parseLiveVoiceMessage, saveLiveVoiceSettings,
-  type LiveVoiceSettings, type LiveVoiceState,
+  forgetVoiceMemory, isLiveVoiceState, listVoiceMemory, liveVoiceBackstageKeys, liveVoiceBarLevel, liveVoiceBlocked, liveVoiceOffered, liveVoiceRms, liveVoiceStatus,
+  loadLiveVoiceSettings, parseLiveVoiceMessage, saveLiveVoiceSettings, voiceMemorySummary,
+  type LiveVoiceSettings, type LiveVoiceSettingsReply, type LiveVoiceState,
 } from './liveVoice';
 
 const server = { id: 'voice-a', label: 'A', baseUrl: 'https://voice-a.test', token: 'token-a' };
@@ -68,6 +68,69 @@ describe('configuração da voz no servidor escolhido', () => {
     expect(String(fetch.mock.calls[1][0])).toBe('https://voice-a.test/api/voice/memory/m%2F1');
     expect(fetch.mock.calls[1][1]?.method).toBe('DELETE');
     await expect(listVoiceMemory(server)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+});
+
+describe('quem fala: Codex ou Google', () => {
+  const row = (id: string, reason: string | null) => ({ id, available: reason === null, reason });
+  const chosen = (provider: string, codex: string | null, google: string | null): LiveVoiceSettingsReply =>
+    ({ ...reply, codex: codex !== 'codex_missing', providers: [row('codex', codex), row('google', google)], settings: { ...settings, provider } });
+
+  it.each([
+    { name: 'Codex pronto não depende do Google', value: chosen('codex', null, 'google_missing'), blocked: null, offered: true },
+    { name: 'Codex sem conta', value: chosen('codex', 'no_account', null), blocked: 'no_account', offered: true },
+    { name: 'Google pronto sem Codex', value: chosen('google', 'codex_missing', null), blocked: null, offered: true },
+    { name: 'Google sem login', value: chosen('google', null, 'google_signed_out'), blocked: 'google_signed_out', offered: true },
+    { name: 'Google sem os Termos aceitos', value: chosen('google', null, 'google_terms'), blocked: 'google_terms', offered: true },
+    { name: 'sem Codex, os Termos do Google mantêm o botão', value: chosen('codex', 'codex_missing', 'google_terms'), blocked: 'codex_missing', offered: true },
+    { name: 'login do Google ainda sem resposta não segura', value: chosen('google', null, 'google_checking'), blocked: null, offered: true },
+    { name: 'sem Codex, o login do Google mantém o botão', value: chosen('codex', 'codex_missing', 'google_signed_out'), blocked: 'codex_missing', offered: true },
+    { name: 'sem Codex, a conferência do Google mantém o botão', value: chosen('codex', 'codex_missing', 'google_checking'), blocked: 'codex_missing', offered: true },
+    { name: 'sem nenhum dos dois', value: chosen('codex', 'codex_missing', 'google_missing'), blocked: 'codex_missing', offered: false },
+    { name: 'servidor antigo', value: { ...reply, enabled: false }, blocked: 'no_account', offered: true },
+    { name: 'servidor antigo sem Codex', value: { ...reply, codex: false }, blocked: 'codex_missing', offered: false },
+  ])('$name', ({ value, blocked, offered }) => {
+    expect(liveVoiceBlocked(value)).toBe(blocked);
+    expect(liveVoiceOffered(value)).toBe(offered);
+  });
+
+  it('lê a lista de fornecedores e o convidado sem ela', async () => {
+    const full = chosen('google', null, null);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(full)).mockResolvedValueOnce(Response.json({ ...reply, providers: null }))
+      .mockResolvedValueOnce(Response.json({ ...reply, providers: [{ id: 'google' }] }));
+    expect(await loadLiveVoiceSettings(server)).toEqual(full);
+    expect((await loadLiveVoiceSettings(server)).providers).toBeNull();
+    await expect(loadLiveVoiceSettings(server)).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+});
+
+describe('resumo da Memória do Hangar', () => {
+  const config = { enabled: true, generation: 1, capture_since: 0, summary: 'manual' };
+  const serve = (routes: Record<string, (body: { place?: string }) => Response>) => vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    const answer = routes[new URL(String(url)).pathname];
+    if (!answer) throw new Error(`rota inesperada: ${String(url)}`);
+    return answer(init?.body ? JSON.parse(String(init.body)) : {});
+  });
+
+  it('traz as notas de cada lugar que tem alguma, com o nome do projeto', async () => {
+    serve({
+      '/api/memory/config': () => Response.json(config),
+      '/api/memory/places': () => Response.json({ layers: [{ id: 'pessoal', count: 2 }, { id: 'conhecimento', count: 0 }],
+        projects: [{ id: 'vazio', label: 'vazio', count: 0 }, { id: 'p1', label: 'loja', count: 3 }] }),
+      '/api/memory/place': ({ place }) => Response.json({ notes: [{ title: `nota de ${place}` }], total: 1 }),
+    });
+    expect(await voiceMemorySummary(server)).toEqual([
+      { place: 'pessoal', title: 'nota de pessoal' }, { place: 'projeto', project: 'loja', title: 'nota de projeto:p1' },
+    ]);
+  });
+
+  it('desligada ou fechada a quem pede é o arquivo da voz; falha de verdade aparece', async () => {
+    serve({ '/api/memory/config': () => Response.json({ ...config, enabled: false }) });
+    expect(await voiceMemorySummary(server)).toBeNull();
+    serve({ '/api/memory/config': () => Response.json({ detail: 'x' }, { status: 403 }) });
+    expect(await voiceMemorySummary(server)).toBeNull();
+    serve({ '/api/memory/config': () => Response.json({ detail: 'x' }, { status: 500 }) });
+    await expect(voiceMemorySummary(server)).rejects.toMatchObject({ status: 500 });
   });
 });
 
@@ -155,6 +218,30 @@ describe('protocolo público e níveis puros', () => {
     expect(parseLiveVoiceMessage(JSON.stringify({ type: 'state', state: { mode: 'direct' } }))).toBeNull();
     expect(parseLiveVoiceMessage(JSON.stringify({ type: 'tool', call: 7, name: 'future_tool', args: {} })))
       .toEqual({ type: 'tool', call: 7, name: 'future_tool', args: {} });
+  });
+
+  it('aceita o que foi feito e o que faltou; servidor antigo não os manda', () => {
+    const session = { server: '', name: 'teste' };
+    const told: LiveVoiceState = { ...state, done: [{ id: 2, text: 'Fechou a sessão teste', asked: 'fecha a teste', at: 1_000, session }],
+      unfulfilled: { id: 3, text: 'A backup continua aberta.', action: null, dismiss: 'Deixar aberta', session: null } };
+    expect(parseLiveVoiceMessage(JSON.stringify({ type: 'state', state: told }))).toEqual({ type: 'state', state: told });
+    expect(isLiveVoiceState(state)).toBe(true);
+    expect(isLiveVoiceState({ ...told, unfulfilled: null })).toBe(true);
+    expect(isLiveVoiceState({ ...told, unfulfilled: { id: 3, text: 'x', dismiss: 'Entendi', session: null } })).toBe(true);
+    expect(isLiveVoiceState({ ...told, done: [{ id: 2 }] })).toBe(false);
+  });
+
+  it('lê a ação em andamento; fora do formato ela some e o retrato fica', () => {
+    const read = (doing: unknown) => {
+      const message = parseLiveVoiceMessage(JSON.stringify({ type: 'state', state: { ...state, doing } }));
+      return message?.type === 'state' ? message.state.doing : 'recusado';
+    };
+    const closing = { id: 4, text: 'Fechando a sessão teste', session: { server: '', name: 'teste' } };
+    expect(read(closing)).toEqual(closing);
+    expect(read({ ...closing, session: null })).toEqual({ ...closing, session: null });
+    expect(read(null)).toBeNull();
+    expect(read(undefined)).toBeUndefined();
+    expect(read({ id: 4 })).toBeNull();
   });
 
   it('audioLevel é RMS cru; ganho só entra na barra', () => {

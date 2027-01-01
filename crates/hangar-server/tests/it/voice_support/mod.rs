@@ -135,6 +135,8 @@ async fn build_full(account: Option<&str>, own_api: bool, failing: bool, grace: 
     let mut state = hangar_server::routes::AppState::new(fake::config(""));
     let spawn = if failing { failing_app_server() } else { fake_app_servers(seen.clone(), push.clone()) };
     state.voice = hub(home.path(), claude_dir, Some(spawn), vec!["default".into()], grace);
+    // Nem o banco do Assistente nem a Memória reais, que a abertura da chamada lê.
+    state.hangar_dir = home.path().join(".hangar");
     // Nunca os peers reais da máquina.
     state.peers = Arc::new(PeerClient::new(PeerBook::new(None)));
     // O `set_self` do servidor não sobrescreve este (é gravado uma vez só).

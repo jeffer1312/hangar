@@ -10,6 +10,7 @@ members = [
     "hangar-api",
     "hangar-archive-resume",
     "hangar-assistant",
+    "hangar-assistant-look",
     "hangar-assistant-service",
     "hangar-auth",
     "hangar-auto-continue",
@@ -98,6 +99,7 @@ members = [
     "hangar-quota-history",
     "hangar-quota-priority",
     "hangar-registration",
+    "hangar-remote-run",
     "hangar-resource-catalog",
     "hangar-restart-intent",
     "hangar-reviews",
@@ -195,6 +197,7 @@ iana-time-zone = "=0.1.65"
 hangar-scheduled-tasks = { path = "hangar-scheduled-tasks" }
 hangar-task-cards = { path = "hangar-task-cards" }
 hangar-assistant = { path = "hangar-assistant" }
+hangar-assistant-look = { path = "hangar-assistant-look" }
 hangar-assistant-service = { path = "hangar-assistant-service" }
 hangar-projects = { path = "hangar-projects" }
 hangar-reviews = { path = "hangar-reviews" }
@@ -248,6 +251,7 @@ hangar-auto-continue = { path = "hangar-auto-continue" }
 hangar-claude-statusline = { path = "hangar-claude-statusline" }
 hangar-limit-switch = { path = "hangar-limit-switch" }
 hangar-machine-move = { path = "hangar-machine-move" }
+hangar-remote-run = { path = "hangar-remote-run" }
 hangar-ext-channel = { path = "hangar-ext-channel" }
 hangar-themes = { path = "hangar-themes" }
 hangar-pages = { path = "hangar-pages" }

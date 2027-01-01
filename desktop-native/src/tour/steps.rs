@@ -149,8 +149,9 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
-/// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 94] = [
+/// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela. Sem tamanho fixo no tipo: dois PRs que
+/// somam uma dica cada juntam sem conflito e deixariam o número errado.
+pub const TIPS: &[Tip] = &[
     sighted(step("presentation", anchors::PRESENTATION_OPEN, "tour_tip_presentation_title", "tour_tip_presentation_body")),
     sighted(step("tutorials", anchors::TUTORIAL_FIRST_CHAT, "tour_tip_tutorials_title", "tour_tip_tutorials_body")),
     sighted(step("tutorial-gallery", anchors::TUTORIAL_GALLERY, "tour_tip_gallery_title", "tour_tip_gallery_body")),
@@ -161,6 +162,7 @@ pub const TIPS: [Tip; 94] = [
     sighted(step("memory-habits", anchors::MEMORY_HABITS, "tour_tip_memory_habits_title", "tour_tip_memory_habits_body")),
     sighted(step("memory-team", anchors::MEMORY_TEAM, "tour_tip_memory_team_title", "tour_tip_memory_team_body")),
     sighted(step("memory-first-prompt", anchors::MEMORY_FIRST_PROMPT, "tour_tip_first_prompt_title", "tour_tip_first_prompt_body")),
+    sighted(step("memory-each-message", anchors::MEMORY_EACH_MESSAGE, "tour_tip_each_message_title", "tour_tip_each_message_body")),
     sighted(step("memory-sync", anchors::MEMORY_SYNC, "tour_tip_memory_sync_title", "tour_tip_memory_sync_body")),
     sighted(step("memory-semantic", anchors::MEMORY_SEMANTIC, "tour_tip_memory_semantic_title", "tour_tip_memory_semantic_body")),
     sighted(step("private-memory", anchors::PRIVATE_MEMORY, "tour_tip_private_memory_title", "tour_tip_private_memory_body")),
@@ -189,6 +191,7 @@ pub const TIPS: [Tip; 94] = [
     sighted(step("side-review", anchors::SIDE_REVIEW, "tour_tip_side_review_title", "tour_tip_side_review_body")),
     sighted(step("media", anchors::SIDE_MEDIA, "tour_tip_media_title", "tour_tip_media_body")),
     sighted(step("side-questions", anchors::SIDE_QUESTIONS, "tour_tip_side_questions_title", "tour_tip_side_questions_body")),
+    sighted(step("side-actions", anchors::SIDE_ACTIONS, "tour_tip_side_actions_title", "tour_tip_side_actions_body")),
     sighted(step("row-layout", anchors::ROW_LAYOUT, "tour_tip_row_layout_title", "tour_tip_row_layout_body")),
     sighted(step("connect-email", anchors::CONNECT_EMAIL, "tour_tip_connect_email_title", "tour_tip_connect_email_body")),
     sighted(step("connect-phones", anchors::CONNECT_PHONES, "tour_tip_connect_phones_title", "tour_tip_connect_phones_body")),
@@ -226,6 +229,7 @@ pub const TIPS: [Tip; 94] = [
     sighted(step("integrations-remote", anchors::INTEGRATIONS_REMOTE, "tour_tip_integrations_remote_title", "tour_tip_integrations_remote_body")),
     sighted(step("central-home", anchors::TOPBAR_CENTRAL, "tour_tip_central_home_title", "tour_tip_central_home_body")),
     sighted(step("assistant", anchors::TOPBAR_ASSISTANT, "tour_tip_assistant_title", "tour_tip_assistant_body")),
+    sighted(step("assistant-look", anchors::ASSISTANT_LOOK, "tour_tip_assistant_look_title", "tour_tip_assistant_look_body")),
     sighted(step("own-assistant", anchors::OWN_ASSISTANT, "tour_tip_own_assistant_title", "tour_tip_own_assistant_body")),
     sighted(step("central-composer", anchors::CENTRAL_COMPOSER, "tour_tip_central_composer_title", "tour_tip_central_composer_body")),
     sighted(step("central-memory-map", anchors::CENTRAL_MEMORY_MAP, "tour_tip_central_memory_map_title", "tour_tip_central_memory_map_body")),
@@ -237,6 +241,8 @@ pub const TIPS: [Tip; 94] = [
     sighted(step("settings-groups", anchors::SETTINGS_GROUPS, "tour_tip_settings_groups_title", "tour_tip_settings_groups_body")),
     sighted(step("api-keys", anchors::API_KEYS, "tour_tip_api_keys_title", "tour_tip_api_keys_body")),
     sighted(step("transcription-models", anchors::TRANSCRIPTION_MODELS, "tour_tip_transcription_models_title", "tour_tip_transcription_models_body")),
+    sighted(step("voice-providers", anchors::VOICE_PROVIDERS, "tour_tip_voice_providers_title", "tour_tip_voice_providers_body")),
+    sighted(step("voice-orb", anchors::VOICE_ORB, "tour_tip_voice_orb_title", "tour_tip_voice_orb_body")),
     sighted(step("whatsapp-numbers", anchors::WHATSAPP_NUMBERS, "tour_tip_whatsapp_numbers_title", "tour_tip_whatsapp_numbers_body")),
     sighted(step("bench", anchors::BENCH, "tour_tip_bench_title", "tour_tip_bench_body")),
     sighted(step("bench-duel", anchors::BENCH_DUEL, "tour_tip_bench_duel_title", "tour_tip_bench_duel_body")),
@@ -247,7 +253,7 @@ pub const TIPS: [Tip; 94] = [
     sighted(step("subagent-group", anchors::SUBAGENT_GROUP, "tour_tip_subagent_title", "tour_tip_subagent_body")),
 ];
 
-pub fn tip(id: &str) -> Option<Step> { TIPS.into_iter().find(|tip| tip.step.id == id).map(|tip| tip.step) }
+pub fn tip(id: &str) -> Option<Step> { TIPS.iter().find(|tip| tip.step.id == id).map(|tip| tip.step) }
 
 /// Id da dica nascida de um passo, para não se confundir com as dicas próprias no visto.
 pub fn tip_id(step: &Step) -> String { format!("tour-{}", step.id) }

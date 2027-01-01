@@ -5,9 +5,9 @@ use gpui_kit::{prelude::FluentBuilder, *};
 use super::{Hangar, central_parts::{ComposerGlow, GlowLook, TunnelLogo, TunnelLook}, memory_map::view::{MapLook, MapPreview}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Area { Nav, Conversation, Bottom, Side, Top, Dictation }
+pub(super) enum Area { Nav, Conversation, Bottom, Side, Top, Dictation, Assistant }
 
-const ALL_AREAS: [Area; 6] = [Area::Nav, Area::Conversation, Area::Bottom, Area::Side, Area::Top, Area::Dictation];
+const ALL_AREAS: [Area; 7] = [Area::Nav, Area::Conversation, Area::Bottom, Area::Side, Area::Top, Area::Dictation, Area::Assistant];
 
 /// Conjunto de áreas a invalidar numa notificação roteada.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,7 +21,8 @@ impl AreaSet {
     pub(super) const SIDE: Self = Self(1 << 3);
     pub(super) const TOP: Self = Self(1 << 4);
     pub(super) const DICTATION: Self = Self(1 << 5);
-    pub(super) const ALL: Self = Self(0b0011_1111);
+    pub(super) const ASSISTANT: Self = Self(1 << 6);
+    pub(super) const ALL: Self = Self(0b0111_1111);
 
     pub(super) const fn from_area(area: Area) -> Self {
         match area {
@@ -31,6 +32,7 @@ impl AreaSet {
             Area::Side => Self::SIDE,
             Area::Top => Self::TOP,
             Area::Dictation => Self::DICTATION,
+            Area::Assistant => Self::ASSISTANT,
         }
     }
 
@@ -61,6 +63,8 @@ pub(super) struct Panes {
     pub side: Entity<Pane>,
     pub top: Entity<Pane>,
     pub dictation: Entity<Pane>,
+    /// A página do Assistente: sem ser área, a animação do personagem a refaria inteira a cada passo.
+    pub assistant: Entity<Pane>,
     _router: Subscription,
     /// O `beside` da barra do app no último desenho: vem de medidas da raiz que mudam sem aviso (painel deslizando).
     pub top_beside: Cell<Option<f32>>,
@@ -83,7 +87,7 @@ pub(super) struct Panes {
 
 /// O que se pinta num lugar: a marca animada, o avatar trabalhando ou os segundos da linha "trabalhando".
 #[derive(Clone)]
-pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla), SpinRing(Hsla), Tunnel(TunnelLook), Glow(GlowLook), MemoryMap(MapLook), MusicWalk(super::music::Walk) }
+pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla), SpinRing(Hsla), Tunnel(TunnelLook), Glow(GlowLook), MemoryMap(MapLook), MusicWalk(super::music::Walk), Character(Option<std::sync::Arc<RenderImage>>, u32, bool) }
 
 /// Um lugar vazio deixado por uma área guardada: posição, recorte dela e quando o lugar nasceu. A área que não repinta
 /// deixa os lugares do último desenho, que continuam certos; a que redesenha apaga os seus e grava os que aparecerem.
@@ -96,11 +100,11 @@ impl Panes {
     pub fn new(cx: &mut Context<Hangar>) -> Self {
         let hangar = cx.entity();
         let mut pane = |area: Area| cx.new(|_| Pane { hangar: hangar.downgrade(), area });
-        let (nav, conversation, bottom, side, top, dictation) = (
+        let (nav, conversation, bottom, side, top, dictation, assistant) = (
             pane(Area::Nav), pane(Area::Conversation), pane(Area::Bottom),
-            pane(Area::Side), pane(Area::Top), pane(Area::Dictation),
+            pane(Area::Side), pane(Area::Top), pane(Area::Dictation), pane(Area::Assistant),
         );
-        let ids = [nav.entity_id(), conversation.entity_id(), bottom.entity_id(), side.entity_id(), top.entity_id(), dictation.entity_id()];
+        let ids = [nav.entity_id(), conversation.entity_id(), bottom.entity_id(), side.entity_id(), top.entity_id(), dictation.entity_id(), assistant.entity_id()];
         // Um único observador por janela para o broadcast global (`cx.notify()`): notificações seletivas (`notify_areas`)
         // não passam por `cx.notify()` no `Hangar`, então nunca rebaixam um broadcast enfileirado no mesmo ciclo.
         let _router = cx.observe(&hangar, move |_, _, cx| {
@@ -109,7 +113,7 @@ impl Panes {
             }
         });
         Self {
-            nav, conversation, bottom, side, top, dictation, _router, top_beside: Cell::new(None),
+            nav, conversation, bottom, side, top, dictation, assistant, _router, top_beside: Cell::new(None),
             bottom_height: Rc::new(Cell::new(120.)), column_height: Rc::new(Cell::new(0.)), vault_height: Rc::new(Cell::new(0.)),
             header_height: Rc::new(Cell::new(super::SESSION_HEADER_HEIGHT)), band_width: Rc::default(),
             docked_term: Cell::new(0.), marks: Rc::default(),
@@ -165,6 +169,7 @@ impl Hangar {
             }
             Area::Top => self.render_topbar(self.panes.top_beside.get(), window, cx),
             Area::Dictation => self.render_dictation_pill(cx),
+            Area::Assistant => self.render_assistant(window, cx),
         }
     }
 
@@ -172,6 +177,7 @@ impl Hangar {
         match area {
             Area::Nav => &self.panes.nav, Area::Conversation => &self.panes.conversation, Area::Bottom => &self.panes.bottom,
             Area::Side => &self.panes.side, Area::Top => &self.panes.top, Area::Dictation => &self.panes.dictation,
+            Area::Assistant => &self.panes.assistant,
         }
     }
 
@@ -233,6 +239,12 @@ impl Hangar {
         // Notificar pelo id, sem `update`: chamado de dentro do desenho da própria área, o `update` dela entra em pânico.
         App::notify(cx, self.pane(area).entity_id());
         if area != Area::Side && self.redraws_beside(AreaSet::from_area(area)) { App::notify(cx, self.panes.side.entity_id()); }
+        self.redraw_assistant(cx);
+    }
+
+    /// A página do Assistente mostra a lista de sessões e o ditado, que avisam só as áreas deles.
+    fn redraw_assistant(&self, cx: &mut Context<Self>) {
+        if self.assistant.open { App::notify(cx, self.panes.assistant.entity_id()); }
     }
 
     /// A conversa do subagente é desenhada dentro do painel: o que redesenha a conversa e o compositor dela vale para ele.
@@ -250,12 +262,13 @@ impl Hangar {
                 App::notify(cx, self.pane(area).entity_id());
             }
         }
+        self.redraw_assistant(cx);
         if !crate::motion::tick_root(cx) {
             cx.notify();
         }
     }
 
-    /// Invalidação global explícita: dispara o observador de `Hangar` e redesenha a raiz e todas as 6 áreas.
+    /// Invalidação global explícita: dispara o observador de `Hangar` e redesenha a raiz e todas as áreas.
     pub(super) fn notify_all(&self, cx: &mut Context<Self>) {
         cx.notify();
     }
@@ -397,6 +410,11 @@ impl Hangar {
         self.place(Area::Bottom, key, Floating::MemoryMap(look))
     }
 
+    /// O personagem do quadro do Assistente (`picture` nenhum é a orbe); ocupa a caixa de quem o põe.
+    pub(super) fn character_slot(&self, picture: Option<std::sync::Arc<RenderImage>>, accent: u32, dark: bool) -> AnyElement {
+        self.place(Area::Assistant, "assistant-board-character", Floating::Character(picture, accent, dark))
+    }
+
     /// As marcas são pintadas depois da área inteira: o que a área abre por cima do conteúdo põe isto como primeiro
     /// filho, ou elas aparecem sobre ele. Recorta as já gravadas; as de dentro de quem cobre vêm depois e ficam inteiras.
     pub(super) fn mark_cover(&self, area: Area) -> impl IntoElement + use<> {
@@ -512,6 +530,7 @@ impl Element for FloatingMark {
                 Floating::Glow(look) => ComposerGlow::new(place.key.clone(), look).into_any_element(),
                 Floating::MemoryMap(look) => MapPreview::new(place.key.clone(), look).into_any_element(),
                 Floating::MusicWalk(walk) => super::music::Walking::new(place.key.clone(), walk).into_any_element(),
+                Floating::Character(picture, accent, dark) => super::assistant::CharacterFace::new(place.key.clone(), picture, accent, dark).into_any_element(),
             };
             let mut child = div().size_full().opacity(t).child(inner).into_any_element();
             window.with_content_mask(Some(ContentMask { bounds: place.clip }), |window| {

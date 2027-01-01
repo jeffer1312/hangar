@@ -337,7 +337,7 @@ async fn integrations_remote_assistant_never_writes_even_when_always_allowed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn integrations_remote_voice_write_needs_the_spoken_yes_or_the_card() {
+async fn integrations_remote_voice_write_needs_the_spoken_request_or_the_card() {
     tokio::time::timeout(LIMIT, async {
         let scene = Scene::start().await;
         scene.register("gmail", everyone(), Vec::new());
@@ -355,7 +355,7 @@ async fn integrations_remote_voice_write_needs_the_spoken_yes_or_the_card() {
         assert_eq!(done["status"], "ok", "{done}");
         assert_eq!((scene.executed("write_action"), scene.state.integrations.approvals.open_count()), (1, 0));
 
-        // Sem o sim falado de lá, a escrita da voz vai para o cartão daqui.
+        // Sem o pedido falado de lá, a escrita da voz vai para o cartão daqui.
         let mut feed = scene.state.integrations.approvals.feed();
         let (status, body) = scene.send(reqwest::Method::POST, "/api/integrations/gmail/calls", Some(voice("v-no", false)), &[]).await;
         let id = request_id(status, &body);

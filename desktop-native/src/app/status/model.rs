@@ -269,7 +269,7 @@ fn local<Tz: TimeZone>(at: DateTime<Utc>, tz: &Tz) -> NaiveDateTime { at.with_ti
 fn list_item(key_text: String, index: usize) -> String { key_text.split(',').nth(index).unwrap_or_default().trim().to_owned() }
 
 /// "15 nov, 03:12" (en "Nov 15, 03:12").
-fn date_time(at: NaiveDateTime) -> String {
+pub(in crate::app) fn date_time(at: NaiveDateTime) -> String {
     fill(tr("status_date"), &[("day", &at.day().to_string()), ("month", &list_item(tr("status_months"), at.month0() as usize)),
         ("time", &format!("{:02}:{:02}", at.hour(), at.minute()))])
 }

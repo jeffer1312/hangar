@@ -113,7 +113,7 @@ impl PeerTarget {
 }
 
 /// B aceita repetição: a rede que cai no meio repete só este pedido.
-async fn send_again(peers: &crate::groups::peers::PeerClient, machine: &str, method: reqwest::Method, path: &str, body: &[u8], kind: &'static str) -> Result<(), Remote> {
+pub(crate) async fn send_again(peers: &crate::groups::peers::PeerClient, machine: &str, method: reqwest::Method, path: &str, body: &[u8], kind: &'static str) -> Result<(), Remote> {
     let mut waits = PART_RETRIES.iter();
     loop {
         let sent = peers.send_heavy(machine, method.clone(), path, Some((body.to_vec(), kind)), PART_ANSWER).await.map_err(|error| remote(machine, error));

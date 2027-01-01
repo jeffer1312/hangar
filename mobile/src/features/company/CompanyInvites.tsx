@@ -24,6 +24,7 @@ import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { listedRows } from '../bench/listedSessions';
 import { Sheet } from '../../ui/Sheet';
+import { SheetBody } from '../../ui/SheetBody';
 import { LevelChoice } from '../pair/PairInviteSheet';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
@@ -258,7 +259,7 @@ export function CompanyInvitesSheet() {
   // Sessão nova só sai com as escolhas lidas da máquina da caixa.
   // O aceite leva minutos: a folha pode fechar, e o resultado chega como aviso.
   const accepting = busy && responding !== null;
-  const confirmDisabled = busy || (mode === 'new' && !pairBody);
+  const confirmDisabled = busy || (mode === 'new' ? !pairBody : !pickedRow);
 
   const retryComplete = async (id: string) => {
     if (!originServer || busy) return;
@@ -333,16 +334,15 @@ export function CompanyInvitesSheet() {
         const res = await acceptOrgPairInvite(originServer, responding.id, { new_session: { ...pairBody, name }, level });
         completePending = Boolean(res.complete_pending);
       } else {
-        const picked = ownRows.find((r) => `${r.serverId}::${r.name}` === chosenKey);
-        if (!picked) throw new Error(m.native_par_escolha_sessao());
-        if (picked.serverId === originServer.id) {
-          const res = await acceptOrgPairInvite(originServer, responding.id, { session: picked.name, level });
+        if (!pickedRow) throw new Error(m.native_par_escolha_sessao());
+        if (pickedRow.serverId === originServer.id) {
+          const res = await acceptOrgPairInvite(originServer, responding.id, { session: pickedRow.name, level });
           completePending = Boolean(res.complete_pending);
         } else {
-          const targetServer = servers.find((s) => s.id === picked.serverId);
+          const targetServer = servers.find((s) => s.id === pickedRow.serverId);
           if (!targetServer) throw new Error(m.native_connection_failed());
           const fetched = await getOrgSessionInviteLink(originServer, responding.id);
-          await acceptPair(picked.name, fetched.link, level, targetServer);
+          await acceptPair(pickedRow.name, fetched.link, level, targetServer);
           try {
             await completeOrgSessionInvite(originServer, responding.id);
           } catch {
@@ -439,18 +439,36 @@ export function CompanyInvitesSheet() {
     }
   };
 
+  // Preso embaixo: com muitas sessões abertas, o botão no fim da lista ficava fora da tela.
+  const respondFooter = responding ? (
+    <>
+      {mode === 'existing' && !pickedRow && ownRows.length > 0 ? <Text style={[styles.hint, { color: theme.tokens.text.secondary }]}>{m.native_par_escolha_sessao()}</Text> : null}
+      {busy ? <Text style={[styles.hint, { color: theme.tokens.text.secondary }]}>{m.pair_accept_checking()}</Text> : null}
+      {reachError ? <Text style={[styles.hint, { color: theme.tokens.status.error }]} accessibilityRole="alert" selectable>{reachError}</Text> : null}
+      <View style={styles.rowBtns}>
+        <Pressable accessibilityRole="button" disabled={busy} onPress={() => setResponding(null)} style={[styles.modeBtn, { borderColor: theme.tokens.border.default }]}>
+          <Text style={[styles.modeBtnText, { color: theme.tokens.text.primary }]}>{m.comum_voltar()}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" disabled={confirmDisabled} accessibilityState={{ disabled: confirmDisabled, busy }}
+          onPress={() => void confirmPair()} style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, opacity: confirmDisabled ? 0.5 : 1 }]}>
+          <Text style={[styles.primaryBtnText, { color: theme.tokens.text.inverse }]}>
+            {busy ? m.pair_accept_preparing() : reachError ? m.share_reach_retry() : m.company_inbox_confirm_pair()}
+          </Text>
+        </Pressable>
+      </View>
+    </>
+  ) : null;
+
   return (
     <Sheet
       open={open}
-      sizes={['auto', 'large']}
       dismissible={!busy || accepting}
       onDismiss={() => {
         if (!accepting) setResponding(null);
         setOpen(false);
       }}
-      scrollable
     >
-      <View style={styles.sheetInner}>
+      <SheetBody key={responding ? `${responding.id}:${mode}` : 'inbox'} tall={responding !== null && mode === 'new'} footer={respondFooter}>
         <Text style={[styles.sheetTitle, { color: theme.tokens.text.primary }]} accessibilityRole="header">
           {responding ? m.company_inbox_accept_title() : m.company_inbox_title()}
         </Text>
@@ -492,6 +510,7 @@ export function CompanyInvitesSheet() {
                       <Pressable
                         key={key}
                         accessibilityRole="button"
+                        accessibilityState={{ selected: picked }}
                         onPress={() => setChosenKey(key)}
                         style={[
                           styles.sessionBtn,
@@ -527,20 +546,6 @@ export function CompanyInvitesSheet() {
             )}
 
             <LevelChoice level={level} onChange={setLevel} opens={pairOpens} />
-            {busy ? <Text style={[styles.hint, { color: theme.tokens.text.secondary }]}>{m.pair_accept_checking()}</Text> : null}
-            {reachError ? <Text style={[styles.hint, { color: theme.tokens.status.error }]} accessibilityRole="alert" selectable>{reachError}</Text> : null}
-
-            <View style={styles.rowBtns}>
-              <Pressable accessibilityRole="button" disabled={busy} onPress={() => setResponding(null)} style={[styles.modeBtn, { borderColor: theme.tokens.border.default }]}>
-                <Text style={[styles.modeBtnText, { color: theme.tokens.text.primary }]}>{m.comum_voltar()}</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" disabled={confirmDisabled} accessibilityState={{ disabled: confirmDisabled, busy }}
-                onPress={() => void confirmPair()} style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, opacity: confirmDisabled ? 0.5 : 1 }]}>
-                <Text style={[styles.primaryBtnText, { color: theme.tokens.text.inverse }]}>
-                  {busy ? m.pair_accept_preparing() : reachError ? m.share_reach_retry() : m.company_inbox_confirm_pair()}
-                </Text>
-              </Pressable>
-            </View>
           </>
         ) : (
           <>
@@ -608,7 +613,7 @@ export function CompanyInvitesSheet() {
                                 setReachError(null);
                                 setPairBody(null);
                                 setMode(ownRows.length > 0 ? 'existing' : 'new');
-                                setChosenKey(ownRows[0] ? `${ownRows[0].serverId}::${ownRows[0].name}` : null);
+                                setChosenKey(null);
                                 setLevel('view');
                               } else {
                                 void acceptShare(inv);
@@ -653,7 +658,7 @@ export function CompanyInvitesSheet() {
             ) : null}
           </>
         )}
-      </View>
+      </SheetBody>
     </Sheet>
   );
 }
@@ -683,7 +688,6 @@ function InviteFrom({ invite, server }: { invite: OrgSessionInvite; server: Serv
 }
 
 const styles = StyleSheet.create((theme) => ({
-  sheetInner: { padding: theme.base.space[4], gap: theme.base.space[3] },
   sheetTitle: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold },
   card: { borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[3], gap: theme.base.space[2] },
   cardTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },

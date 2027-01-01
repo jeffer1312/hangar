@@ -9,7 +9,7 @@ mod quota;
 mod resolve;
 
 pub use model::{
-    Account, AccountSource, AgentProvider, BenchEnv, ChangeReason, ClaudeCustomizations, Defaults, OpenError,
+    Account, AccountSource, AgentProvider, BENCH_OPEN_REFUSED, BENCH_OWNER_ONLY, BenchEnv, ChangeReason, ClaudeCustomizations, Defaults, OpenError,
     PermissionMode, SPEC_VERSION, ServiceTier, SessionChange, SessionOpenRequest, SessionOptions,
     SessionSpec, Surface, WorktreeSpec,
 };

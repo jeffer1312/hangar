@@ -162,6 +162,13 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
         .collect();
     let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
     let method = request.method().clone();
+    // A senha é a mesma do dono: quem se identifica como sessão é agente, e a rodada é só do dono.
+    if method == Method::POST
+        && matches!(&segments[..], ["api", "bench", "runs" | "duels" | "requests", ..])
+        && hangar_core::agent_headers::presented(request.headers())
+    {
+        return detail(StatusCode::FORBIDDEN, hangar_session_open_policy::BENCH_OPEN_REFUSED, hangar_session_open_policy::BENCH_OWNER_ONLY, json!({}));
+    }
     let service = &state.service;
     match (method, &segments[..]) {
         (Method::GET, ["api", "bench", "overview"]) => read(service, |service| Ok(service.overview())).await,

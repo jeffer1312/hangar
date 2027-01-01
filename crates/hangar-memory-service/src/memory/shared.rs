@@ -21,12 +21,41 @@ use super::{MemoryState, Change, FallbackChange, failure, replication, summary};
 
 pub(super) const PATH: &str = "/api/memory/settings/peer";
 const FILE: &str = "settings-sync.json";
-/// O esforço da mesma versão, à parte: a versão anterior do Hangar recusa campo novo no de cima.
+/// O esforço e a busca a cada mensagem da mesma versão, à parte: a versão anterior do Hangar recusa campo novo no de
+/// cima.
 const EFFORT_FILE: &str = "settings-sync-effort.json";
 
 /// Carimbo da linha de base: as escolhas que uma máquina já tinha antes da atualização perdem
 /// para qualquer escolha feita depois, mesmo que ela entre na frota mais tarde.
 const BASELINE: i64 = 1;
+
+/// As escolhas que a versão anterior do Hangar não conhece; `None` quando a versão veio sem ela.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Extras {
+    /// Vazio é o padrão do modelo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    each_message: Option<EachMessage>,
+}
+
+/// A busca a cada mensagem vai com a hora própria: uma versão mais nova vinda de quem não a conhece não pode esconder que
+/// o dono a desligou, porque ligada ela manda as mensagens dele para fora.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct EachMessage {
+    on: bool,
+    at: i64,
+}
+
+impl Extras {
+    /// O que já valia aqui antes da primeira escolha.
+    fn local(current: &settings::Settings) -> Self {
+        Self {
+            effort: Some(current.summary_effort.clone().unwrap_or_default()),
+            each_message: Some(EachMessage { on: current.each_message, at: BASELINE }),
+        }
+    }
+}
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,9 +70,8 @@ struct Stamp {
     /// apagá-lo nas outras.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     choices: Option<Choices>,
-    /// Fica no `EFFORT_FILE`: a versão anterior do Hangar recusaria o campo aqui.
     #[serde(skip)]
-    effort: Option<String>,
+    extras: Extras,
 }
 
 impl Stamp {
@@ -78,11 +106,12 @@ impl Choices {
 }
 
 /// O que uma escolha feita aqui mudou; o resto da versão vigente segue como estava.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Touched {
     pub(super) summary: bool,
     pub(super) fallback: bool,
     pub(super) semantic: bool,
+    pub(super) each_message: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -94,23 +123,26 @@ pub(super) struct Shared {
     /// Vazio é o padrão do modelo; ausente, quem mandou não conhece o esforço e o daqui fica.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     summary_effort: Option<String>,
+    /// Ausente, quem mandou não conhece a busca a cada mensagem e a daqui fica.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    each_message: Option<EachMessage>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct EffortStamp {
     stamp: i64,
     origin: String,
-    effort: String,
+    #[serde(flatten)]
+    extras: Extras,
 }
 
-/// O esforço que veio com esta versão das escolhas; `None` quando ela veio sem ele.
-fn read_effort(hangar_dir: &Path, version: (i64, &str)) -> Option<String> {
+fn read_extras(hangar_dir: &Path, version: (i64, &str)) -> Option<Extras> {
     let data = read_replaced(&hangar_dir.join("memory").join(EFFORT_FILE)).ok()?;
     let saved: Vec<EffortStamp> = serde_json::from_slice(&data).ok()?;
     saved
         .into_iter()
         .find(|e| (e.stamp, e.origin.as_str()) == version)
-        .map(|e| e.effort)
+        .map(|e| e.extras)
 }
 
 fn read(hangar_dir: &Path) -> Result<Stamp, Error> {
@@ -120,7 +152,7 @@ fn read(hangar_dir: &Path) -> Result<Stamp, Error> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Stamp::default()),
         Err(e) => return Err(e.into()),
     };
-    stamp.effort = read_effort(hangar_dir, stamp.version());
+    stamp.extras = read_extras(hangar_dir, stamp.version()).unwrap_or_default();
     Ok(stamp)
 }
 
@@ -128,19 +160,18 @@ fn write(hangar_dir: &Path, value: &Stamp) -> Result<(), Error> {
     let dir = hangar_dir.join("memory");
     std::fs::create_dir_all(&dir)?;
     let current = read(hangar_dir)?;
-    // O esforço vai antes do carimbo, com o da versão vigente junto: se o carimbo novo não chegar ao
-    // disco, ela continua com o dela.
-    if value.effort.is_some() && (value.version(), &value.effort) != (current.version(), &current.effort) {
+    // Estas vão antes do carimbo, com as da versão vigente junto: se o carimbo novo não chegar ao
+    // disco, ela continua com as dela.
+    if value.extras != Extras::default() && (value.version(), &value.extras) != (current.version(), &current.extras) {
         let kept = (current.version() != value.version()).then_some(&current);
         let saved: Vec<_> = kept
             .into_iter()
             .chain([value])
-            .filter_map(|s| {
-                Some(EffortStamp {
-                    stamp: s.stamp,
-                    origin: s.origin.clone(),
-                    effort: s.effort.clone()?,
-                })
+            .filter(|s| s.extras != Extras::default())
+            .map(|s| EffortStamp {
+                stamp: s.stamp,
+                origin: s.origin.clone(),
+                extras: s.extras.clone(),
             })
             .collect();
         let data = serde_json::to_vec(&saved).map_err(|_| Error::Invalid)?;
@@ -154,18 +185,20 @@ fn write(hangar_dir: &Path, value: &Stamp) -> Result<(), Error> {
 pub(super) fn changed(hangar_dir: &Path, machine: &str, touched: Touched) -> Result<(), Error> {
     let previous = read(hangar_dir)?;
     let current = settings::read(hangar_dir)?;
-    let local_effort = current.summary_effort.clone().unwrap_or_default();
+    let each_message = current.each_message;
+    let mut extras = Extras::local(&current);
     let local = Choices::local(current);
-    let mut effort = match previous.choices {
-        Some(_) => previous.effort,
-        None => Some(local_effort.clone()),
-    };
+    if previous.choices.is_some() {
+        if !touched.summary {
+            extras.effort = previous.extras.effort;
+        }
+        extras.each_message = previous.extras.each_message.or(extras.each_message);
+    }
     let mut choices = previous.choices.unwrap_or_else(|| local.clone());
     choices.enabled = local.enabled;
     if touched.summary {
         choices.summary = local.summary;
         choices.summary_model = local.summary_model;
-        effort = Some(local_effort);
     }
     if touched.fallback {
         choices.summary_fallback = local.summary_fallback;
@@ -176,6 +209,9 @@ pub(super) fn changed(hangar_dir: &Path, machine: &str, touched: Touched) -> Res
     }
     let now = chrono::Utc::now().timestamp_millis();
     let stamp = now.max(previous.stamp.saturating_add(1));
+    if touched.each_message {
+        extras.each_message = Some(EachMessage { on: each_message, at: stamp });
+    }
     write(
         hangar_dir,
         &Stamp {
@@ -183,7 +219,7 @@ pub(super) fn changed(hangar_dir: &Path, machine: &str, touched: Touched) -> Res
             origin: machine.to_owned(),
             pushed: BTreeMap::new(),
             choices: Some(choices),
-            effort,
+            extras,
         },
     )
 }
@@ -203,13 +239,13 @@ pub(super) async fn push(st: &MemoryState) -> Result<(), Error> {
             if !current.enabled {
                 return Ok(());
             }
-            let effort = current.summary_effort.clone().unwrap_or_default();
+            let extras = Extras::local(&current);
             stamp = Stamp {
                 stamp: BASELINE,
                 origin: st.current_server_id(),
                 pushed: BTreeMap::new(),
                 choices: Some(Choices::local(current)),
-                effort: Some(effort),
+                extras,
             };
             write(&st.hangar_dir, &stamp)?;
         }
@@ -233,7 +269,8 @@ pub(super) async fn push(st: &MemoryState) -> Result<(), Error> {
             stamp: stamp.stamp,
             origin: stamp.origin.clone(),
             choices,
-            summary_effort: stamp.effort.clone(),
+            summary_effort: stamp.extras.effort.clone(),
+            each_message: stamp.extras.each_message,
         };
         (stamp, missing, shared)
     };
@@ -242,14 +279,15 @@ pub(super) async fn push(st: &MemoryState) -> Result<(), Error> {
         let mut sent =
             replication::call::<serde_json::Value>(st, &peer, PATH, &shared).await;
         let mut whole = true;
-        // A máquina na versão anterior recusa o campo que não conhece: as demais escolhas vão sem ele, e a
-        // entrega fica pendente até ela aceitar o esforço. Vazio é o padrão, que ela já usa.
-        if shared.summary_effort.is_some() && matches!(sent, Err(Error::Invalid)) {
-            whole = shared.summary_effort.as_deref() == Some("");
-            let known = Shared {
-                summary_effort: None,
-                ..shared.clone()
-            };
+        // A máquina de versão anterior recusa o campo que não conhece: as demais escolhas vão sem ele, do mais novo ao
+        // mais antigo, e a entrega fica pendente até ela aceitar tudo. O padrão ela já usa e não precisa receber.
+        let mut known = shared.clone();
+        if matches!(sent, Err(Error::Invalid)) && let Some(each) = known.each_message.take() {
+            whole &= !each.on && each.at == BASELINE;
+            sent = replication::call(st, &peer, PATH, &known).await;
+        }
+        if matches!(sent, Err(Error::Invalid)) && let Some(effort) = known.summary_effort.take() {
+            whole &= effort.is_empty();
             sent = replication::call(st, &peer, PATH, &known).await;
         }
         if sent.is_ok() && whole {
@@ -261,7 +299,7 @@ pub(super) async fn push(st: &MemoryState) -> Result<(), Error> {
     let _choices = st.memory_sync.choices.lock().await;
     let now = read(&st.hangar_dir)?;
     // Ou esta mesma pode ter ganhado o esforço que faltava: a entrega sem ele não conta.
-    let same = (now.version(), &now.effort) == (stamp.version(), &stamp.effort);
+    let same = (now.version(), &now.extras) == (stamp.version(), &stamp.extras);
     if delivered && same {
         write(&st.hangar_dir, &stamp)?;
     }
@@ -285,12 +323,28 @@ pub(super) async fn receive(st: &Arc<MemoryState>, shared: Shared) -> Result<boo
     let _choices = st.memory_sync.choices.lock().await;
     let local = read(&st.hangar_dir)?;
     let version = (shared.stamp, shared.origin.as_str());
+    let each_message = match (shared.each_message, local.extras.each_message) {
+        // No empate vence a desligada, igual em todas as máquinas.
+        (Some(sent), Some(known)) if (sent.at, !sent.on) <= (known.at, !known.on) => Some(known),
+        (sent, known) => sent.or(known),
+    };
+    let each_changed = each_message != local.extras.each_message;
+    let now_on = settings::read(&st.hangar_dir)?.each_message;
+    if let Some(each) = each_message.filter(|each| each_changed && each.on != now_on) {
+        // Fica guardada mesmo sem a chave aqui ou com a memória desligada.
+        settings::set_each_message(&st.hangar_dir, each.on)?;
+    }
     // A mesma versão pode ter chegado antes por uma máquina que não conhece o esforço.
     let completes = version == local.version()
         && shared.summary_effort.is_some()
-        && local.effort.is_none();
+        && local.extras.effort.is_none();
     if version <= local.version() && !completes {
-        return Ok(false);
+        if each_changed {
+            let extras = Extras { each_message, ..local.extras.clone() };
+            // Quem já confirmou esta versão ainda não tem a escolha nova.
+            write(&st.hangar_dir, &Stamp { extras, pushed: BTreeMap::new(), ..local })?;
+        }
+        return Ok(each_changed);
     }
     let apis = summary::available_apis(st).await;
     let api_id = apis.dictation.as_ref().map(|(id, _)| id.clone());
@@ -335,6 +389,7 @@ pub(super) async fn receive(st: &Arc<MemoryState>, shared: Shared) -> Result<boo
             storage_dir: None,
             semantic: None,
             first_prompt: None,
+            each_message: None,
         };
         super::apply_change(st, &apis, toggle).await?;
     }
@@ -351,6 +406,7 @@ pub(super) async fn receive(st: &Arc<MemoryState>, shared: Shared) -> Result<boo
             // sozinha quando esta máquina tiver a chave do OpenRouter.
             semantic: Some(choices.semantic),
             first_prompt: Some(choices.first_prompt),
+            each_message: None,
         };
         super::apply_change(st, &apis, change).await?;
     }
@@ -367,7 +423,7 @@ pub(super) async fn receive(st: &Arc<MemoryState>, shared: Shared) -> Result<boo
             origin: shared.origin,
             pushed,
             choices: Some(shared.choices),
-            effort: shared.summary_effort,
+            extras: Extras { effort: shared.summary_effort, each_message },
         },
     )?;
     Ok(true)

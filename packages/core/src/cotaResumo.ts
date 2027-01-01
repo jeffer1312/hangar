@@ -89,6 +89,11 @@ export function accountUsedPct(c: CotaUso | undefined, agora = Date.now() / 1000
   return general.length ? Math.max(...general.map((g) => g.pct)) : null;
 }
 
+/** O % da semana da conta, com a que já virou valendo 0; null sem leitura dela. */
+export function accountWeekPct(c: CotaUso | undefined, agora = Date.now() / 1000): number | null {
+  return (c && generalWindows(c, agora).find((g) => g.j.rotulo === '7d')?.pct) ?? null;
+}
+
 function accountPriority(c: CotaUso, agora: number): Priority | null {
   const gerais = generalWindows(c, agora);
   if (!gerais.length) return null;

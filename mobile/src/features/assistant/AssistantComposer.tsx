@@ -18,6 +18,7 @@ import { useHomeDictation } from '../create/useHomeDictation';
 import { useServers } from '../../stores/servers';
 import { assistantDraft, patchAssistantDraft, useAssistantDraft, useAssistantSnapshot, type AssistantDraftFiles } from './model';
 import { SuggestionIdentities } from './SuggestionCard';
+import { VoiceOrbSlot } from '../voice/VoiceOrbSlot';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 /**
@@ -25,9 +26,10 @@ import * as m from '@hangar/core/src/paraglide/messages';
  * sessão: modelo, fila, comandos e permissão. O ditado é o da tela inicial: só transcreve, sem sessão.
  * `onSend` devolve se a mensagem saiu: só então o campo e os anexos limpam. Texto e anexos são o rascunho da máquina
  * (`useAssistantSnapshot`): sobrevivem ao campo que desmonta, e as cópias só somem quando a mensagem sai ou o anexo é removido.
+ * `orb` falso: a orbe da chamada já está na tela, no lugar do personagem.
  */
-export function AssistantComposer({ server, sending, onSend }: {
-  server: Server; sending: boolean;
+export function AssistantComposer({ server, sending, orb = true, onSend }: {
+  server: Server; sending: boolean; orb?: boolean;
   onSend: (text: string, attachments: readonly PickedAttachment[], mentions: readonly AssistantSessionMention[]) => Promise<boolean>;
 }) {
   const { theme } = useUnistyles();
@@ -107,6 +109,7 @@ export function AssistantComposer({ server, sending, onSend }: {
   };
 
   return <>
+    {orb ? <VoiceOrbSlot /> : null}
     <ComposerDock style={styles.dock}>
       <ComposerBox focused={focused} recording={dictation.gravando} lastMinute={dictation.limit?.lastMinute}
         underBox={theme.base.space[2]}

@@ -17,6 +17,7 @@ fn main() -> std::process::ExitCode {
     if hook_args.first().and_then(|arg| arg.to_str()) == Some(hangar_server::runtime::codex_launch::recall::MODE) {
         return hangar_server::runtime::codex_launch::recall::run(
             hook_args.get(1).and_then(|arg| arg.to_str()),
+            hook_args.get(2).and_then(|arg| arg.to_str()),
             hangar_server::connectors_cli::local_server,
         );
     }
@@ -35,6 +36,10 @@ fn main() -> std::process::ExitCode {
     // A statusline do Claude roda a cada render: nada antes dela.
     if hook_args.first().and_then(|arg| arg.to_str()) == Some(hangar_claude_statusline::MODE) {
         return hangar_claude_statusline::run(&hook_args[1..]);
+    }
+    // Pinta o fundo do Assistente num processo que não é o servidor.
+    if hook_args.first().and_then(|arg| arg.to_str()) == Some(hangar_server::assistant::background::MODE) {
+        return hangar_server::assistant::background::run();
     }
     // `open`/`resolve`: o lançador como comando de terminal, com runtime próprio (fora do `run`).
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
@@ -158,6 +163,13 @@ fn main() -> std::process::ExitCode {
         Some("tailscale-dns-name") => return hangar_install_setup::tailscale::cli(&args[1..]),
         // A porta que o `deploy.sh` confere depois de reiniciar: ambiente, `.env`, 8765.
         Some("deploy-port") => return hangar_deploy::port_cli(&args[1..]),
+        _ => {}
+    }
+    // Comando em outra máquina: quem pede, quem roda fora do servidor e a liberação de pacotes.
+    match args.first().map(String::as_str) {
+        Some("remote-run") => return hangar_server::remote_run::cli::cli(&args[1..]),
+        Some("remote-run-supervise") => return hangar_server::remote_run::cli::supervise(&args[1..]),
+        Some("remote-run-allow-packages") => return hangar_server::remote_run::cli::allow_packages(),
         _ => {}
     }
     // Hook de SessionStart: só disco, nunca sobe o servidor.

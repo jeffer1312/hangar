@@ -20,8 +20,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
 - **O CI continua publicando o `frontend-dist.sha` e movendo a tag `dist-latest` a cada push na `main`, sem compilar tela.** A
   atualização automática do motor `git` só anda quando esse sha é o do topo da `main`, e a tag é a base do `git describe`
-  da versão: tirar um dos dois para a atualização de quem está no git. Os arquivos da tela que já estão nas releases
-  ficam, para servidor antigo. [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
+  da versão: tirar um dos dois para a atualização de quem está no git. O job tenta de novo quando o GitHub falha e
+  desiste quando a `main` já tem commit mais novo ([500 ao publicar o sha](#500-ao-publicar-o-frontend-distsha-31122026)).
+  Os arquivos da tela que já estão nas releases ficam, para servidor antigo. [Motivo](frontend.md#a-tela-web-foi-removida-25122026).
 - **A porta do front (`CP_FRONT_PORT`) é do `hangar-server`, na máquina migrada e no checkout, só com a API.** Há celular pareado
   por ela. No checkout com o serviço antigo da tela no disco, ou com a cópia dele em `~/.hangar`, a porta é a 5173, seja qual for a
   chave: o `vite` só atendia essa. Chave vazia ou 0 desliga a porta. Só o servidor na `CP_PORT` do `.env` instalado (8765 sem a chave) atende a porta do front, e só quem a
@@ -495,6 +496,14 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   versão no `package-latest.json`, marcada como mais recente e com o "O que mudou" desde a vitrine anterior,
   e apaga a anterior com a tag dela. As fixas nascem com `--latest=false`; atualização e instaladores
   continuam lendo só elas.
+- **Tag de release fixa que o GitHub recusa mover (403) vira aviso, não falha.** Vale para `native-*`, `server-*`,
+  `package-*` e `mobile-latest`: os arquivos já subiram, ninguém lê o commit dessas tags, e ela anda na próxima publicação.
+  Qualquer outra falha ao mover a tag deixa o job vermelho. A `dist-latest` fica de fora e segue vermelha: o `git describe`
+  do servidor lê o commit dela. [Motivo](#403-ao-mover-a-tag-de-uma-release-fixa-31122026).
+- **Envio à release fixa se repete quando o GitHub falha.** O `--clobber` apaga o arquivo antes de subir o novo, e uma falha no
+  meio deixa a release sem ele. Server, Native e Package tentam cada arquivo até 5 vezes antes de ficar vermelhos, um por
+  chamada: repetir o lote apagaria os que já subiram. O Native macOS, o iOS e o psmux ainda enviam uma vez só.
+  [Motivo](#500-no-meio-do-envio-do-servidor-01012027).
 - **Extração conferida.** O extrator (`crates/hangar-package`) extrai em `versions/<versao>.tmp/`,
   confere o sha256 de cada arquivo e só então renomeia para o nome final, com novas tentativas
   enquanto o sistema diz "em uso"; pasta incompleta nunca tem o nome de versão. No Windows, acesso
@@ -747,6 +756,10 @@ celular pareado apontando para ele. Continua no ar com o último build, que nada
   cada mudança, e isso continua fora: antes do push, teste só para reproduzir defeito relatado ou a pedido. Suíte
   inteira, de crate ou de pacote, `scripts/verificar-local`, build e subir servidor ou app seguem no CI ou com pedido,
   que vale para aquele turno; o agente não oferece compilar.
+- **Autorização vale na conversa (01/01/2027, pedido do dono).** A trava exigia a palavra "compila" em cada mensagem e
+  recusava até o "A" numa opção que dizia "compilo o app". Agora contam o pedido, a opção escolhida que fala em
+  compilar e o "pode" à pergunta, por 12 h naquela conversa ou até ele recusar. Substitui o "vale para aquele turno"
+  acima; subagente continua sem compilar.
 - **O check do servidor ganhou trava (22/12/2026).** A regra "uma vez, no fim" só estava escrita: uma sessão fez 14
   checks numa manhã, 8 com o `hangar-server`, e com `--tests`, que compila o servidor duas vezes. A trava fica no
   `cargo-pinned`, e não no hook de um agente, para valer em qualquer agente e na máquina de quem mais trabalha no
@@ -2419,3 +2432,38 @@ subiu (runs 52014223368 e 52018639506). O Apple Silicon não foi medido: o runne
 - **Medido.** Atualização real numa máquina Windows de teste (0.1.0.17911 → 0.1.0.17860), com outro programa segurando o
   `hangar-server.exe` recém-extraído por 4 s: a extração recomeçou, gravou o arquivo de novo e a atualização terminou.
 - **Ainda não testado:** a falha do relatório não foi reproduzida; a gravação recusada está só nos testes do crate.
+
+## 403 ao mover a tag de uma release fixa (31/12/2026)
+
+O Native do #1531 publicou Linux, Windows e o manifesto e falhou no último comando, que move a tag `native-latest`:
+`Resource not accessible by integration (HTTP 403)` (run 53017695421; a reexecução deu o mesmo). Durante o build, o #1529
+tinha sido mesclado mudando `.github/workflows/server-jobs.yml`. O vermelho também seguraria o Native macOS, que só roda com
+o Native verde; nesta data ele estava desligado à mão no GitHub desde 24/12. O mesmo 403 já tinha derrubado o Package em 29/11 (run 46216986656) e em 06/12/2026 (47690954799 e
+47693972223) e o Native da `beta` em 29/11 (46223857892).
+
+Nos casos conferidos, a pasta de workflows do commit diferia da `main`. A diferença não basta: o Native da `beta` de
+31/12 (53008214545) e o da `main` de 28/12 (52288222550) terminaram verdes com a pasta diferente. A regra exata do GitHub
+não foi achada, por isso o job se guia pelo texto do erro, e não pela comparação das pastas. Falta de permissão de escrita não
+se confunde com isto: o mesmo token acabou de subir os arquivos na release.
+
+## 500 no meio do envio do servidor (01/01/2027)
+
+O Server do merge do #1556 (run 53177439015) passou nos testes do Linux e falhou no primeiro `gh release upload --clobber` com
+`HTTP 500` da API de releases, sem relação com o diff. Na `server-latest` faltavam depois o `hangar-server`, o `hangar-cano` e o
+`hangar-auth` do Linux, com o manifesto ainda apontando para eles. É a mesma falha do `frontend-dist.sha`, logo abaixo.
+
+O `gh` envia o lote em paralelo e o primeiro erro cancela os outros, por isso sumiram os três juntos. Cada arquivo agora vai numa
+chamada própria, repetida com espera de 10, 20, 30 e 40 s. Os laços que regravam o manifesto e o índice releem e tentam de novo;
+no Package, a listagem da release passou a contar como leitura que falhou, em vez de derrubar o job.
+
+## 500 ao publicar o frontend-dist.sha (31/12/2026)
+
+O `publish-main-sha` do merge do #1538 (run 53071590531) falhou no `gh release upload --clobber` com `HTTP 500` da API de
+releases do GitHub, sem relação com o diff. Depois da falha a release `dist-latest` estava sem o `frontend-dist.sha`, e sem ele a
+atualização automática do motor `git` não anda. A reexecução do job publicou o arquivo. O pacote não depende desse job e saiu.
+
+O `--clobber` e o `force=true` tornam as duas chamadas repetíveis, então o passo tenta de novo antes de ficar vermelho. A repetição
+atrasada de um push antigo poderia regravar o sha de um mais novo, e a atualização ficaria esperando o CI até o push seguinte: por
+isso o job pergunta ao GitHub, antes de cada tentativa, se a `main` já está à frente. Leitura que falha ou diz outra coisa não
+impede a publicação. Cada chamada repete sozinha: refazer o envio por causa da tag apagaria um arquivo já publicado.
+Fila única (`concurrency`) ficou de fora: ela descarta o job que espera, e a reexecução de um push antigo tiraria o do topo.

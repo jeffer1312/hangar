@@ -3,7 +3,6 @@
 Decisões medidas, com data e número. As regras vigentes ficam na seção abaixo (o `AGENTS.md` traz só as
 que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo assunto.
 
-
 ## Regras vigentes
 
 ### Sessões: abrir, listar, estado, escrita e fila
@@ -35,10 +34,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   apagar inclusive, marca `description_auto_done` e o preenchimento não volta.
   [Decisão](#descrição-da-sessão-no-cabeçalho-01122026).
 - **Sessão da bancada (`bench_env`) só sem terminal, para no limite e não continua sozinha.** `bench_env: "clean" | "user" | "user_no_memory"`
-  no `POST /api/sessions` (`--bench-env` no `hangar-send`, `bench_env` no `new_session`) fica no `SessionSpec` e no
+  no `POST /api/sessions`, que só a bancada manda (regra seguinte), fica no `SessionSpec` e no
   sidecar e vale em toda subida; omitido = sessão normal, e nenhum padrão salvo a liga. Nos três valores:
   `auto_continue_off`, o `Switcher` não troca conta nem agente no limite nem no login recusado
-  (`limit_switch_bench`), o provedor lembrado não muda, `hangar-send` e MCP não pedem a escolha de máquina e a
+  (`limit_switch_bench`), o provedor lembrado não muda e a
   subida de novo do Codex limpo ou sem memória nunca cai no app-server compartilhado. Com terminal (na abertura ou na troca para o
   terminal), ou `clean` com `read_only`, `claude_customizations`, `code_mode: true`, `jev: true` ou `link`: 400
   `bench_env_conflict`; `clean` fora do Claude e do Codex: 400 `bench_clean_unsupported`; `user_no_memory` fora deles:
@@ -47,6 +46,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   também a `user` (`memory_disabled`), e nenhuma delas sobe com os hooks da memória do Hangar: a cópia do agente é um repositório novo a cada rodada e viraria um projeto novo
   na memória e no Sonho ([motivo](harnesses.md#bancada-fora-da-memória-do-hangar-17122026)). O que o limpo e o sem memória desligam em cada harness:
   [harnesses.md](harnesses.md#ambiente-limpo-da-bancada-14122026).
+- **Só o dono abre a bancada, pela tela dela ou pelo `hangar-bench` no terminal dele; agente não abre, e o servidor recusa.** O `POST /api/sessions` com
+  `bench_env` exige a chave da bancada (`x-hangar-bench-key`, `hangar_bench::open_key`), que só o driver dela manda; sem
+  ela é 403 `bench_open_owner_only`, mesmo com a senha do dono e antes da escolha de máquina. A marca `from_bench` fica fora
+  do fio e a `resolve_open` a confere, então tarefa agendada, reserva e Arquivo também são recusados. `bench_env` não
+  aparece no catálogo do MCP nem na ajuda do `hangar-send`; quem ainda o manda recebe a recusa, nunca uma sessão normal
+  calada. O `POST` em `/api/bench/{runs,duels,requests}` com cabeçalho de identidade de sessão é o mesmo 403, e o
+  `hangar-bench` não abre sessão de dentro de uma sessão de agente. Campo novo que abra a bancada passa por aqui.
+  [Motivo e o que não dá para distinguir](#só-o-dono-abre-a-bancada-31122026).
 - **Sessão da bancada com `bench_isolation` só sobe dentro do envelope de leitura.** `bench_isolation: {copy, scratch,
   history, hide}` só vale com `bench_env` (senão 400 `bench_isolation_without_bench_env`); caminho relativo ou `hide`
   que cobre a pasta do usuário: 400 `bench_isolation_invalid`; máquina sem envelope: 409 `bench_isolation_unavailable`.
@@ -230,6 +237,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Conversa grande](#conversa-grande-na-mudança-de-máquina-30122026) ·
   [Grupo e arquivos](#grupo-e-arquivos-escolhidos-na-mudança-de-máquina-30122026) ·
   [Envio por SSH](#envio-por-ssh-na-mudança-de-máquina-30122026).
+- **Comando em outra máquina: na dúvida, roda aqui.** `hangar-server remote-run --machine <id> -- cargo …`, regras no crate
+  `hangar-remote-run`, rotas em `remote_run/`. Só `check`, `clippy`, `test` e `nextest run`, Linux para Linux, com a mesma versão do
+  cargo. Verde de lá vale; vermelho e falha de máquina repetem aqui, e nenhuma falha de máquina sai como teste reprovado. Quem roda é um
+  supervisor fora do servidor, e o comando morre com ele. Sem contato, lá encerra em `EXECUTOR_PATIENCE` e aqui recomeça em
+  `ORIGIN_PATIENCE`, que é maior: mude as duas juntas. A máquina só ajuda depois que a pessoa escolhe (`role.rs`), e só `sandbox` instala
+  programa; nada é deduzido. Só aceita pedido de máquina cadastrada, sessão vista de fora não manda, e variável ou arquivo novo com cara
+  de senha não viaja. Variável posta para o comando (diferente
+  da que o shell acima recebeu) que não viaja e que o projeto lê o mantém aqui, como a configuração
+  do cargo de fora do checkout que muda o resultado: o teste que depende dela passaria lá sem testar. [Decisão](#comando-em-outra-máquina-01012027).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
@@ -1253,6 +1269,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   é um MCP à parte, só da rodada do Assistente: entra pelo token da rodada, não tem CLI de reserva e as
   ferramentas `assistant_*` gravam pelo `hangar-assistant`, não por rota; as do Hangar que ela recebe passam
   pelas mesmas tools do `/mcp/`, chamadas como o Assistente.
+  O `/mcp/voice/` (`voice/google/mcp.rs`) é o da chamada na voz do Google: só de loopback, pelo token da chamada aberta, que não
+  vale em outro MCP; leva o catálogo da voz, as ferramentas do Assistente e uma lista fixa do `hangar`, com a identidade da voz.
   Outra exceção: o `/mcp/call/` é a identidade limitada da ligação do número de agente (`agent_call/mcp.rs`,
   conferência em `hangar_mcp_stdio::call`). Só de loopback e só com o token da ligação aberta, que nasce no `start`
   (Gemini) ou no `grant_line` (Codex, sem `agy`) e cai no `stop` ou no `release_line`; as duas vozes chegam a ele pela
@@ -1312,6 +1330,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   rótulo de credencial saem da busca. O pedido com comando, caminho, código ou algum desses pedaços busca só na
   máquina: ao provedor vai apenas prosa.
   [Critérios e proteção](#consulta-automática-da-memória-13122026).
+- **A busca a cada mensagem tem escolha própria (`each_message`), desligada por padrão.** A procura é local; a
+  escolha entre as candidatas vai a um modelo de decisão na OpenRouter, só com provedor que não guarda nem treina,
+  e sem chave nem token de formato conhecido. Falha nunca segura a mensagem além do prazo.
+  [Critérios e medição](#busca-da-memória-a-cada-mensagem-01012027).
 - **A memória privada se replica sozinha entre as máquinas do dono.** Cada máquina da frota
   liga todos os projetos e as camadas Pessoal e Conhecimento, sem cartão nem aprovação. Edições
   concorrentes terminam na mesma versão nas duas máquinas, com a outra no histórico. As escolhas
@@ -1728,7 +1750,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   serviço da rede do dono. A página marca leitura de terceiros antes de buscar, como o WhatsApp, e a falha dela vira a
   linha "não conseguiu ler" da rodada. [Motivo](#assistente-lê-a-memória-e-páginas-da-web-17122026).
 - **A rodada se conta em frases do dia a dia, montadas no servidor.** `Round::steps` (`RoundStep { app, title,
-  detail }`) sai de `calls` e `actions` quando o servidor entrega uma rodada só (`GET /api/assistant/rounds/:id` e o fim
+  detail, look_undo? }`) sai de `calls` e `actions` quando o servidor entrega uma rodada só (`GET /api/assistant/rounds/:id` e o fim
   dela), sem ser gravado nem montado nas leituras em lote do store (`hangar_assistant::round_steps`), e
   a chamada cujo resultado voltou com erro ou não voltou (rodada interrompida; `RoundCall::failed`) não conta como
   feita, mas a leitura que falhou (`integration_call`, `whatsapp_chats`/`read`/`search`, `session_read`,
@@ -1748,6 +1770,25 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   "com remetentes excluídos" (o prompt o usa para quem o dono pediu para não ler); ação direta repetida é
   contada ("Agendou 2 tarefas"), não some. Argumento cortado pelo store lê a `action` do trecho que ficou; sem ela, a
   agenda não vira "Propôs".
+- **O Assistente muda a própria aparência pela tool `assistant_look`, só a pedido do dono e com um Desfazer por rodada.** `get`, `set`
+  e `background_svg` valem na rodada que ele abriu pela conversa (`RoundTrigger::Owner`) e, na chamada de voz, no turno em que ele
+  falou; fora disso, `look_owner_only` ou `voice_not_asked`. Agem na hora também no motor de somente cartões e depois de texto de terceiros, porque só
+  tocam na pasta da aparência. Tudo passa pelo `LookStore`, com o `rev` e a trava das rotas, e o id da rodada é o grupo do retrato. Se o
+  dono mexe no meio da rodada, a edição dele fica, o Desfazer volta só a parte de depois, e a resposta da tool avisa o modelo. `set`
+  recusa `personality` inteiro: essa só a pessoa muda, na folha Aparência. O id do Desfazer (`look_undo`) vai na linha "Mudou a aparência" e na
+  mensagem da rodada; sem `assistant_post`, e sempre na voz, numa linha do sistema. O app mostra o Desfazer só enquanto ele for o `undo` da aparência.
+  - **O SVG do fundo é pintado num processo filho do próprio `hangar-server`** (`assistant::background`), nunca no servidor: 10 s, 256 KB de
+    entrada, 10 MB de saída e 1 GB de memória (Linux e Windows; o macOS pode recusar o teto, e aí vale o prazo). A lista de elementos é
+    fechada, sem texto, imagem, script, DTD nem endereço de fora, e o `resvg` entra sem a feature `text`. O `generated-*` que nem o
+    `look.json`, nem a última que funcionou, nem um Desfazer cita é apagado na mudança seguinte; o arquivo da pessoa, nunca.
+  - **A personalidade entra só onde o Assistente fala com o dono:** a rodada da conversa, a voz ao vivo (Codex e Google) e a ligação com ele
+    pelo número de agente. Vai depois das regras e diz que não as libera. Nunca na agendada, em `personal_prompt`, no acompanhamento nem no
+    que sai a outra pessoa. O Direto não acrescenta texto. [Motivo](#a-aparência-do-assistente-por-texto-01012027).
+- **A agenda de hoje do Assistente é lida pelo servidor, sem rodada de IA e sem cartão** (`assistant/agenda.rs`, `GET /api/assistant/agenda`,
+  `CLIENT_API` e `AGENDA_API` 89): `list_events` de cada Google Agenda ligada, em uso e sem restrição de projeto, por `integration_page::read_page`
+  (`execute_checked_call` com `Origin::Assistant`, que só lê; os canais do Slack usam o mesmo). O log da falha leva só o código: o texto de fora fica na resposta. O dia é o do fuso da máquina. Cancelado e recusado pela pessoa ficam fora. A falha, inclusive numa só de várias agendas, é 503 com o
+  motivo, nunca "sem compromissos". A leitura boa vale 5 min por integração e dia, com a configuração inteira na chave, e pedidos juntos dividem a
+  mesma; a falha não fica guardada. [Motivo](#a-agenda-do-assistente-01012027).
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag
@@ -1942,7 +1983,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   O repasse vem ligado para toda máquina do `peers.json` e se desliga por integração e por máquina; o
   token nunca sai da dona. Quem chama vê `<id>@<apelido>` e só confere a trava de sessão compartilhada;
   filtro por projeto, política e cartão de escrita são da dona. O Assistente de outra máquina só lê, e a
-  voz dispensa o cartão só com o "sim" falado na máquina que chama. Cópia e token só pelo canal de segredo
+  voz dispensa o cartão só no pedido falado do dono na máquina que chama. Cópia e token só pelo canal de segredo
   entre máquinas; token renovado vai às outras cópias e só entra com geração mais nova. Integração de
   comando local ou `localhost` não se copia. O agente sabe pela linha `[hangar] Integrações` do
   `nav-hook`, lida do índice que o servidor grava.
@@ -2024,6 +2065,85 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Comando em outra máquina (01/01/2027)
+
+O dono abre várias tarefas na mesma máquina, e elas esperam umas pelas outras para compilar. Mudar a sessão de máquina não resolve: a
+conversa ocupa pouco, quem pesa é o comando. Aqui só o comando viaja.
+
+- **Medição (notebook, 30 dias, comandos de 30 s ou mais esperados na hora).** 34 h de espera: 22,4 h de cargo, 3,5 h de checagem de tipos,
+  3,4 h de testes JS, 2,4 h de `dotnet` e 1,1 h de pytest. Por isso a primeira fase é só cargo.
+- **Uma cópia por projeto, com o índice igual aos arquivos.** Worktree nova recompilaria tudo. O git só regrava o que mudou de conteúdo, e o
+  cargo decide pela data do arquivo. O pacote parte dos commits que a cópia tem, e não do que o origin publicou.
+- **Trocar de checkout apaga os ignorados, menos o `target`.** Um arquivo gerado que só existe no outro checkout faria passar lá o que
+  aqui falha.
+- **Supervisor em escopo próprio do systemd.** No processo do servidor, uma atualização mataria o comando. Sem o systemd da pessoa a máquina
+  recusa. O escopo do comando é outro, preso ao dele, para o teto de memória não derrubar quem dá a notícia.
+- **Vermelho se repete na origem.** Diferença de máquina (fuso, porta, memória, biblioteca) também sai vermelha, e um falso reprovado faria o
+  agente corrigir o que está certo.
+- **90 s lá e 150 s aqui, no relógio que conta a suspensão.** Com prazos iguais, o mesmo teste rodaria nas duas ao voltar a rede.
+- **O token do dono não diz quem pede.** Ele também está nos aparelhos; por isso a executora confere o nome contra as máquinas cadastradas.
+  O nome vem no pedido, então isso evita engano, e não ataque de quem já tem o token.
+- **A escolha de cada máquina muda à distância.** O celular mostra todas as máquinas e fala com cada uma pelo token do dono, então a rota não
+  exige conexão local. Por isso marcar "só para executar" não basta para instalar pacote: o `sudo` é liberado na própria máquina.
+- **Instalar pacote passa por um programa do root que só instala.** Liberar o `apt-get` no sudo seria liberar tudo, porque ele aceita opção
+  que roda comando. O nome do pacote vem da busca pelo arquivo que faltou, nunca da mensagem do compilador.
+
+## A agenda do Assistente (01/01/2027)
+
+A peça Agenda estava na tela aprovada e escondida, à espera de prova de que o servidor lê o dia sozinho. Em 01/01/2027, `list_events` da integração
+`google-calendar-app` respondeu em 1 s com `read_only_hint: true` e acesso `read`, sem IA e sem cartão. Plano em
+`docs/planos/2026-12-31-assistente-do-seu-jeito.md`, Task 9.
+
+- **Dia vazio não traz `events`.** A resposta só tem `summary`, `timeZone` e `accessRole`. Sem nenhum deles, é falha: um erro em outro formato viraria
+  "Nada na agenda hoje".
+- **Páginas de 10, e menores quando não cabem.** A integração corta a resposta em 64 KiB, e convidados e descrição pesam: a página cortada recomeça a
+  leitura com 5, 2 e 1, e só um compromisso que não cabe sozinho é falha. Passar de 100 vai para o log (`assistant_agenda_cut`).
+- **Agenda restrita a projetos fica fora.** Ela recusa toda chamada sem sessão, e uma só derrubaria as outras em toda leitura.
+- **Todas as agendas em uso, e não a primeira.** Quem liga a pessoal e a do trabalho veria metade do dia sem aviso. O compromisso que está nas duas
+  sai uma vez, pelo id.
+- **A configuração inteira na chave do guardado.** Entrar com outra conta na mesma integração troca o rótulo da conta, e o guardado era da conta anterior.
+
+## A aparência do Assistente por texto (01/01/2027)
+
+O dono quis pedir "põe uma cidade à noite no fundo" por texto e por voz, com um Desfazer que volta o pedido inteiro. Plano em
+`docs/planos/2026-12-31-assistente-do-seu-jeito.md`, Task 8.
+
+- **Sem cartão.** As outras ações viram cartão quando o motor só propõe ou a rodada leu terceiros. Aqui o pior caso é uma tela feia, que
+  um toque desfaz, e um cartão para trocar a cor deixaria o pedido pela metade. O que segura é quem abriu a rodada.
+- **`look_undo` também na mensagem.** As linhas da rodada só chegam ao app quando a pessoa abre a rodada, e o Desfazer precisa estar à vista na conversa. O campo é
+  opcional nos dois lugares: o app antigo o ignora, e o servidor antigo não o manda.
+- **Id da chamada de voz com sorteio.** O número da chamada recomeça com o servidor; sem o sorteio, a primeira chamada depois de um reinício
+  dividiria o retrato com a primeira de antes, e o Desfazer voltaria mudanças de outro dia.
+- **Processo filho, e não só limites no `resvg`.** Um desenho válido e pequeno ainda pede memória e tempo sem fim (filtro sobre filtro,
+  `<use>` dentro de `<use>`), e uma thread não se mata. O filho é o próprio binário, para não haver outro programa a empacotar.
+- **Texto recusado, e não ignorado.** Sem a feature `text` o `resvg` só pularia o `<text>`, e o modelo diria que escreveu. Letra no fundo também
+  permitiria um aviso falso com cara de tela do Hangar.
+- **O nome `generated-<16 hex>`** separa o que pode sair sozinho. A procura por uso é no texto dos arquivos, e não no campo lido: o
+  `look.json` quebrado à mão também segura a imagem que cita.
+- **Edição do dono no meio da rodada.** Voltar ao começo da rodada apagaria o que ele acabou de escolher. O retrato de antes da edição continua
+  guardado, e é por achar outro do mesmo grupo que o servidor sabe que o Desfazer é parcial.
+- **Só a mudança feita conta como gravação.** A recusada (`rev` velho, SVG com texto) não toca em nada, e contá-la impediria a rodada no limite de seguir
+  noutra conta.
+- **A descrição da tool começa pelo indispensável** porque a voz do Google recebe só o começo dela (`DESCRIPTION_CHARS`).
+- **A personalidade não é da tool.** Um texto lido que mudasse o jeito de falar valeria em todas as conversas seguintes.
+
+## Só o dono abre a bancada (31/12/2026)
+
+Um agente abriu o trabalho real de um ticket com `bench_env: "user_no_memory"`, por conta própria: o `new_session` oferecia o
+campo. A sessão não apareceu na lista do dono, depois apareceu só para leitura, e trabalhou sem as memórias. Ordem dele: a
+bancada não é uma opção que o agente possa abrir sozinho.
+
+O servidor não separa o dono do agente pela senha: app, `hangar-send`, MCP, `curl` e outra máquina usam o mesmo
+`CP_AUTH_TOKEN`, e os cabeçalhos de identidade (`x-hangar-key`, `x-hangar-pane`, `x-hangar-session`) só vêm de quem quer se
+identificar. Por isso a prova é ao contrário: quem abre sessão da bancada é a própria bancada, que manda uma chave
+derivada da senha, e qualquer outro pedido é recusado. Derivada, e não sorteada na subida, porque o `hangar-bench run`
+do terminal do dono é outro processo e atravessa a reinicialização do servidor.
+
+**O que não dá para distinguir:** o pedido cru, com a senha do dono e sem cabeçalho de sessão, às rotas que a tela usa
+(`POST /api/bench/runs`, `duels`, `requests`), daqui ou de outra máquina, é idêntico ao do app. Um agente que tire da
+própria sessão as variáveis que o denunciam (`CP_SESSION_*`, `CLAUDECODE`, `CODEX_THREAD_ID`) e rode o `hangar-bench`, ou que calcule a chave, também passa. Fechar isso pede
+uma credencial do app separada da do agente, que o Hangar não tem.
 
 ## Lista ao vivo manda só o que mudou (29/12/2026)
 
@@ -4397,7 +4517,6 @@ mídia, e deixa o dono editar o texto antes de enviar. Contrato C7 em `docs/api.
 - **Foto e recentes são de terceiro.** Foto só JPEG (os clientes recusam outro formato); nome de documento e
   legenda passam pela marca de invisíveis e nunca vão à tool.
 
-
 ## WhatsApp atualiza sozinho (26/11/2026)
 
 Com o WhatsApp instalado, a release nova do `hangar-whatsapp` chega sem o dono abrir Configurações >
@@ -5209,7 +5328,6 @@ texto, mas o backend a enviaria para o endpoint padrão do LLM.
   navegador.
 
 ## Grupo: o protocolo é do HOOK, a saída é de UMA esteira, e o anti-loop é do backend
-
 
   (`app/pair_texto.py` + `hooks/pair_hook.py` + `api._avisar_saida` + `registry._varrer_pares_mortos`,
   02/09/2026). Os nomes Python abaixo são a origem das regras: desde 20/10/2026 o texto mora em
@@ -7705,7 +7823,6 @@ porque quem o fecha espera a mesma barreira. O diário de falha do runtime leva 
 fora, porque algumas carregam saída do modelo; o ponto do `raise` já diz qual frase foi. O campo
 não se chama `origem` porque o `diag.registrar` grava o dele por cima.
 
-
 ## Escritas do Claude no hangar-server
 
 (07/10/2026, parte 5-0, branch `hangar-server-parte5-claude`, contrato 37.) As rotas de
@@ -8394,7 +8511,6 @@ Python fica com Pi, omp, Kimi e o modo `python`.
   cache; Chromium ausente, fila cheia ou prazo é 503, fora do cache, e o cliente oferece "Tentar de
   novo".
 
-
 ## Abertura de sessão única no Rust
 
 (16/10/2026, pedido do usuário: "independente de onde eu abrir, é uma sessão do Hangar".) Antes,
@@ -8550,7 +8666,6 @@ virando em 3 dias; a regra antiga escolhia B.
   valendo para ele. Convidado da 8766 continua decidido pelo porteiro, sem Origin, como antes.
 - Removidos por ficarem sem chamador: `crates/hangar-server/src/term/origin.rs` e a rota interna
   `POST /internal/term/origin`; contrato interno 74 → 75.
-
 
 ## Feed do condutor no Rust, watchdog compartilhado no Python
 
@@ -10727,6 +10842,35 @@ permissões e mantenha a associação original do administrador. Se o endereço 
 reconecte e distribua o cartão novo. Restauração de backup pode desfazer revogações
 locais posteriores à cópia. Revise o acesso antes de disponibilizar o servidor.
 
+## Busca da memória a cada mensagem (01/01/2027)
+
+A busca do primeiro pedido não cobre a pergunta feita no meio da conversa. Com `each_message` ligado, a ação
+`recall_message` de `POST /api/memory` responde na hora com até duas notas.
+
+- **Candidatas, sem IA:** três consultas ao índice (a mensagem, as seis palavras mais raras dela na memória, e quatro
+  delas com três raras da última fala do agente), até 14 notas: 8 vagas do projeto, 3 da camada Pessoal e 3 de Conhecimento. A
+  vaga que uma camada não usa passa às outras.
+- **Por que há vagas por camada:** com as do projeto na frente, 435 de 612 mensagens reais não avaliavam nenhuma nota de
+  Conhecimento. Com as vagas, as notas de Conhecimento entregues foram de 3 para 26 e as pessoais, de 37 para 52; as
+  mensagens com nota, de 243 para 253. Das ajudas conhecidas ficaram 15 de 16, todas achadas quando quase só o projeto concorria.
+  Dez ou mais vagas para o projeto, com 16 ou 18 candidatas, não foram melhores. As duas divisões foram medidas na mesma rodada; os
+  totais não se comparam com os do corte, que são de outra.
+- **Escolha:** `google/gemini-decision-2` em `/api/v1/decisions` dá a cada nota a chance de servir à mensagem. Entram as
+  duas melhores com 0,75 ou mais, e a mesma nota não volta na conversa até ela reabrir ou compactar.
+- **Corte:** medido em 612 mensagens reais, com 25 em que se sabia de uma nota útil; em 17 delas a nota chegava a ser
+  candidata. 0,75 avisou em 179 mensagens e manteve 16; 0,80 avisou em 164 e manteve 14; 0,85 avisou em 134 e manteve 12.
+  Vinte candidatas avisaram mais, com as mesmas úteis. A rede levou 0,8 s na mediana e 2,6 s no pior caso.
+- **Trecho:** além do começo da nota, vai a linha que mais repete a mensagem. Com o trecho do índice, o mesmo corte
+  mantinha 13.
+- **O que sai:** a mensagem, 350 caracteres do fim da última resposta e o título, o começo e a linha mais próxima das candidatas.
+  Recado de outra sessão, comando, rotina agendada e pedido interno do Hangar não saem. Só o filtro comum
+  (`secrets::scrub`) se aplica: mascarar por palavra ("senha", "chave") mutilou quase metade dos trechos e não protegia
+  nada novo, porque as notas já vão inteiras à busca por significado.
+- **Falha:** prazo de 4 s na rede. Nela e no descanso seguinte (60 s, ou 10 min por chave ou saldo), o hook do Claude
+  e do Codex usa a do primeiro pedido; o Antigravity segue sem nota.
+- **Gravação:** a escolha fica em `memory/each-message.json`, que o hook confere antes de consultar o servidor, e viaja no `settings-sync-effort.json`, fora dos arquivos
+  em que a versão anterior recusa campo novo.
+
 ## Busca por significado na memória privada (13/12/2026)
 
 A escolha é uma só, em `PUT /api/memory/config` (`semantic` e `first_prompt`), e vale para todos
@@ -11950,7 +12094,6 @@ desenhar as miniaturas.
 - **Versões misturadas.** Servidor antigo ignora `w` e manda o original; app antigo não manda `w`.
 - **Sem prova ainda.** Memória, rede e tempo não foram medidos num aparelho.
 
-
 ## Comparação em HTML (11/12/2026)
 
 Pedido do dono: o print era só a área visível (o `shot` sem `captureBeyondViewport`), e na cortina não dava para
@@ -13153,10 +13296,14 @@ que sumia com a sessão.
 - **Chave por apresentação.** A moldura e o app a conhecem; o conteúdo de terceiro num iframe da cena também alcança a ponte e não a tem.
 - **Escolhas no servidor**, ao lado da página: abrir de novo, em qualquer aparelho, volta de onde parou. Cada tela manda só o que mudou nela,
   porque a apresentação esquecida aberta num aparelho apagava o que foi respondido em outro.
-- **Guardar copia para `~/.hangar/apresentacoes/`**, fora de `paginas/`: a varredura de uma versão anterior apagaria a pasta. Só o dono lista, abre e apaga. Quando a página já sumiu, o
+- **Sem botão de guardar.** "Guardadas", "Salvar" e o "Guardar" do comentário confundiam, porque as escolhas já eram gravadas sozinhas. A que a
+  pessoa respondeu fica em "Anteriores" sem ela pedir; saem as mais antigas depois de 50, porque cada uma pode ter 25 MiB.
+- **A cópia fica em `~/.hangar/apresentacoes/`**, fora de `paginas/`: a varredura de uma versão anterior apagaria a pasta. Só o dono lista, abre e apaga. Quando a página já sumiu, o
   botão da conversa abre a cópia guardada dela.
 - **Convidado não publica apresentação com arquivo do disco**, como no `path`.
 
-**Limites.** App de antes desta versão mostra a apresentação como página comum e o envio copia o texto. No macOS o cartão abre a página
-no navegador do sistema, sem gravar nem enviar. A lista das guardadas só abre de dentro de uma apresentação, e a conversa arquivada no
+**Limites.** O servidor se atualiza sozinho e o app espera a pessoa: a apresentação chega a app que não a conhece, que a põe
+na conversa como página comum. Ali a moldura vira página corrida, sem rolagem por dentro, avisa que falta atualizar e troca Enviar por
+Copiar resposta; o aviso fica até a pessoa mudar de cena. No macOS o cartão abre a página
+no navegador do sistema, sem gravar nem enviar. A lista das anteriores só abre de dentro de uma apresentação, e a conversa arquivada no
 celular não a alcança.

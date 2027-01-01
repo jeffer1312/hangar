@@ -19,6 +19,7 @@ Uso: desktop-native/tools/galeria.sh <tela> [opções]
 Telas disponíveis:
   instalador       Assistente de instalação (todos os estados + comparação com o mock)
   assistant-cards  Painel "Esperando você" do Assistente (grupos, cartões, seleção, Desfazer e vazio)
+  assistant-board  Quadro do Assistente: orbe, robô com a folha Aparência, teal com capivara, imagem de fundo, claro, vazio, erro, dona fora do ar, a personalidade própria, a mudança com Desfazer, a Agenda sem conta e a novidade (sidebar_fixture.py)
   computer-steps   Cartão do Computer Use na conversa: rodando, muitas etapas, acabou, parou e a novidade
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
@@ -27,9 +28,11 @@ Telas disponíveis:
   sheet            Moldura da janela: folha única e com divisórias, na Central e na conversa, em painéis colados, soltos e abas (sidebar_fixture.py)
   work-blocks      Conversa com o trabalho do agente em blocos e a faixa atrás da caixa de mensagem: claro, escuros, Claude, solta, rodando e grupo (sidebar_fixture.py)
   composer-footer  Rodapé da conversa e caixa de mensagem: normal, com tudo ligado, estreito, sem git, escuro e o cartão de contexto (sidebar_fixture.py)
+  side-panel       Painel lateral: revisão pronta e bloqueada, ticket, sessão parada, estreito, escuro, Claude e o menu de ações (sidebar_fixture.py)
   music-player     Player do PC: cartão, faixa, escondido, o ajuste na Aparência e a novidade (sidebar_fixture.py)
   dictation        Ditado: pílula com o limite, áudios do rascunho, tirar, Desfazer, parada no limite e áudio guardado (sidebar_fixture.py)
   transcription-models  Modelos da transcrição na página Voz: lista, medindo, chave recusada, serviço sem lista e sem internet (sidebar_fixture.py)
+  voice            Cartão da voz: quem fala (Codex, Google, Google sem login), o que ela lembra sem a Memória, o que foi feito e o aviso do que não foi; e a orbe em cada estado, no painel da direita e na lista (sidebar_fixture.py)
 
 Opções:
   --no-build          Pula o `scripts/cargo-pinned build` e usa o binário já compilado
@@ -43,8 +46,8 @@ Variáveis de ambiente:
   GALERIA_MONITOR     Monitor alvo (padrão: primeiro monitor com scale 1)
   GALERIA_VIDEO_SECS  Duração do vídeo curto em segundos (padrão: 1.8)
   GALERIA_WIDTH       Largura da janela (padrão: 1280; dictation: 964, a do mock)
-  GALERIA_HEIGHT      Altura da janela (padrão: 760; dictation: 480; transcription-models: 860; main-machine: 960)
-  GALERIA_LOOK        Pasta de configuração do app de onde copiar o tema (new-chat, sidebar, dictation e transcription-models)
+  GALERIA_HEIGHT      Altura da janela (padrão: 760; dictation: 480; transcription-models e voice: 860; main-machine: 960)
+  GALERIA_LOOK        Pasta de configuração do app de onde copiar o tema (new-chat, sidebar, dictation, transcription-models e voice)
 EOF
 }
 
@@ -514,6 +517,21 @@ run_assistant_cards() {
         "empty:assistant-cards-empty:3600"
 }
 
+run_assistant_board() {
+    # A prévia da novidade só abre um tempo depois de o app subir.
+    local PREVIEW_WAIT=3
+    local fixture_args=() specs=() st open height
+    for st in orbe aparencia capivara fundo claro vazio erro fora-do-ar personalidade mudou agenda; do
+        open=assistant height=""
+        [[ $st != aparencia && $st != personalidade ]] || open=assistant#look
+        # A personalidade é o fim da folha, que na altura de fábrica só aparece rolando.
+        [[ $st != personalidade || -n ${GALERIA_HEIGHT:-} ]] || height=1000
+        specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-assistente-$st' HANGAR_NATIVE_KEEP_MOTION=1 HANGAR_NATIVE_OPEN=$open|5000||$height")
+    done
+    specs+=("novidade|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-assistente-orbe' HANGAR_NATIVE_KEEP_MOTION=1 HANGAR_NATIVE_PREVIEW=assistente-do-seu-jeito|3500")
+    run_fixture_screen sidebar_fixture.py "${specs[@]}"
+}
+
 run_computer_steps() {
     run_preview_screen \
         "run:computer-run-live:3600" \
@@ -710,6 +728,19 @@ run_composer_footer() {
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
 }
 
+run_side_panel() {
+    # O painel tem 516 px: a janela cabe a lista, a conversa e o painel inteiro.
+    [[ -n ${GALERIA_WIDTH:-} ]] || WIN_W=1500
+    [[ -n ${GALERIA_HEIGHT:-} ]] || WIN_H=880
+    local fixture_args=() specs=() st menu
+    for st in pr bloqueado ticket parada estreito estreito-bloqueado escuro escuro-bloqueado claude falha acoes acoes-estreito minimo leitura; do
+        menu=""
+        [[ $st != acoes* ]] || menu="#actions"
+        specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-painel-$st' HANGAR_NATIVE_OPEN=session:conferir-ci-e-pacotes-da-main$menu|4500")
+    done
+    run_fixture_screen sidebar_fixture.py "${specs[@]}"
+}
+
 run_music_player() {
     # A prévia da novidade abre 3 s depois de o app subir.
     local PREVIEW_WAIT=3
@@ -758,8 +789,25 @@ run_transcription_models() {
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
 }
 
+run_voice() {
+    [[ -n ${GALERIA_HEIGHT:-} ]] || WIN_H=860
+    local fixture_args=() specs=() entry st demo wait_id
+    [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
+    for entry in codex:settings:voice-providers google:settings:voice-memory-open sign-in:settings:voice-google-sign-in terms:settings:voice-google-terms \
+        memory-file:settings:voice-memory-forget-0 done:done:voice-done unfulfilled:unfulfilled:voice-unfulfilled; do
+        IFS=: read -r st demo wait_id <<<"$entry"
+        specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-voice-$st' HANGAR_VOICE_DEMO=$demo|1500|$wait_id")
+    done
+    for st in side list; do
+        for demo in connecting idle listening thinking speaking acting done unfulfilled muted paused error; do
+            specs+=("orbe-$st-$demo|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-voice-orb-$st' HANGAR_NATIVE_KEEP_MOTION=1 HANGAR_NATIVE_OPEN=session:conferir-ci-e-pacotes-da-main HANGAR_VOICE_DEMO=orb-$demo|3000|voice-orb")
+        done
+    done
+    run_fixture_screen sidebar_fixture.py "${specs[@]}"
+}
+
 # Captura uma tela servida por dados falsos: o script da fixture (com os `fixture_args` de quem chama) e os estados
-# ("estado|variáveis do app|settle_ms|id a esperar", o último opcional).
+# ("estado|variáveis do app|settle_ms|id a esperar|altura da janela", os dois últimos opcionais).
 run_fixture_screen() {
     local fixture=$1
     shift
@@ -787,11 +835,11 @@ run_fixture_screen() {
     setup_hypr_stage
     local all_app=() selected_states=() paired=()
     for spec in "${specs[@]}"; do
-        IFS='|' read -r st app_env settle wait_id <<<"$spec"
+        IFS='|' read -r st app_env settle wait_id height <<<"$spec"
         state_selected "$st" || continue
         selected_states+=("$st")
         echo "galeria: capturando estado '$st'..."
-        capture_app_state "$st" "XDG_CONFIG_HOME='$fixture_dir/config' $app_env" "$settle" "$wait_id"
+        WIN_H=${height:-$WIN_H} capture_app_state "$st" "XDG_CONFIG_HOME='$fixture_dir/config' $app_env" "$settle" "$wait_id"
         all_app+=("$OUT_DIR/$st.png")
         if [[ -n $mock_dir && -f "$mock_dir/$st.png" ]]; then
             cp "$mock_dir/$st.png" "$OUT_DIR/mock-$st.png"
@@ -877,6 +925,7 @@ PY
 case "$SCREEN" in
     instalador) run_instalador ;;
     assistant-cards) run_assistant_cards ;;
+    assistant-board) run_assistant_board ;;
     computer-steps) run_computer_steps ;;
     costs) run_costs ;;
     new-chat) run_new_chat ;;
@@ -885,10 +934,12 @@ case "$SCREEN" in
     sheet) run_sheet ;;
     work-blocks) run_work_blocks ;;
     composer-footer) run_composer_footer ;;
+    side-panel) run_side_panel ;;
     music-player) run_music_player ;;
     dictation) run_dictation ;;
     transcription-models) run_transcription_models ;;
+    voice) run_voice ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, computer-steps, costs, new-chat, sidebar, sheet, work-blocks, composer-footer, main-machine, music-player, dictation, transcription-models)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, assistant-board, computer-steps, costs, new-chat, sidebar, sheet, work-blocks, composer-footer, side-panel, main-machine, music-player, dictation, transcription-models, voice)" >&2
         exit 2 ;;
 esac

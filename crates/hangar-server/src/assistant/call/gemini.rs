@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hangar_agy_mic::{AgyMic, Links, MicOptions, SpeechSink};
+use hangar_agy_mic::{AgyMic, Links, MicOptions, Speech, SpeechSink};
 use hangar_antigravity::{Account, paths};
 use hangar_transcript::agy_voice::{self, VoiceSpeaker};
 use hangar_zap::{CallLine, CallStart, Speaker, TranscriptLine};
@@ -16,7 +16,7 @@ use super::{EndSignal, Ended, TRANSCRIPT_LINES_MAX, Talk, ended};
 use crate::routes::AppState;
 
 /// O que liga a voz no `agy`.
-const VOICE_LIVE: &str = "/voice live";
+pub(crate) const VOICE_LIVE: &str = "/voice live";
 /// Quanto o `agy` tem para subir e ligar o microfone e o alto-falante.
 const VOICE_LIVE_WAIT: Duration = Duration::from_secs(40);
 /// De quanto em quanto o `/voice live` é digitado de novo: enquanto sobe, o `agy` o perde ou recusa, sem avisar o Hangar.
@@ -30,7 +30,10 @@ const VOICE_SAVE_POLL: Duration = Duration::from_millis(200);
 pub(super) async fn talk(st: &Arc<AppState>, call: &CallStart, prepared: &Prepared, line: CallLine, end: &mut EndSignal) -> Talk {
     let CallLine { mut heard, speech } = line;
     let voice = speech.clone();
-    let sink: SpeechSink = Arc::new(move |pcm: &[i16]| voice.speak(pcm));
+    let sink: SpeechSink = Arc::new(move |speech: Speech<'_>| match speech {
+        Speech::Pcm(pcm) => voice.speak(pcm),
+        Speech::Cleared => voice.clear(),
+    });
     let mic = match AgyMic::bind(sink, MicOptions::default()).await {
         Ok(mic) => Arc::new(mic),
         Err(error) => {
@@ -150,7 +153,7 @@ fn unix_ms() -> u64 {
 }
 
 /// Digita o `/voice live` até o `agy` ligar o microfone e o alto-falante; `false` no fim do prazo.
-pub(super) async fn turn_on<F>(links: &mut watch::Receiver<Links>, mut type_command: impl FnMut() -> F) -> Result<bool, String>
+pub(crate) async fn turn_on<F>(links: &mut watch::Receiver<Links>, mut type_command: impl FnMut() -> F) -> Result<bool, String>
 where
     F: Future<Output = Result<(), String>>,
 {

@@ -1,13 +1,18 @@
 //! O Assistente neste servidor: as rotas, o MCP das rodadas, os motores e o que o serviço
 //! (`hangar-assistant-service`) usa daqui.
+mod agenda;
+pub mod background;
 mod call;
 pub mod enable;
 mod help;
 mod host;
 pub mod http;
+mod integration_page;
+pub(crate) mod look;
 pub mod mcp;
 mod media;
 mod memory;
+pub(crate) mod owner_context;
 pub mod round;
 pub mod suggest;
 mod web;
@@ -21,6 +26,7 @@ use hangar_integrations::{IntegrationConfig, config_fingerprint};
 
 use crate::routes::AppState;
 
+pub(crate) use call::{VOICE_LIVE, turn_on};
 pub use round::spawn;
 pub use service::{ActiveRound, Assistant, RoundWrites, engine};
 pub(crate) use service::{ROUND_CLOSED, SharedHost, blocking, followup, lock};

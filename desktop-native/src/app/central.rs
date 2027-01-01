@@ -1713,11 +1713,21 @@ impl Hangar {
         );
     }
 
-    fn collect_fleet(&self, cx: &App) -> (Vec<FleetMachine>, Vec<(String, SessionInfo)>) {
+    /// As sessões de todas as máquinas esperando a pessoa.
+    pub(super) fn waiting_sessions(&self, cx: &App) -> Vec<(String, SessionInfo)> {
+        // Filtra antes de copiar: o quadro do Assistente chama isto a cada desenho.
+        let mut waiting: Vec<(String, SessionInfo)> = self.fleet_servers(cx).into_iter().flat_map(|(key, ..)| {
+            let list = self.sessions_of(&key).iter().filter(|s| s.state != "dead" && s.waits_for_user() && !s.is_subagent());
+            list.map(|s| (key.clone(), s.clone())).collect::<Vec<_>>()
+        }).collect();
+        waiting.sort_by(|a, b| (a.1.shown_state() != "awaiting_input").cmp(&(b.1.shown_state() != "awaiting_input")).then_with(|| a.1.name.cmp(&b.1.name)));
+        waiting
+    }
+
+    /// Chave, nome e se responde, de cada máquina ligada do dono.
+    fn fleet_servers(&self, cx: &App) -> Vec<(String, String, bool)> {
         let active_key = self.active_key();
-        let mut machines = Vec::new();
-        let mut live_sessions = Vec::new();
-        let entries: Vec<(String, String, bool)> = if self.servers.is_empty() {
+        if self.servers.is_empty() {
             vec![(active_key.clone(), self.server_label(cx), self.api.is_some())]
         } else {
             self.servers
@@ -1731,8 +1741,13 @@ impl Hangar {
                     (key, label, online)
                 })
                 .collect()
-        };
-        for (key, name, online) in entries {
+        }
+    }
+
+    fn collect_fleet(&self, cx: &App) -> (Vec<FleetMachine>, Vec<(String, SessionInfo)>) {
+        let mut machines = Vec::new();
+        let mut live_sessions = Vec::new();
+        for (key, name, online) in self.fleet_servers(cx) {
             let list = self.sessions_of(&key);
             let (mut working, mut waiting, mut idle) = (0usize, 0usize, 0usize);
             for s in list {
@@ -3395,13 +3410,7 @@ impl Hangar {
         for (server_key, session) in live_sessions {
             if session.waits_for_user() {
                 let machine = self.machine_tag_of(server_key).name;
-                let detail = session
-                    .question
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|q| !q.is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| tr("central_attention_question_default"));
+                let detail = asked_text(session);
                 let badge = if session.pending_questions > 1 {
                     format!("{} {}", session.pending_questions, tr("central_attention_badge_questions"))
                 } else {
@@ -4000,6 +4009,11 @@ impl Hangar {
             .child(widget_body_scroll("scheduled", body))
             .into_any_element()
     }
+}
+
+/// A pergunta da sessão, ou o aviso de que há uma.
+pub(super) fn asked_text(session: &SessionInfo) -> String {
+    session.question.as_deref().map(str::trim).filter(|q| !q.is_empty()).map(str::to_owned).unwrap_or_else(|| tr("central_attention_question_default"))
 }
 
 fn config_unread_text(resp: &CentralWidgetsResponse) -> Option<String> {

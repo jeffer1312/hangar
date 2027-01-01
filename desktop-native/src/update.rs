@@ -294,7 +294,7 @@ async fn download(client: &reqwest::Client, url: &str, pause: Duration, progress
 }
 
 /// A frase do reqwest leva a URL assinada inteira e esconde a causa: sai a URL, entra a cadeia de origens.
-fn cause(error: reqwest::Error) -> String {
+pub(crate) fn cause(error: reqwest::Error) -> String {
     let error = error.without_url();
     std::iter::successors(Some(&error as &dyn std::error::Error), |e| e.source()).map(ToString::to_string).collect::<Vec<_>>().join(": ")
 }

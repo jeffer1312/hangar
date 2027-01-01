@@ -22,6 +22,10 @@ const READS: [&str; 16] = [
 /// Quantos itens a leitura traz: a tentativa com outro tamanho lê o mesmo que a que falhou.
 const PAGE_SIZE: [&str; 6] = ["limit", "count", "max_results", "maxResults", "page_size", "pageSize"];
 
+/// A tool que muda a aparência do Assistente, e o argumento do registro dela com o id do Desfazer.
+pub const LOOK: &str = "assistant_look";
+pub const LOOK_UNDO: &str = "look_undo";
+
 /// O detalhe da linha de uma leitura que falhou.
 const UNREAD: &str = "não conseguiu ler";
 
@@ -126,6 +130,11 @@ pub fn round_steps(calls: &[RoundCall], actions: &[RoundCall], zone: Tz, logos: 
         }
     }
     steps.extend(done.iter().filter_map(|(action, _, n)| action_title(action, *n)).map(|title| step(RoundStepApp::Hangar, title, None)));
+    // O Desfazer da última mudança volta as da rodada; se o dono mexeu no meio, só as de depois dele.
+    if let Some(action) = actions.iter().rev().find(|action| action.tool == LOOK) {
+        let look_undo = text(&action.arguments, LOOK_UNDO).map(str::to_owned);
+        steps.push(RoundStep { look_undo, ..step(RoundStepApp::Hangar, "Mudou a aparência".to_owned(), None) });
+    }
     let count = |tool: &str| calls.iter().filter(|call| call.tool == tool).count();
     let results = [
         (count("assistant_pending_track"), "Anotou", "pendência", "pendências"),
@@ -449,7 +458,7 @@ fn action_title(action: &RoundCall, n: usize) -> Option<String> {
 }
 
 fn step(app: RoundStepApp, title: String, detail: Option<String>) -> RoundStep {
-    RoundStep { app, title, detail }
+    RoundStep { app, title, detail, look_undo: None }
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {

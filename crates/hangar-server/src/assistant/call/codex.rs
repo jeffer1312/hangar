@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use hangar_antigravity::call::{AGENT, McpCommand};
 use hangar_api::assistant::Settings;
+use hangar_voice::call::VoiceFailure;
 use hangar_voice::line::{self, LineCall, LineOptions, RtcEvent};
 use hangar_voice::rpc::{Incoming, Rpc};
 use hangar_zap::{CallLine, CallMode, CallStart, Speaker};
@@ -55,7 +56,10 @@ pub(super) async fn talk(st: &Arc<AppState>, call: &CallStart, settings: &Settin
         Err(failure) => {
             st.agent_call.release_line(st).await;
             speech.hang_up();
-            return Talk::failed(format!("o realtime do Codex não abriu ({failure:?})"));
+            return Talk::failed(match failure {
+                VoiceFailure::AccountWithoutVoice => "a conta Codex da ligação não tem a voz ao vivo; o plano grátis do ChatGPT fica sem ela".to_owned(),
+                failure => format!("o realtime do Codex não abriu ({failure:?})"),
+            });
         }
     };
     let mut transcript = Transcript::new();

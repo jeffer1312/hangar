@@ -31,7 +31,7 @@ fn permission_label(mode: &str, provider: &str) -> String {
     else { mode.to_owned() }
 }
 /// Faixas da cota, as da `QuotaStrip` do web: âmbar acima de 80%, vermelho acima de 90%.
-const QUOTA_WARN: f64 = 80.;
+pub(super) const QUOTA_WARN: f64 = 80.;
 const QUOTA_FULL: f64 = 90.;
 
 /// Qual gravação o "Em todas as minhas máquinas" repete.
@@ -1566,12 +1566,16 @@ impl NewSession {
         }
     }
 
-    /// A linha da cota de `credential` nos menus da tela sem sessão, só sessão (5h) e semana (7d): as janelas por modelo
-    /// ficam no diálogo, onde há largura. Nada enquanto não há leitura.
+    /// A linha da cota de `credential` no menu de conta, com todas as janelas: sessão, semana e as por modelo. Nada enquanto não há
+    /// leitura nem motivo para a falta dela.
     pub(super) fn quota_line(&self, id: String, credential: &str) -> Option<AnyElement> {
-        let mut quota = self.quota_of(credential)?.clone();
-        quota.windows.retain(|w| matches!(w.label.as_str(), "5h" | "7d"));
-        Some(self.render_quota(id, &quota).into_any_element())
+        let quota = self.quota_of(credential)?;
+        let told = match quota.state.as_str() {
+            "lida" => quota.windows().next().is_some(),
+            "expirada" | "sem_credencial" => true,
+            _ => quota.reason.as_deref() == Some("renovacao-falhou"),
+        };
+        told.then(|| self.render_quota(id, quota).into_any_element())
     }
 
     /// A conta Claude escolhida para retomar a conversa fechada, quando a cota lida dela tem a janela geral (sessão ou semana)

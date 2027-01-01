@@ -10,7 +10,7 @@ import { useMemoryPage, useMemoryServer } from './useMemoryPage';
 
 const BLOCKS = ['places'] as const;
 
-/** "Como os agentes buscam": pelo sentido ou pelas palavras, a chave do OpenRouter e o primeiro pedido. */
+/** "Como os agentes buscam": pelo sentido ou pelas palavras, a chave do OpenRouter, a cada mensagem e o primeiro pedido. */
 export function MemorySearchPage() {
   const server = useMemoryServer();
   const page = useMemoryPage(server, BLOCKS);
@@ -26,6 +26,7 @@ function Search({ server, data, overview, page: { busy, change, load } }: {
   server: Server; data: MemoryConfig; overview?: MemorySemanticOverview; page: ReturnType<typeof useMemoryPage>;
 }) {
   const semantic = data.semantic === true;
+  const each = data.each_message;
   const available = semantic || data.semantic_available === true;
   const state = semantic && overview ? semanticState(overview) : null;
   return <>
@@ -42,11 +43,15 @@ function Search({ server, data, overview, page: { busy, change, load } }: {
       <ApiKeyPickerRow page server={server} feature="memory_semantic" title={m.api_keys_semantic_key_label()}
         description="" noneLabel={m.api_keys_semantic_disabled()} disabled={busy} onChanged={() => void load()} />
       {state ? <Row title={state.title} description={state.description} /> : null}
-      {semantic ? <TourAnchor id="settings-memory-first-prompt"><Row title={m.mobile_memory_first_prompt()}
+      {each !== undefined ? <TourAnchor id="settings-memory-each-message"><Row title={m.native_memory_page_each_message()}
+        description={m.native_memory_page_each_message_sub()}
+        right={<Switch value={each} label={m.native_memory_page_each_message()} disabled={busy || (!each && !data.semantic_available)}
+          onChange={(each_message) => void change({ enabled: true, each_message })} />} /></TourAnchor> : null}
+      {semantic && !each ? <TourAnchor id="settings-memory-first-prompt"><Row title={m.mobile_memory_first_prompt()}
         right={<Switch value={data.first_prompt === true} label={m.mobile_memory_first_prompt()} disabled={busy}
           onChange={(first_prompt) => void change({ enabled: true, first_prompt })} />} /></TourAnchor> : null}
     </Group>
-    {semantic && !data.semantic_available ? <Foot>{m.memory_search_key_missing()}</Foot> : null}
+    {(semantic || each) && !data.semantic_available ? <Foot>{m.memory_search_key_missing()}</Foot> : null}
   </>;
 }
 

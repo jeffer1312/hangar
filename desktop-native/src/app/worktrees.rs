@@ -256,7 +256,7 @@ fn base_name(path: &str) -> String {
 }
 
 /// Chave de comparação: no Windows ignora a caixa (como o `pickFolderRoot` do core).
-fn cmp_path(path: &str) -> String {
+pub(super) fn cmp_path(path: &str) -> String {
     let p = norm_path(path.trim());
     let bytes = p.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' { p.to_lowercase() } else { p }

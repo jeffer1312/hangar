@@ -72,6 +72,18 @@ pub fn recall(
     content
 }
 
+/// A mensagem nova já foi atendida de outro jeito: cancela a busca que um turno interrompido deixou aberta.
+pub fn drop_previous(dir: &Path, sid: &str, request: impl FnOnce(Value) -> Option<Value>) {
+    if !valid_id(sid) {
+        return;
+    }
+    let marked = fs::read(dir.join(format!("{sid}.json"))).ok();
+    if let Some(Some(active)) = marked.and_then(|bytes| serde_json::from_slice::<Option<String>>(&bytes).ok()) {
+        let _ = marker::write(dir, sid, b"null");
+        request(json!({"action":"recall_stop", "turn_id":active}));
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id

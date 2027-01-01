@@ -69,7 +69,7 @@ function PageView({ page, serverId, sessionName }: { page: HtmlPageRef; serverId
   const { theme } = useUnistyles();
   const { state: published, doc, load, params, loadSource } = usePageDocument(page, sessionName, serverId);
   const [kept, setKept] = useState<Kept | null>(null);
-  const { web, applyTheme, touched, touchedAt, openLink, copy: copyFromPage } = usePageWebView(params, (kept ?? page).ownTheme);
+  const { web, applyHost, chooseCompare, touched, touchedAt, openLink, copy: copyFromPage } = usePageWebView(params, (kept ?? page).ownTheme);
   const router = useRouter();
   const navigation = useNavigation();
   const leave = useCallback(() => {
@@ -146,8 +146,9 @@ function PageView({ page, serverId, sessionName }: { page: HtmlPageRef; serverId
     const msg = parseHostMessage(e.nativeEvent.data);
     if (msg?.kind === 'link') openLink(msg.url);
     else if (msg?.kind === 'copy') copyFromPage(msg.text);
+    else if (msg?.kind === 'compare') chooseCompare(msg.mode);
     else if (msg?.kind === 'presentation') void onAsk(msg.ask);
-  }, [openLink, copyFromPage, onAsk]);
+  }, [openLink, copyFromPage, onAsk, chooseCompare]);
 
   let body: React.ReactNode;
   if (state === 'loading') {
@@ -194,7 +195,7 @@ function PageView({ page, serverId, sessionName }: { page: HtmlPageRef; serverId
           onShouldStartLoadWithRequest={onlyInitial}
           setSupportMultipleWindows={false}
           onMessage={onMessage}
-          onLoadEnd={applyTheme}
+          onLoadEnd={applyHost}
           injectedJavaScript={ALLOW_PINCH}
           scalesPageToFit
           setBuiltInZoomControls

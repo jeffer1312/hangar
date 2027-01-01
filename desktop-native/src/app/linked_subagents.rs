@@ -341,7 +341,7 @@ impl Hangar {
             let title = tr_shared(key, &[]);
             let rows = lines.iter().map(|line| self.render_linked_entry(line, cx)).collect::<Vec<_>>();
             body = body.child(div().when(key == "subagent_section_previous", |el| el.mt(px(12.)))
-                .child(side::section_title(title.clone()).mb(px(4.)))
+                .child(side::section_title(title.clone()).mb(px(4.)).when(self.state_side(), |el| el.text_size(px(13.)).line_height(px(20.))))
                 // A linha tem recuo próprio para o fundo do hover; o texto fica na margem da seção.
                 .child(div().id(key).role(Role::Group).aria_label(title).mx(px(-9.)).flex().flex_col().children(rows)));
         }

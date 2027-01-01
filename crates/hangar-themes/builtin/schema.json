@@ -148,7 +148,8 @@
             "chips",
             "tree",
             "terminal",
-            "claude_desktop"
+            "claude_desktop",
+            "steps"
           ]
         },
         "ask_highlight": {

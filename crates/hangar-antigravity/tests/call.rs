@@ -1,7 +1,7 @@
 //! O agy da ligação: o agente, as regras da sessão, o ambiente limpo e o tmux próprio.
 use std::path::{Path, PathBuf};
 
-use hangar_antigravity::call::{AGENT, CallTmux, McpCommand, agent_markdown, pane_command, settings};
+use hangar_antigravity::call::{AGENT, CallTmux, McpCommand, Pane, agent_markdown, call_args, call_env, pane_command, settings};
 use serde_json::Value;
 
 fn mcp() -> McpCommand {
@@ -82,6 +82,36 @@ fn call_pane_starts_agy_with_a_clean_environment_and_the_fake_microphone() {
     }
     assert_eq!(&argv[at + 1..at + 4], ["--agent", AGENT, "--no-server"]);
     assert_eq!(argv[at + 4..], ["--settings".to_owned(), settings(), "--prompt-interactive".to_owned(), "Ligação: atenda.".to_owned()]);
+}
+
+/// A abertura da Voz ao vivo é longa e tem aspas e quebras de linha: chega inteira pelo arquivo, como um argumento só.
+#[cfg(unix)]
+#[test]
+fn the_opening_from_a_file_reaches_the_agy_as_one_argument() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agy = tmp.path().join("agy");
+    hangar_core::terminal_process::write_test_executable(&agy, "#!/bin/sh\nprintf '%s\\0' \"$@\"\n");
+    let opening = tmp.path().join("abertura.txt");
+    let text = "Você é \"a voz\".\n- fale $HOME e `date`; 'assim'";
+    std::fs::write(&opening, text).unwrap();
+    let path = |name: &str| (name == "PATH").then(|| "/usr/bin:/bin".to_owned());
+    let argv = hangar_antigravity::call::pane_command_from_file(&agy, &path, "127.0.0.1:4100", "gemini-x", &opening);
+    let out = std::process::Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let seen = String::from_utf8(out.stdout).unwrap();
+    let args: Vec<&str> = seen.trim_end_matches('\0').split('\0').collect();
+    let mut expected = call_args(Some("gemini-x"), &settings());
+    expected.extend(["--prompt-interactive".to_owned(), text.to_owned()]);
+    assert_eq!(args, expected);
+    assert!(expected.windows(2).any(|pair| pair == ["--model", "gemini-x"]));
+}
+
+#[test]
+fn the_windows_environment_keeps_the_home_and_sockets_and_nothing_secret() {
+    let env = call_env(true, &inherited, "127.0.0.1:4100");
+    let has = |name: &str| env.iter().any(|(key, _)| key == name);
+    for kept in ["USERPROFILE", "LOCALAPPDATA", "SYSTEMROOT", "PATH", "SSH_CONNECTION", "ANTIGRAVITY_MIC"] { assert!(has(kept), "falta {kept}"); }
+    for gone in ["CP_AUTH_TOKEN", "GEMINI_API_KEY", "SHELL"] { assert!(!has(gone), "{gone} herdado"); }
 }
 
 /// O tmux da ligação de verdade, com um `agy` falso que conta ao teste o ambiente e os argumentos que recebeu.
@@ -174,6 +204,7 @@ fn call_stop_ends_an_agy_that_ignores_the_hangup() {
     let pid: u32 = report.recv_timeout(Duration::from_secs(20)).expect("o agy falso não rodou no pane").trim().parse().unwrap();
     reader.join().unwrap();
     assert_eq!(pid, pane.pid, "o pid guardado não é o do agy");
+    assert_eq!(Pane::from_line(&pane.to_line().unwrap()), Some(pane), "o servidor seguinte acha o mesmo processo");
     assert!(!gone(pid));
 
     tmux.stop(Some(&pane)).unwrap();

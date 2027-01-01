@@ -265,28 +265,34 @@ impl RenderOnce for AssistantMark {
 
 /// Os três pontos pulando do "lendo…", numa view própria.
 #[derive(IntoElement)]
-pub(super) struct TypingDots { key: ElementId }
+pub(super) struct TypingDots { key: ElementId, color: Option<Hsla> }
 
 impl TypingDots {
-    pub(super) fn new(key: impl Into<ElementId>) -> Self { Self { key: key.into() } }
+    pub(super) fn new(key: impl Into<ElementId>) -> Self { Self { key: key.into(), color: None } }
+
+    /// No quadro, que tem cores próprias; sem ela, o destaque do tema.
+    pub(super) fn color(mut self, color: Hsla) -> Self { self.color = Some(color); self }
 }
 
-struct DotsView;
+struct DotsView { color: Option<Hsla> }
 
 impl Render for DotsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let moving = motion_allowed(cx);
         let phase = pulse_phase(motion::ASSISTANT_DOTS);
+        let color = self.color.unwrap_or_else(theme::accent);
         div().h(px(14.)).flex().items_center().gap(px(4.)).children((0..3).map(|n| {
             let wave = if moving { motion::pulse_wave((phase - n as f32 * motion::ASSISTANT_DOTS_LAG).rem_euclid(1.)) } else { 0.6 };
-            div().relative().top(px(-3. * wave)).size(px(6.)).rounded_full().bg(theme::accent()).opacity(0.25 + 0.75 * wave)
+            div().relative().top(px(-3. * wave)).size(px(6.)).rounded_full().bg(color).opacity(0.25 + 0.75 * wave)
         }))
     }
 }
 
 impl RenderOnce for TypingDots {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let view = keyed_view(self.key, window, cx, |cx| { pulse(Duration::ZERO, |_: &DotsView| true, cx); DotsView });
+        let color = self.color;
+        let view = keyed_view(self.key, window, cx, |cx| { pulse(Duration::ZERO, |_: &DotsView| true, cx); DotsView { color } });
+        view.update(cx, |view, cx| if view.color != color { view.color = color; cx.notify(); });
         view.cached(StyleRefinement::default().w(px(26.)).h(px(14.)))
     }
 }

@@ -44,7 +44,7 @@ pub(crate) fn desktop_summary<'a>(calls: impl IntoIterator<Item = (&'a ChatEvent
 }
 
 /// `Exit code N` na primeira linha não vazia do resultado, como o Claude Code escreve a saída de um comando que falhou.
-fn exit_code(output: &str) -> Option<i32> {
+pub(super) fn exit_code(output: &str) -> Option<i32> {
     let number = output.lines().map(str::trim).find(|l| !l.is_empty())?.strip_prefix("Exit code ")?;
     // O `parse` aceita "+1"; o Claude Code nunca escreve o sinal.
     number.parse().ok().filter(|_| !number.starts_with('+'))

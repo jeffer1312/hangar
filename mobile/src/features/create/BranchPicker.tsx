@@ -1,14 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Keyboard, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import Animated, { FadeIn, FadeInLeft, FadeInRight, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  baseChoices, basename, commitsLeftOut, folderGitActionForServer, freshBase, getFolderBranchesForServer, getFolderGitForServer, getWorktreesForServer, pickFolderRoot,
+  basename, commitsLeftOut, folderGitActionForServer, freshBase, getFolderBranchesForServer, getFolderGitForServer, getWorktreesForServer, pickFolderRoot,
   sanitizeSessionName, worktreeAgeDays, worktreeIsAgent, worktreeTitle, worktreeStaleDays,
   type FolderBranches, type FolderGit, type Server, type WorktreeChoice, type WorktreeRepo, type WorktreeStatus,
 } from '@hangar/core';
-import { Icon, type IconName } from '../../ui/Icon';
+import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
-import { superficie } from '../../theme/superficie';
+import { useSettingsColors } from '../config/colors';
+import { MainButton } from '../mainMachine/Buttons';
+import { BranchPage } from './BranchPage';
+import { ChoiceCard, ChoiceCards, ChoiceIcon, ChoiceScroll, ChoiceSearch, ChoiceTitle, choiceText, LinkButton, PageHead, PickRow, useChoiceShape } from './ChoiceParts';
+import { WhereStage, type WherePlace } from './ChoiceStage';
 import { FolderBranchMenu } from './FolderBranchMenu';
 import { FolderGitCard } from './FolderGitCard';
 import { samePath } from './folderGroups';
@@ -19,14 +24,20 @@ type Props = { server: Server;
                cwd: string;
                /** A worktree escolhida, onde a sessão vai abrir. */
                worktreePath?: string;
-               sessionName: string; value: WorktreeChoice | null;
+               provider: string; sessionName: string; value: WorktreeChoice | null;
                onChange: (v: WorktreeChoice | null) => void;
                /** A base que a pessoa escolheu: o fetch só leva à remota a base que ninguém escolheu. */
                basePicked: { current: string | null };
-               /** Abrir a sessão noutra pasta (uma worktree que já existe, ou de volta à principal); `keepOpen` mantém o painel para o aviso. */
-               onPickFolder: (path: string, keepOpen: boolean, repo?: string) => void;
+               /** A pessoa escolheu algo aqui; o que a tela publica sozinha ao carregar não conta. */
+               onTouched?: () => void;
+               /** Abrir a sessão noutra pasta: uma worktree que já existe, ou de volta à principal. */
+               onPickFolder: (path: string, repo?: string) => void;
                /** Branch nova com o nome de uma já aberta: o servidor recusaria, a criação fica travada. */
-               onTakenChange?: (taken: boolean) => void };
+               onTakenChange?: (taken: boolean) => void;
+               /** A principal do remoto, para quem mostra a base fora daqui dizê-la sem o remoto. */
+               onMainBase?: (mainBase: string | null) => void;
+               onDone: () => void };
+type Page = 'main' | 'base' | 'existing' | 'git';
 type Worktrees = { repo: string; list: WorktreeStatus[] } | null;
 
 // Pasta fora de repositório não é falha: só não há o que escolher (mesma regra do web, `isNotRepo`).
@@ -46,51 +57,48 @@ function worktreeHint(w: WorktreeStatus, now: number): string {
   return days ? m.worktree_dias_atras({ n: days }) : '';
 }
 
-function OptionRow({ title, hint, on, onPress, trailing, dot, icon, muted }: {
-  title: string; hint: string; on: boolean; onPress: () => void; trailing?: 'chevron' | undefined; dot?: string | undefined;
-  icon?: IconName | undefined; muted?: boolean | undefined;
-}) {
+/** A base como a tela a diz: a principal do remoto sem o remoto. */
+export const baseLabel = (base: string, mainBase: string | null | undefined) => (base && base === mainBase ? base.slice(base.indexOf('/') + 1) : base);
+
+/** "Começa da branch": a linha que abre a escolha da base; a tela e a novidade desenham a mesma. */
+export function BaseField({ info, base, disabled, onPress }: { info: FolderBranches; base: string; disabled: boolean; onPress: () => void }) {
   const { theme } = useUnistyles();
-  return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={title} accessibilityHint={hint || undefined}
-      accessibilityState={{ selected: on }} style={[styles.option, on && styles.on]}>
-      {dot ? <View style={[styles.dot, { backgroundColor: dot }]} /> : null}
-      {icon ? <View style={styles.optionIcon}><Icon name={icon} size={17} color={muted ? theme.tokens.text.muted : theme.tokens.accent.base} /></View> : null}
-      <View style={styles.optionText}>
-        <Text style={[styles.optionTitle, muted && styles.mutedTitle]} numberOfLines={1}>{title}</Text>
-        {hint ? <Text style={styles.help} numberOfLines={2}>{hint}</Text> : null}
-      </View>
-      {on ? <Icon name="Check" size={16} color={theme.tokens.accent.base} /> : null}
-      {trailing ? <Icon name="ChevronRight" size={14} color={theme.tokens.text.muted} /> : null}
-    </Pressable>
-  );
+  const label = baseLabel(base, info.main_base);
+  return <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={`${m.new_chat_where_base()} ${label}`} accessibilityState={{ disabled }}
+    style={({ pressed }) => [styles.field, pressed && styles.pressed, disabled && styles.dim]}>
+    <View style={styles.grow}>
+      <Text style={styles.fieldLabel}>{m.new_chat_where_base()}</Text>
+      <Text numberOfLines={1} ellipsizeMode="middle" style={styles.fieldValue}>{label}</Text>
+    </View>
+    <Icon name="ChevronRight" size={17} color={theme.tokens.text.muted} />
+  </Pressable>;
 }
 
-// "Parte de": o botão, a lista aberta e o aviso do que fica de fora; a tela e a novidade desenham o mesmo.
-export function BaseField({ info, base, open, disabled, onToggle, onPick }: { info: FolderBranches; base: string; open: boolean; disabled: boolean; onToggle: () => void; onPick: (base: string) => void }) {
+function NameField({ value, onChange, onFocus, onBlur }: { value: string; onChange: (name: string) => void; onFocus: () => void; onBlur: () => void }) {
   const { theme } = useUnistyles();
-  const leftOut = disabled ? null : commitsLeftOut(info, base);
-  return (
-    <>
-      <View style={styles.line}>
-        <Text style={styles.fieldLabel}>{m.worktree_menu_parte_de()}</Text>
-        <Pressable onPress={onToggle} disabled={disabled} accessibilityRole="button"
-          accessibilityLabel={`${m.worktree_menu_parte_de()} ${base}`} accessibilityState={{ disabled, expanded: open }}
-          style={[styles.baseBtn, disabled && styles.dim]}>
-          <Text style={[styles.optionTitle, styles.grow]} numberOfLines={1}>{base}</Text>
-          <Icon name={open && !disabled ? 'ChevronUp' : 'ChevronDown'} size={14} color={theme.tokens.text.muted} />
-        </Pressable>
-      </View>
-      {open && !disabled ? baseChoices(info).map(({ name, behind }) => (
-        <OptionRow key={`base:${name}`} title={name} hint={behind ? m.native_folder_git_behind({ n: behind }) : ''} on={base === name} onPress={() => onPick(name)} />
-      )) : null}
-      {leftOut ? <Text style={styles.warn}>{m.worktree_menu_commits_left_out({ branch: leftOut.branch, n: leftOut.ahead })}</Text> : null}
-    </>
-  );
+  const input = useRef<TextInput>(null);
+  // A linha inteira leva ao campo, que sozinho é baixo demais para o dedo; o leitor de tela vai direto nele.
+  return <Pressable accessible={false} onPress={() => input.current?.focus()} style={styles.field}>
+    <View style={styles.grow}>
+      <Text style={styles.fieldLabel}>{m.new_chat_where_name()}</Text>
+      <TextInput ref={input} accessibilityLabel={m.new_chat_where_name()} placeholder={m.new_chat_where_name_auto()} value={value} onChangeText={onChange} onFocus={onFocus} onBlur={onBlur}
+        autoCapitalize="none" autoCorrect={false} returnKeyType="done" style={styles.nameInput} placeholderTextColor={theme.tokens.text.secondary} />
+    </View>
+    <Icon name="PenLine" size={16} color={theme.tokens.text.muted} />
+  </Pressable>;
 }
 
-export function BranchPicker({ server, cwd, worktreePath, sessionName, value, onChange, basePicked, onPickFolder, onTakenChange }: Props) {
+/** Uma página da folha: entra pelo lado de onde vem. A primeira sobe com a folha. */
+function FolderPage({ children, tall, back, first }: { children: ReactNode; tall: boolean; back: boolean; first: boolean }) {
+  const still = useReducedMotion();
+  const enter = still || first ? undefined : back ? FadeInLeft.duration(280) : FadeInRight.duration(280);
+  return <Animated.View entering={enter} style={tall ? styles.pageTall : styles.page}>{children}</Animated.View>;
+}
+
+export function BranchPicker({ server, cwd, worktreePath, provider, sessionName, value, onChange, basePicked, onTouched, onPickFolder, onTakenChange, onMainBase, onDone }: Props) {
   const { theme } = useUnistyles();
+  const c = useSettingsColors();
+  const still = useReducedMotion();
   const [info, setInfo] = useState<FolderBranches | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState('');
@@ -98,8 +106,12 @@ export function BranchPicker({ server, cwd, worktreePath, sessionName, value, on
   const [fresh, setFresh] = useState(!!value);
   const [name, setName] = useState(value?.branch ?? '');
   const [base, setBase] = useState(basePicked.current ?? value?.base ?? '');
-  const [baseOpen, setBaseOpen] = useState(false);
-  const [picking, setPicking] = useState(false);
+  const [page, setPage] = useState<Page>('main');
+  const [moved, setMoved] = useState(false);
+  const open = (next: Page) => { setMoved(true); setPage(next); };
+  // O remoto foi lido nesta abertura.
+  const [updated, setUpdated] = useState(false);
+  const [typing, setTyping] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [wts, setWts] = useState<Worktrees>(null);
   const [wtsLoading, setWtsLoading] = useState(true);
@@ -110,8 +122,12 @@ export function BranchPicker({ server, cwd, worktreePath, sessionName, value, on
   const [gitFailed, setGitFailed] = useState('');
   const [gitTry, setGitTry] = useState(0);
   const [gitBusy, setGitBusy] = useState<'fetch' | 'pull' | null>(null);
+  const [unread, setUnread] = useState(false);
+  // Mora aqui, e não no menu de branches, que desmonta ao sair da página com a troca ainda em curso.
+  const [switching, setSwitching] = useState(false);
   const [gitNote, setGitNote] = useState<{ ok: boolean; text: string } | null>(null);
-  const [branching, setBranching] = useState(false);
+  // A troca de branch recomeça a página do Git, com o aviso do que mudou.
+  const [gitRound, setGitRound] = useState(0);
   const [wtQuery, setWtQuery] = useState('');
   // Resposta de outra pasta, ou de antes de o painel fechar, não entra nesta.
   const gitTurn = useRef(0);
@@ -121,6 +137,15 @@ export function BranchPicker({ server, cwd, worktreePath, sessionName, value, on
   const gitShown = useRef(git);
   gitShown.current = git;
   const infoFolder = useRef<string | null>(null);
+  const scroll = useRef<ScrollView>(null);
+  useChoiceShape(page !== 'main' || typing, page === 'main');
+
+  // O voltar do Android fecha o teclado sem tirar o foco do campo.
+  useEffect(() => {
+    const shown = Keyboard.addListener('keyboardDidShow', () => scroll.current?.scrollToEnd({ animated: true }));
+    const hidden = Keyboard.addListener('keyboardDidHide', () => setTyping(false));
+    return () => { shown.remove(); hidden.remove(); };
+  }, []);
 
   const runGit = useCallback(async (action: 'fetch' | 'pull', quiet = false) => {
     const turn = ++gitTurn.current;
@@ -130,6 +155,8 @@ export function BranchPicker({ server, cwd, worktreePath, sessionName, value, on
       const status = await folderGitActionForServer(serverNow.current, cwd, action);
       if (turn !== gitTurn.current) return;
       setGit(status);
+      setUpdated(true);
+      setUnread(false);
       // Fetch traz branches remotas novas; a lista de bases precisa delas.
       setBranchesTry((n) => n + 1);
       if (!quiet) {
@@ -138,9 +165,10 @@ export function BranchPicker({ server, cwd, worktreePath, sessionName, value, on
       }
     } catch (e) {
       if (turn !== gitTurn.current) return;
-      // Mesmo no fetch da abertura: sem o aviso, o cartão diria "Atualizada" sem ter falado com o remoto.
-      setGitNote({ ok: false, text: reason(e) });
-      if (!quiet) haptic.error();
+      if (action === 'fetch') setUnread(true);
+      // Ninguém pediu o fetch da abertura: sem ele só falta dizer que está atualizada.
+      if (quiet) console.warn('new_chat_folder_fetch_failed', e);
+      else { setGitNote({ ok: false, text: reason(e) }); haptic.error(); }
       // A recusa pode vir de um estado mais novo que o da tela.
       setGitTry((n) => n + 1);
     } finally {
@@ -155,6 +183,8 @@ export function BranchPicker({ server, cwd, worktreePath, sessionName, value, on
     setGitNote(null);
     setGitBusy(null);
     setGitFailed('');
+    setUpdated(false);
+    setUnread(false);
     getFolderGitForServer(serverNow.current, cwd)
       .then((status) => {
         if (turn !== gitTurn.current) return;
@@ -234,66 +264,77 @@ export function BranchPicker({ server, cwd, worktreePath, sessionName, value, on
     else onChange({ branch: typed, new_branch: true, base: base || null });
   }, [info, fresh, known, typed, base, onChange]);
 
-  if (loading && !info) return <Text style={styles.help} accessibilityLiveRegion="polite">{m.native_create_checkout_loading()}</Text>;
-  if (failed) return <Text style={styles.error} accessibilityRole="alert">{failed}</Text>;
-  if (!info) return null;   // pasta sem git: nada a escolher
+  const mainBase = info?.main_base ?? null;
+  useEffect(() => { if (info) onMainBase?.(mainBase); }, [info, mainBase, onMainBase]);
 
   // A pasta escolhida já é uma worktree: é ela a "que já existe".
   const chosen = wts?.list.find((w) => samePath(w.path, worktreePath ?? cwd)) ?? null;
-  const busy = !fresh && chosen?.sessions[0];
-  const notice = busy ? <Text style={styles.warn} accessibilityRole="alert">{m.worktree_menu_ocupada({ nome: busy })}</Text> : null;
+  const away = !!chosen || (!!worktreePath && !samePath(worktreePath, cwd));
+  const place: WherePlace = fresh ? 'copy' : away ? 'existing' : 'here';
+  const chosenName = chosen ? worktreeTitle(chosen) : worktreePath ? basename(worktreePath) : '';
+  // De volta de outra página, o agente parte de onde estava.
+  const lastPlace = useRef<WherePlace | null>(null);
+  useEffect(() => { if (page === 'main') lastPlace.current = place; }, [page, place]);
 
-  const option = (key: string, title: string, hint: string, on: boolean, onPress: () => void, trailing?: 'chevron', dot?: string, icon?: IconName, muted?: boolean) => (
-    <OptionRow key={key} title={title} hint={hint} on={on} onPress={onPress} trailing={trailing} dot={dot} icon={icon} muted={muted} />
-  );
+  const retry = (again: () => void) => <LinkButton label={m.native_retry()} onPress={again} />;
 
-  if (branching && git?.repo) {
-    return <FolderBranchMenu server={server} cwd={cwd} info={info} git={git} locked={!!gitBusy} onBack={() => setBranching(false)}
-      // Fechar a própria worktree escolhida: a sessão não tem mais onde abrir ali.
-      onFolderClosed={(path) => { if (worktreePath && samePath(path, worktreePath)) onPickFolder(cwd, true); }}
-      onDone={(status, note) => {
-        // Um fetch ainda em voo traz a branch de antes da troca: a resposta dele não entra.
-        gitTurn.current++;
-        setGitBusy(null);
-        setGit(status);
-        setGitNote({ ok: true, text: note });
-        setBranching(false);
-        // A branch mudou de lugar: as listas de branches e de worktrees releem.
-        setBranchesTry((n) => n + 1);
-        setWtsTry((n) => n + 1);
-      }}
-      onRefused={() => { setGitTry((n) => n + 1); setBranchesTry((n) => n + 1); setWtsTry((n) => n + 1); }}
-      onOpenFolder={(path) => { setBranching(false); setFresh(false); setName(''); onPickFolder(path, false, wts?.repo ?? cwd); }} />;
+  if (page === 'base' && info) {
+    return <FolderPage key="base" tall back={false} first={false}>
+      <BranchPage info={info} base={base} updated={updated} onBack={() => open('main')} onPick={(next) => { onTouched?.(); basePicked.current = next; setBase(next); open('main'); }} />
+    </FolderPage>;
   }
 
-  if (picking) {
+  if (page === 'git' && info) {
+    const head = gitFailed ? <View>
+      <Text selectable style={choiceText.error} accessibilityRole="alert">{gitFailed}</Text>
+      {retry(() => setGitTry((n) => n + 1))}
+    </View> : !git ? <Text style={styles.help} accessibilityLiveRegion="polite">{m.native_create_checkout_loading()}</Text>
+      : !git.repo ? (gitNote && !gitNote.ok ? <Text selectable style={choiceText.error} accessibilityRole="alert">{gitNote.text}</Text> : null)
+      : <FolderGitCard folder={basename(cwd)} git={git} busy={gitBusy} locked={switching} unread={unread} note={gitNote} onAction={(action) => { void runGit(action); }} />;
+    const dirtyNote = fresh && info.dirty ? <Text style={styles.help}>{m.native_create_checkout_dirty()}</Text> : null;
+    // Com uma ação recusada, o cartão troca o aviso de alteração pelo motivo da recusa.
+    const dirtyTold = !gitFailed && (!gitNote || gitNote.ok);
+    return <FolderPage key="git" tall back={false} first={false}>
+      {git?.repo ? <FolderBranchMenu key={gitRound} server={server} cwd={cwd} info={info} git={git} locked={!!gitBusy || switching} title={m.new_chat_where_git()} head={<>{head}{dirtyNote}</>} dirtyTold={dirtyTold}
+        onSwitching={setSwitching}
+        onBack={() => open('main')}
+        // Fechar a própria worktree escolhida: a sessão não tem mais onde abrir ali.
+        onFolderClosed={(path) => { if (worktreePath && samePath(path, worktreePath)) onPickFolder(cwd); }}
+        onDone={(status, note) => {
+          // Um fetch ainda em voo traz a branch de antes da troca: a resposta dele não entra.
+          gitTurn.current++;
+          setGitBusy(null);
+          setSwitching(false);
+          setGit(status);
+          setGitNote({ ok: true, text: note });
+          setGitRound((n) => n + 1);
+          // A branch mudou de lugar: as listas de branches e de worktrees releem.
+          setBranchesTry((n) => n + 1);
+          setWtsTry((n) => n + 1);
+        }}
+        onRefused={() => { setGitTry((n) => n + 1); setBranchesTry((n) => n + 1); setWtsTry((n) => n + 1); }}
+        onOpenFolder={(path) => { open('main'); setFresh(false); setName(''); onPickFolder(path, wts?.repo ?? cwd); }} />
+        : <><PageHead title={m.new_chat_where_git()} onBack={() => open('main')} /><View style={styles.pageBody}>{head}{dirtyNote}</View></>}
+    </FolderPage>;
+  }
+
+  if (page === 'existing') {
     const now = Date.now() / 1000;
-    const row = (w: WorktreeStatus) => {
-      const hint = worktreeHint(w, now);
-      const dot = w.sessions.length ? theme.tokens.accent.base : worktreeStaleDays(w, now) != null ? theme.tokens.status.warning : theme.tokens.text.muted;
-      return option(`wt:${w.path}`, worktreeTitle(w), hint, !fresh && !!chosen && samePath(chosen.path, w.path), () => {
-        const occupied = !!w.sessions.length;
+    const row = (w: WorktreeStatus) => <PickRow key={w.path} dense label={worktreeTitle(w)} title={worktreeTitle(w)} hint={worktreeHint(w, now)} on={!fresh && !!chosen && samePath(chosen.path, w.path)}
+      leading={<View style={[styles.dot, { backgroundColor: w.sessions.length ? theme.tokens.accent.base : worktreeStaleDays(w, now) != null ? theme.tokens.status.warning : theme.tokens.text.muted }]} />}
+      onPress={() => {
+        haptic.selection();
         setFresh(false);
         setName('');
-        // Ocupada, o painel fica aberto para o aviso de que outra sessão já trabalha nela.
-        if (!occupied) setPicking(false);
-        onPickFolder(w.path, occupied, wts?.repo);
-      }, undefined, dot);
-    };
+        // A folha continua aberta: o agente vai até a cópia, e a ocupada mostra o aviso de que outra sessão já trabalha nela.
+        open('main');
+        onPickFolder(w.path, wts?.repo);
+      }} />;
     const list = wts?.list ?? [];
     const search = wtQuery.trim().toLowerCase();
     const found = list.filter((w) => worktreeTitle(w).toLowerCase().includes(search) || (w.branch ?? '').toLowerCase().includes(search));
     const agents = found.filter(worktreeIsAgent);
     const mine = found.filter((w) => !worktreeIsAgent(w)).sort((a, b) => Number(!!b.sessions.length) - Number(!!a.sessions.length));
-    // A falha da releitura aparece mesmo com a lista anterior na tela: ela pode estar velha.
-    const failure = wtsFailed ? (
-      <View style={styles.box}>
-        <Text style={styles.error} accessibilityRole="alert">{wtsFailed}</Text>
-        <Pressable onPress={() => setWtsTry((n) => n + 1)} accessibilityRole="button" accessibilityLabel={m.native_retry()} style={styles.option}>
-          <Text style={styles.link}>{m.native_retry()}</Text>
-        </Pressable>
-      </View>
-    ) : null;
     const body = wtsFailed && !wts ? null : wtsLoading && !wts ? <Text style={styles.help} accessibilityLiveRegion="polite">{m.native_create_checkout_loading()}</Text>
       : !list.length ? <Text style={styles.help}>{m.worktree_menu_nenhuma()}</Text>
       : !found.length ? <Text style={styles.help}>{m.worktree_menu_no_match()}</Text>
@@ -302,7 +343,7 @@ export function BranchPicker({ server, cwd, worktreePath, sessionName, value, on
           {mine.map(row)}
           {agents.length && !search ? (
             <Pressable onPress={() => setAgentsOpen((o) => !o)} accessibilityRole="button" accessibilityLabel={m.worktree_subagentes()}
-              accessibilityState={{ expanded: agentsOpen }} style={styles.option}>
+              accessibilityState={{ expanded: agentsOpen }} style={styles.row}>
               <Text style={[styles.help, styles.grow]} numberOfLines={1}>{m.worktree_subagentes()}</Text>
               <Text style={styles.help}>{agents.length}</Text>
               <Icon name={agentsOpen ? 'ChevronDown' : 'ChevronRight'} size={14} color={theme.tokens.text.muted} />
@@ -312,128 +353,122 @@ export function BranchPicker({ server, cwd, worktreePath, sessionName, value, on
         </>
       );
     return (
-      <ScrollView contentContainerStyle={styles.box} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-        <Pressable onPress={() => setPicking(false)} accessibilityRole="button" accessibilityLabel={m.comum_voltar()} style={styles.option}>
-          <Icon name="ChevronLeft" size={14} color={theme.tokens.text.muted} />
-          <Text style={[styles.optionTitle, styles.grow]} numberOfLines={1}>{m.worktree_menu_existentes()}</Text>
-        </Pressable>
-        {list.length ? <TextInput accessibilityLabel={m.worktree_menu_buscar()} placeholder={m.worktree_menu_buscar()} value={wtQuery} onChangeText={setWtQuery}
-          autoCapitalize="none" autoCorrect={false} style={styles.input} placeholderTextColor={theme.tokens.text.muted} /> : null}
-        {failure}
-        {body}
-        {notice}
-      </ScrollView>
+      <FolderPage key="existing" tall back={false} first={false}>
+        <PageHead title={m.worktree_menu_existentes()} onBack={() => open('main')} />
+        {list.length ? <ChoiceSearch label={m.worktree_menu_buscar()} value={wtQuery} onChange={setWtQuery} /> : null}
+        <ScrollView style={styles.grow} contentContainerStyle={styles.pageBody} nestedScrollEnabled keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+          {/* A falha da releitura aparece mesmo com a lista anterior na tela: ela pode estar velha. */}
+          {wtsFailed ? <View>
+            <Text style={choiceText.error} accessibilityRole="alert">{wtsFailed}</Text>
+            {retry(() => setWtsTry((n) => n + 1))}
+          </View> : null}
+          {body}
+        </ScrollView>
+      </FolderPage>
     );
   }
 
   const list = wts?.list ?? [];
   const inUse = list.filter((w) => w.sessions.length).length;
-  const summary = wtsLoading && !wts ? m.native_create_checkout_loading()
+  const summary = place === 'existing' && chosenName ? chosenName
+    : wtsLoading && !wts ? m.native_create_checkout_loading()
     : wtsFailed ? wtsFailed
-    : chosen && !fresh ? worktreeTitle(chosen)
     : !list.length ? m.worktree_menu_nenhuma()
-    : (list.length === 1 ? m.worktree_menu_uma() : m.worktree_menu_n({ n: list.length })) + (inUse ? ` · ${m.worktree_menu_n_em_uso({ n: inUse })}` : '');
+    : [list.length === 1 ? m.new_chat_where_copies_one() : m.new_chat_where_copies({ n: list.length }), inUse ? m.worktree_menu_n_em_uso({ n: inUse }) : ''].filter(Boolean).join(', ');
   // Dentro de uma worktree, "sua pasta" é a principal do repositório.
   const home = chosen && wts ? wts.repo : cwd;
-  const homeBranch = (chosen ? chosen.main_branch : info.current) ?? m.native_create_checkout_current();
-  const remoteOnly = known && info.remotes.includes(typed);
-  const parent = info.worktree_parent?.replace(/[\\/]+$/, '');
+  const homeBranch = (chosen ? chosen.main_branch : info?.current) ?? m.native_create_checkout_current();
+  const changed = git?.repo && samePath(home, cwd) ? git.dirty ?? 0 : 0;
+  const changedText = changed === 1 ? m.new_chat_where_changed_one() : changed ? m.new_chat_where_changed({ n: changed }) : '';
+  const busy = place === 'existing' && chosen?.sessions[0];
+  const gitTrouble = gitFailed || (gitNote && !gitNote.ok ? gitNote.text : '');
+  const leftOut = info && !known ? commitsLeftOut(info, base) : null;
+  const parent = info?.worktree_parent?.replace(/[\\/]+$/, '');
   const sep = parent && parent.includes('\\') && !parent.includes('/') ? '\\' : '/';
-  // O nome da pasta é o da branch pela mesma regra do servidor.
-  const stem = typed ? sanitizeSessionName(typed) || 'worktree' : m.worktree_menu_nome_sessao();
 
-  const gitHead = gitFailed ? (
-    <View style={styles.box}>
-      <Text selectable style={styles.error} accessibilityRole="alert">{gitFailed}</Text>
-      <Pressable onPress={() => setGitTry((n) => n + 1)} accessibilityRole="button" accessibilityLabel={m.native_retry()} style={styles.option}>
-        <Text style={styles.link}>{m.native_retry()}</Text>
-      </Pressable>
+  const fields = info && fresh ? <Animated.View entering={still ? undefined : FadeIn.duration(250)}>
+    <View style={[styles.fields, { backgroundColor: c.inset }]}>
+      <BaseField info={info} base={base} disabled={known} onPress={() => open('base')} />
+      <View style={[styles.fieldRule, { backgroundColor: c.border }]} />
+      <NameField value={name} onChange={(next) => { onTouched?.(); setName(next); }} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)} />
     </View>
-  ) : !git ? <Text style={styles.help} accessibilityLiveRegion="polite">{m.native_create_checkout_loading()}</Text>
-    : !git.repo ? (gitNote && !gitNote.ok ? <Text selectable style={styles.error} accessibilityRole="alert">{gitNote.text}</Text> : null)
-    : <FolderGitCard folder={basename(cwd)} git={git} busy={gitBusy} note={gitNote} onAction={(action) => { void runGit(action); }} />;
+    {leftOut || known || taken || (parent && typed) ? <View style={styles.fieldNotes}>
+      {leftOut ? <Text style={choiceText.warn}>{m.worktree_menu_commits_left_out({ branch: leftOut.branch, n: leftOut.ahead })}</Text> : null}
+      {known ? (
+        <Text style={choiceText.warn}>{m.worktree_menu_ja_existe({ branch: typed })}{info.remotes.includes(typed) ? ` (${m.worktree_nova_so_remoto()})` : ''}</Text>
+      ) : taken ? (
+        <Text style={choiceText.warn}>{m.worktree_menu_ja_aberta({ branch: wanted, pasta: basename(wanted === info.current ? cwd
+          : openAt ?? (openIn?.branch === wanted ? openIn.path : openIn?.repo ?? cwd)) })}</Text>
+      ) : null}
+      {/* O nome da pasta é o da branch pela mesma regra do servidor; sem nome digitado, ele só existe ao criar. */}
+      {parent && typed ? <Text style={styles.path}>{`${m.worktree_menu_pasta_destino()}: ${parent}${sep}${sanitizeSessionName(typed) || 'worktree'}`}</Text> : null}
+    </View> : null}
+  </Animated.View> : null;
+
+  // Pasta sem git: nada a escolher além dela.
+  const state = loading && !info ? <Text style={[styles.help, styles.center]} accessibilityLiveRegion="polite">{m.native_create_checkout_loading()}</Text>
+    : failed ? <View style={styles.centerBox}><Text style={choiceText.error} accessibilityRole="alert">{failed}</Text>{retry(() => setBranchesTry((n) => n + 1))}</View>
+    : !info ? <Text style={[styles.help, styles.center]}>{m.native_folder_git_not_repo()}</Text> : null;
 
   return (
-    <ScrollView contentContainerStyle={styles.box} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
-      {gitHead}
-      <Text style={styles.title} accessibilityRole="header">{m.worktree_menu_titulo()}</Text>
-      {option('here', m.worktree_menu_pasta(), m.worktree_menu_pasta_dica({ pasta: basename(home), branch: homeBranch }), !fresh && !chosen, () => {
-        setFresh(false);
-        if (chosen && wts) onPickFolder(wts.repo, false);
-      }, undefined, undefined, 'Folder')}
-      {option('new', m.native_where_new(), m.worktree_menu_nova_dica(), fresh, () => setFresh(true), undefined, undefined, 'Plus')}
-      {fresh ? (
-        <View style={styles.fields}>
-          <BaseField info={info} base={base} open={baseOpen} disabled={known} onToggle={() => setBaseOpen((o) => !o)}
-            onPick={(b) => { basePicked.current = b; setBase(b); setBaseOpen(false); }} />
-          <View style={styles.line}>
-            <Text style={styles.fieldLabel}>{m.worktree_menu_branch()}</Text>
-            <TextInput accessibilityLabel={m.worktree_menu_branch()} placeholder={sessionName} value={name}
-              onChangeText={setName} autoCapitalize="none" autoCorrect={false} style={[styles.input, styles.grow]}
-              placeholderTextColor={theme.tokens.text.muted} />
-          </View>
-          {known ? (
-            <Text style={styles.warn}>
-              {m.worktree_menu_ja_existe({ branch: typed })}{remoteOnly ? ` (${m.worktree_nova_so_remoto()})` : ''}
-            </Text>
-          ) : taken ? (
-            <Text style={styles.warn}>{m.worktree_menu_ja_aberta({ branch: wanted, pasta: basename(wanted === info.current ? cwd
-              : openAt ?? (openIn?.branch === wanted ? openIn.path : openIn?.repo ?? cwd)) })}</Text>
-          ) : null}
-          {parent ? (
-            <View style={styles.line}>
-              <Text style={styles.fieldLabel}>{m.worktree_menu_pasta_destino()}</Text>
-              <Text style={[styles.path, styles.grow]}>{`${parent}${sep}${stem}`}</Text>
-            </View>
-          ) : null}
-          {info.dirty ? <Text style={styles.help}>{m.native_create_checkout_dirty()}</Text> : null}
-        </View>
-      ) : null}
-      {option('existing', m.native_where_existing(), summary, !fresh && !!chosen, () => setPicking(true), 'chevron', undefined, 'Copy')}
-      {notice}
-      {git?.repo ? (
-        <>
-          <View style={styles.separator} />
-          {option('branches', m.native_folder_git_branch_entry(), '', false, () => setBranching(true), 'chevron', undefined, 'GitBranch', true)}
-        </>
-      ) : null}
-    </ScrollView>
+    <FolderPage key="main" tall={typing} back first={!moved}>
+      <ChoiceScroll ref={scroll}>
+        <WhereStage provider={provider} place={place} from={lastPlace.current ?? place} copyName={place === 'existing' ? chosenName : m.new_chat_where_node_copy()}
+          base={fresh && !known ? baseLabel(base, mainBase) : ''} />
+        <ChoiceTitle title={m.worktree_menu_titulo()} body={place === 'here' ? m.new_chat_where_here_body() : place === 'copy' ? m.new_chat_where_copy_body() : m.new_chat_where_existing_body()} />
+        <ChoiceCards>
+          {state}
+          {info ? <>
+            <ChoiceCard on={place === 'here'} label={m.worktree_menu_pasta()} hint={[homeBranch, changedText].filter(Boolean).join(' · ')} tile={<ChoiceIcon icon="Folder" color={theme.tokens.accent.base} />}
+              title={m.worktree_menu_pasta()} onPress={() => {
+                haptic.selection();
+                onTouched?.();
+                setFresh(false);
+                if (away) onPickFolder(wts?.repo ?? cwd);
+              }}>
+              <Text numberOfLines={1} ellipsizeMode="middle" style={choiceText.detail}>{homeBranch}{changedText ? <Text style={choiceText.warn}>{` · ${changedText}`}</Text> : null}</Text>
+            </ChoiceCard>
+            <ChoiceCard on={place === 'copy'} label={m.native_where_new()} hint={m.new_chat_where_copy_hint()} tile={<ChoiceIcon icon="Copy" color={theme.tokens.status.success} />}
+              title={m.native_where_new()} below={fields} onPress={() => { haptic.selection(); onTouched?.(); setFresh(true); }}>
+              <Text style={choiceText.detail}>{m.new_chat_where_copy_hint()}</Text>
+            </ChoiceCard>
+            <ChoiceCard on={place === 'existing'} more label={m.native_where_existing()} hint={summary} tile={<ChoiceIcon icon="Layers" />} title={m.native_where_existing()} onPress={() => open('existing')}>
+              <Text numberOfLines={2} style={choiceText.detail}>{summary}</Text>
+              {busy ? <Text style={choiceText.warn} accessibilityRole="alert">{m.worktree_menu_ocupada({ nome: busy })}</Text> : null}
+            </ChoiceCard>
+          </> : null}
+          <View style={styles.done}><MainButton look="accent" label={m.new_chat_sheet_done()} onPress={onDone} /></View>
+          {info ? <LinkButton quiet icon="GitBranch" label={m.new_chat_where_git()} onPress={() => open('git')} /> : null}
+          {/* O Fetch ou o Pull recusado, ou a leitura do Git que falhou: nesta página o cartão não aparece. */}
+          {info && gitTrouble ? <Text selectable accessibilityRole="alert" style={[choiceText.warn, styles.center]}>{gitTrouble}</Text> : null}
+        </ChoiceCards>
+      </ChoiceScroll>
+    </FolderPage>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  box: { gap: theme.base.space[2] },
-  title: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary, paddingHorizontal: theme.base.space[3] },
-  option: {
-    minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2],
-    paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1.5], borderRadius: theme.base.radius.md,
-  },
-  on: { backgroundColor: theme.tokens.accent.dim },
-  optionText: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
-  optionTitle: { fontSize: theme.base.text.sm, color: theme.tokens.text.primary },
-  mutedTitle: { color: theme.tokens.text.secondary },
-  optionIcon: { width: 22, alignItems: 'center' },
+  page: { flexShrink: 1, minHeight: 0 },
+  pageTall: { flex: 1, minHeight: 0 },
+  pageBody: { gap: theme.base.space[1], paddingHorizontal: theme.base.space[4], paddingTop: theme.base.space[2], paddingBottom: theme.base.space[6] },
   grow: { flex: 1, minWidth: 0 },
-  fields: {
-    gap: theme.base.space[2], padding: theme.base.space[3], marginHorizontal: theme.base.space[2],
-    borderRadius: theme.base.radius.md, borderWidth: 1, borderColor: theme.tokens.border.default,
+  row: {
+    minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1.5],
+    borderRadius: theme.base.radius.md, borderCurve: 'continuous',
   },
-  line: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
-  fieldLabel: { minWidth: 64, color: theme.tokens.text.secondary, fontSize: theme.base.text.xs },
-  baseBtn: {
-    flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[3],
-    borderRadius: theme.base.radius.md, borderWidth: 1, borderColor: theme.tokens.border.default,
-  },
+  pressed: { backgroundColor: theme.tokens.fillSubtle },
   dim: { opacity: 0.5 },
   dot: { width: 7, height: 7, borderRadius: theme.base.radius.full },
-  separator: { height: 1, backgroundColor: theme.tokens.border.subtle, marginHorizontal: theme.base.space[3] },
-  input: {
-    minHeight: 44, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.md, fontSize: theme.base.text.sm,
-    color: theme.tokens.text.primary, backgroundColor: superficie(theme), borderWidth: 1, borderColor: theme.tokens.border.default,
-  },
+  fields: { marginHorizontal: theme.base.space[3], marginBottom: theme.base.space[3], borderRadius: theme.base.radius.md, borderCurve: 'continuous', overflow: 'hidden' },
+  field: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1.5] },
+  fieldRule: { height: 1 },
+  fieldLabel: { fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
+  fieldValue: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
+  nameInput: { minHeight: 24, paddingVertical: 0, paddingHorizontal: 0, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium, color: theme.tokens.text.primary },
+  fieldNotes: { gap: theme.base.space[1], marginHorizontal: theme.base.space[3], marginBottom: theme.base.space[3] },
   path: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
+  done: { flexDirection: 'row', marginTop: theme.base.space[1] },
+  center: { textAlign: 'center', marginBottom: theme.base.space[3] },
+  centerBox: { alignItems: 'center', marginBottom: theme.base.space[3] },
   help: { color: theme.tokens.text.secondary, fontSize: theme.base.text.sm },
-  link: { color: theme.tokens.accent.base, fontSize: theme.base.text.sm },
-  warn: { color: theme.tokens.status.warning, fontSize: theme.base.text.xs },
-  error: { color: theme.tokens.status.error, fontSize: theme.base.text.sm },
 }));

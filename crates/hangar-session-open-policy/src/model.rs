@@ -224,6 +224,10 @@ pub struct ClaudeCustomizations {
     pub blocked_skills: Vec<String>,
 }
 
+/// O código e a frase de quem tenta abrir a bancada sem ser o dono pela tela.
+pub const BENCH_OPEN_REFUSED: &str = "bench_open_owner_only";
+pub const BENCH_OWNER_ONLY: &str = "só o dono abre sessão da bancada, pela tela da Bancada de agentes";
+
 /// O pedido de abertura no fio: os 23 campos do `CreateBody` (`api.py`) mais `inherit`.
 /// Ausente e `null` são casos diferentes onde o Python os distingue: `provider` ausente é o padrão
 /// do servidor e `null` é recusado; booleanos não aceitam `null` nem texto.
@@ -338,6 +342,9 @@ pub struct SessionOpenRequest {
     /// Fora do fio: a tarefa agendada que abre a sessão; vai ao spec.
     #[serde(skip)]
     pub scheduled_task: Option<String>,
+    /// Fora do fio: só o `POST /api/sessions` com a chave da bancada liga.
+    #[serde(skip)]
+    pub from_bench: bool,
 }
 
 fn is_false(value: &bool) -> bool { !value }
@@ -348,6 +355,11 @@ fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>,
 }
 
 impl SessionOpenRequest {
+    /// A recusa da sessão da bancada que não veio da bancada: a senha do dono não basta, porque o agente usa a mesma.
+    pub fn bench_refusal(&self) -> Option<OpenError> {
+        (self.bench_env.is_some() && !self.from_bench).then(|| OpenError::new(403, BENCH_OPEN_REFUSED, BENCH_OWNER_ONLY))
+    }
+
     /// Corpo estrito; o que não serve é 422 `erro_corpo_invalido`, sem nada decidido.
     pub fn parse(body: &[u8]) -> Result<Self, OpenError> {
         // Valor primeiro: chave repetida fica com o último valor, como o `json.loads`.

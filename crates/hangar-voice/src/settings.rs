@@ -32,13 +32,18 @@ pub struct OrganizerDto { pub direct: PairDto, pub plan: PairDto }
 #[serde(rename_all = "lowercase")]
 pub enum Style { #[default] Conversational, Direct }
 
-/// `style` ausente no `PUT` (cliente antigo) mantém o gravado; no `GET` vem sempre.
+/// Quem dá a voz da chamada do dono. O convidado fala sempre pelo Codex.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider { #[default] Codex, Google }
+
+/// `style` e `provider` ausentes no `PUT` (cliente antigo) mantêm os gravados; no `GET` vêm sempre.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SettingsDto { #[serde(default)] pub voice: Option<String>, #[serde(default = "default_account")] pub codex_account: String, pub organizer: OrganizerDto,
-    #[serde(default)] pub style: Option<Style> }
+    #[serde(default)] pub style: Option<Style>, #[serde(default)] pub provider: Option<Provider> }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct VoiceSettings { pub voice: Option<String>, pub codex_account: String, pub organizer: ModeModels, pub style: Style }
+pub struct VoiceSettings { pub voice: Option<String>, pub codex_account: String, pub organizer: ModeModels, pub style: Style, pub provider: Provider }
 
 /// Escolhas de quem nunca gravou o `config.json`; quem já gravou fica com as suas.
 pub const FIRST_VOICE: &str = "viola";
@@ -48,7 +53,7 @@ impl Default for VoiceSettings {
     fn default() -> Self {
         let pair = |effort: &str| ModeModel { model: Some(FIRST_MODEL.to_owned()), effort: effort.to_owned(), tier: None };
         Self { voice: Some(FIRST_VOICE.to_owned()), codex_account: default_account(),
-            organizer: ModeModels { direct: pair("medium"), plan: pair("high") }, style: Style::default() }
+            organizer: ModeModels { direct: pair("medium"), plan: pair("high") }, style: Style::default(), provider: Provider::default() }
     }
 }
 
@@ -56,7 +61,7 @@ impl From<SettingsDto> for VoiceSettings {
     fn from(d: SettingsDto) -> Self {
         let pair = |p: PairDto| ModeModel { model: p.model, effort: p.effort, tier: p.tier };
         Self { voice: d.voice, codex_account: d.codex_account, organizer: ModeModels { direct: pair(d.organizer.direct), plan: pair(d.organizer.plan) },
-            style: d.style.unwrap_or_default() }
+            style: d.style.unwrap_or_default(), provider: d.provider.unwrap_or_default() }
     }
 }
 
@@ -64,7 +69,7 @@ impl From<&VoiceSettings> for SettingsDto {
     fn from(s: &VoiceSettings) -> Self {
         let pair = |p: &ModeModel| PairDto { model: p.model.clone(), effort: p.effort.clone(), tier: p.tier.clone() };
         Self { voice: s.voice.clone(), codex_account: s.codex_account.clone(), organizer: OrganizerDto { direct: pair(&s.organizer.direct), plan: pair(&s.organizer.plan) },
-            style: Some(s.style) }
+            style: Some(s.style), provider: Some(s.provider) }
     }
 }
 
@@ -111,7 +116,7 @@ pub fn read_settings(dir: &Path) -> VoiceSettings {
     // Arquivo que existe mas não serve não é "primeira vez": cai no neutro (modelo da conta), não nos padrões novos.
     serde_json::from_value::<SettingsDto>(read_json(&path)).map(Into::into).unwrap_or_else(|e| {
         super::log(format!("voice config.json unusable, using account defaults kind={:?}", e.classify()));
-        VoiceSettings { voice: None, codex_account: default_account(), organizer: ModeModels::default(), style: Style::default() }
+        VoiceSettings { voice: None, codex_account: default_account(), organizer: ModeModels::default(), style: Style::default(), provider: Provider::default() }
     })
 }
 
@@ -178,6 +183,23 @@ mod tests {
         let dto: SettingsDto = serde_json::from_value(serde_json::json!({"organizer": {"direct": {}, "plan": {}}})).unwrap();
         assert_eq!(dto.style, None, "cliente antigo não manda estilo: o PUT mantém o gravado");
         assert_eq!(serde_json::to_value(SettingsDto::from(&s)).unwrap()["style"], "direct");
+    }
+
+    #[test]
+    fn provider_defaults_to_codex_and_a_put_without_it_is_told_apart() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = voice_dir(home.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(settings_path(&dir), r#"{"voice": "sol", "codex_account": "default",
+            "organizer": {"direct": {"model": null, "effort": "low"}, "plan": {"model": null, "effort": "high"}}}"#).unwrap();
+        let mut s = read_settings(&dir);
+        assert_eq!(s.provider, Provider::Codex, "config gravada antes do fornecedor");
+        s.provider = Provider::Google;
+        write_settings(&dir, &s).unwrap();
+        assert_eq!(read_settings(&dir).provider, Provider::Google);
+        assert_eq!(serde_json::to_value(SettingsDto::from(&s)).unwrap()["provider"], "google");
+        let old: SettingsDto = serde_json::from_value(serde_json::json!({"organizer": {"direct": {}, "plan": {}}})).unwrap();
+        assert_eq!(old.provider, None, "cliente antigo não manda: o PUT mantém o gravado");
     }
 
     #[test]

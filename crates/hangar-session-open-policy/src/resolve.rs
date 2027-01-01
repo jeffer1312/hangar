@@ -1000,6 +1000,9 @@ fn validate_bench(request: &SessionOpenRequest, provider: AgentProvider, headles
             None => Ok(()),
         };
     };
+    if let Some(refused) = request.bench_refusal() {
+        return Err(refused);
+    }
     if let Some((code, text)) = env.unsupported_by(provider) {
         return Err(OpenError::new(400, code, text).with_params(json!({"provider": provider.name()})));
     }

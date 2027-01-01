@@ -10,7 +10,7 @@ pub use hangar_runtime::machine_move::guard;
 pub mod incoming;
 pub mod outgoing;
 pub mod preview;
-mod ssh;
+pub(crate) mod ssh;
 
 pub use hangar_machine_move::{PACKAGE_BUNDLE, PACKAGE_CONVERSATION, PACKAGE_MANIFEST, cache_dir, now, record_error, records_dir};
 

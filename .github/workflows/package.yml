@@ -213,6 +213,16 @@ jobs:
               r = subprocess.run(["gh", *args, "--repo", repo], check=True, capture_output=out, text=True)
               return r.stdout
 
+          # O --clobber apaga o arquivo antes de subir o novo: um 500 do GitHub no meio deixaria a release sem ele.
+          def upload(path):
+              for n in range(1, 6):
+                  try:
+                      return gh("release", "upload", tag, str(path), "--clobber")
+                  except subprocess.CalledProcessError:
+                      if n == 5:
+                          raise
+                      time.sleep(n * 10)
+
           def version(e):
               return tuple(int(x) for x in e["version"].split("."))
 
@@ -233,8 +243,8 @@ jobs:
           def read():
               d = pathlib.Path("lido")
               shutil.rmtree(d, ignore_errors=True)
-              names = [a["name"] for a in assets() if a["name"].startswith(ENTRY)]
               try:
+                  names = [a["name"] for a in assets() if a["name"].startswith(ENTRY)]
                   for n in names:
                       gh("release", "download", tag, "--pattern", n, "--dir", str(d))
               except subprocess.CalledProcessError as e:
@@ -261,8 +271,8 @@ jobs:
               # Run repetido: pacote e entrada deste commit já subiram; termina o índice com eles.
               mine = old
           else:
-              gh("release", "upload", tag, str(asset), "--clobber")
-              gh("release", "upload", tag, str(mine_file), "--clobber")
+              upload(asset)
+              upload(mine_file)
           out = pathlib.Path(index)
           for attempt in range(12):
               if attempt:
@@ -290,8 +300,15 @@ jobs:
               if a["name"] != mine["asset"]:
                   if subprocess.run(["gh", "release", "delete-asset", tag, a["name"], "--repo", repo, "-y"]).returncode:
                       print(f"::warning::não apaguei {a['name']} de {tag}; a release se aproxima do teto de assets")
-          subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{repo}/git/refs/tags/{tag}", "-f",
-                          f"sha={mine['commit']}", "-F", "force=true"], check=True, stdout=subprocess.DEVNULL)
+          # O GitHub às vezes recusa (403) levar a tag a um commit com workflow diferente do da main. O pacote já subiu com
+          # este mesmo token e nada lê o commit da tag: vira aviso, e ela anda na próxima. Outra falha segue vermelha.
+          moved = subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{repo}/git/refs/tags/{tag}", "-f",
+                                  f"sha={mine['commit']}", "-F", "force=true"], capture_output=True, text=True)
+          if moved.returncode:
+              print(moved.stderr, file=sys.stderr)
+              if "Resource not accessible by integration" not in moved.stderr:
+                  sys.exit(f"não movi a tag {tag}")
+              print(f"::warning::o GitHub recusou mover a tag {tag} (403); o pacote foi publicado e a tag anda na próxima")
           EOF
 
   # A release que a página do repositório mostra como "Mais recente". As releases fixas são reescritas e o GitHub

@@ -1809,7 +1809,11 @@ impl Hangar {
         let beside = self.subagent_beside() && self.dictation_in_tab_preview(cx);
         let pill = self.pane_element(panes::Area::Dictation, StyleRefinement::default()
             .w(px(PILL_WIDTH + if self.dictation.clock().extended().is_some() { PILL_MORE_WIDTH } else { 0. })).h(px(PILL_HEIGHT)));
-        let anchor = || popup::anchor_bounds(crate::tour::anchors::COMPOSER);
+        // Com mensagens na fila, acima do painel dela.
+        let anchor = || popup::anchor_bounds(crate::tour::anchors::COMPOSER).map(|composer| {
+            let top = popup::anchor_bounds(crate::tour::anchors::QUEUE_PANEL).map_or(composer.origin.y, |queue| queue.origin.y.min(composer.origin.y));
+            gpui::Bounds::new(gpui::point(composer.origin.x, top), composer.size)
+        });
         let composer = if beside { self.with_tab_preview_slot(cx, |_, _| anchor()).flatten() } else { anchor() };
         let place = match composer {
             Some(composer) => div().absolute().left(composer.origin.x).w(composer.size.width).top(composer.origin.y - px(PILL_HEIGHT + PILL_GAP)),

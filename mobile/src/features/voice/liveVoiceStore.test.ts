@@ -5,12 +5,12 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../../ui/Toast';
 
 const routeOverride = vi.hoisted(() => ({ value: null as string | null }));
-const api = vi.hoisted(() => ({ settings: vi.fn(), save: vi.fn(), memory: vi.fn(), forget: vi.fn(), accounts: vi.fn(), models: vi.fn(), peers: vi.fn(), diag: vi.fn(), me: vi.fn() }));
+const api = vi.hoisted(() => ({ settings: vi.fn(), save: vi.fn(), memory: vi.fn(), forget: vi.fn(), accounts: vi.fn(), models: vi.fn(), peers: vi.fn(), diag: vi.fn(), me: vi.fn(), summary: vi.fn() }));
 vi.mock('@hangar/core', async importOriginal => ({
   ...await importOriginal<typeof import('@hangar/core')>(),
   baseOf: (server: Server) => routeOverride.value ?? server.baseUrl,
   loadLiveVoiceSettings: api.settings, saveLiveVoiceSettings: api.save,
-  listVoiceMemory: api.memory, forgetVoiceMemory: api.forget,
+  listVoiceMemory: api.memory, forgetVoiceMemory: api.forget, voiceMemorySummary: api.summary,
   listarCredenciais: api.accounts, modelOptionsForServer: api.models, probeServerResponse: api.peers, registrarDiag: api.diag,
   getMeForServer: api.me,
 }));
@@ -29,6 +29,8 @@ const native = vi.hoisted(() => {
   class Peer {
     static all: Peer[] = [];
     connectionState = 'new';
+    iceGatheringState = 'complete';
+    localDescription = null;
     onconnectionstatechange: (() => void) | null = null;
     addTrack = vi.fn();
     createDataChannel = () => ({ close: vi.fn() });
@@ -80,7 +82,7 @@ const memory: VoiceMemory = { id: 'one', kind: 'preferencia', text: 'text', lear
 const state = (count = 0): LiveVoiceState => ({ phase: 'live', mode: 'direct', activity: 'idle', draft: null, error: null, plan: null, effective: null, context: null,
   limits: { five_hour: null, seven_day: null }, backstage: [], thought: '', action: null, followed: [], server: 'machine-a', client: 'mobile', memory: count });
 
-type Instance = { handlers: LiveVoiceHandlers; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; setScreen: ReturnType<typeof vi.fn>; setMuted: ReturnType<typeof vi.fn>; setMode: ReturnType<typeof vi.fn> };
+type Instance = { handlers: LiveVoiceHandlers; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; setScreen: ReturnType<typeof vi.fn>; setMuted: ReturnType<typeof vi.fn>; setMode: ReturnType<typeof vi.fn>; resolveUnfulfilled: ReturnType<typeof vi.fn> };
 let useLiveVoice: typeof import('./liveVoiceStore').useLiveVoice;
 let servers: typeof import('../../stores/servers').useServers;
 let audio: typeof import('./audioSession');
@@ -95,6 +97,7 @@ beforeEach(async () => {
   api.settings.mockResolvedValue(reply());
   api.save.mockImplementation(async (_server, settings) => settings);
   api.memory.mockResolvedValue([memory]);
+  api.summary.mockResolvedValue(null);
   api.forget.mockResolvedValue(undefined);
   api.accounts.mockResolvedValue([]);
   api.me.mockResolvedValue({ role: 'owner', name: null });
@@ -121,6 +124,7 @@ beforeEach(async () => {
       setScreen = vi.fn();
       setMuted = vi.fn();
       setMode = vi.fn();
+      resolveUnfulfilled = vi.fn();
       canPauseSpeech = vi.fn(() => true);
       setSpeechPaused = vi.fn();
       constructor(handlers: LiveVoiceHandlers) { this.handlers = handlers; calls.push(this); }
@@ -138,10 +142,106 @@ function openA() {
 }
 async function startA() { openA(); await useLiveVoice.getState().start(); return calls[0]; }
 
+describe('Codex ou Google', () => {
+  const both = (provider: string, google: string | null): LiveVoiceSettingsReply => ({ ...reply(),
+    providers: [{ id: 'codex', available: true, reason: null }, { id: 'google', available: google === null, reason: google }],
+    settings: { ...reply().settings, provider } });
+
+  test('trocar para o Google relê o servidor e não pede os modelos do Codex', async () => {
+    api.settings.mockResolvedValue(both('codex', null));
+    openA(); await settle();
+    useLiveVoice.getState().openSettings(); await settle();
+    api.models.mockClear();
+    api.settings.mockClear().mockResolvedValue(both('google', null));
+    await useLiveVoice.getState().saveSettings({ ...reply().settings, provider: 'google' }); await settle();
+    expect(api.save).toHaveBeenCalledWith(a, expect.objectContaining({ provider: 'google', codex_account: 'account-a' }));
+    expect(api.settings).toHaveBeenCalledOnce();
+    expect(useLiveVoice.getState().view.settings.reply?.settings.provider).toBe('google');
+    expect(api.models).not.toHaveBeenCalled();
+  });
+
+  test.each([['codex', 'google_missing', false], ['codex', null, true], ['google', null, true]] as const)('com %s e Google %s a oferta leva os endereços do aparelho: %s', async (provider, google, toServer) => {
+    api.settings.mockResolvedValue(both(provider, google));
+    openA(); await settle();
+    await useLiveVoice.getState().start();
+    expect(calls[0].start).toHaveBeenCalledWith(a, expect.anything(), expect.any(Number), toServer);
+    await useLiveVoice.getState().stop();
+  });
+
+  test('login do Google em conferência é relido com a folha fechada até a resposta chegar', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      api.settings.mockResolvedValueOnce(both('codex', 'google_checking')).mockResolvedValue(both('codex', null));
+      await useLiveVoice.getState().loadSettings(a);
+      expect(api.settings).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(3_000); await settle();
+      expect(useLiveVoice.getState().settingsByServer[a.id].view.reply?.providers?.[1].available).toBe(true);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(api.settings).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  test('o áudio ligado antes de a voz abrir no servidor continua conectando', async () => {
+    const instance = await startA();
+    instance.handlers.state({ ...state(), phase: 'connecting' });
+    instance.handlers.phase('live');
+    expect(useLiveVoice.getState().view).toMatchObject({ phase: 'connecting', liveSince: null });
+    instance.handlers.state(state());
+    expect(useLiveVoice.getState().view).toMatchObject({ phase: 'live', liveSince: expect.any(Number) });
+  });
+
+  test('entrar na conta abre Contas do servidor da voz já no login, e a volta relê os ajustes', async () => {
+    const { keptGet, keptKey, serverScope } = await import('../config/keptState');
+    const { announceAntigravitySignedIn } = await import('../accounts/antigravitySignal');
+    const navigate = vi.fn();
+    useLiveVoice.getState().registerNavigation(navigate);
+    openA(); await settle();
+    useLiveVoice.getState().signInGoogle();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: 'settings', serverId: a.id, section: 'contas' });
+    expect(keptGet(keptKey('accounts', serverScope(a), 'agyLogin'), null)).toEqual({ accountId: 'default' });
+    expect(useLiveVoice.getState().open).toBe(false);
+    api.settings.mockClear();
+    announceAntigravitySignedIn(b.id);
+    expect(api.settings).not.toHaveBeenCalled();
+    announceAntigravitySignedIn(a.id);
+    expect(api.settings).toHaveBeenCalledExactlyOnceWith(a);
+  });
+
+  test('com a Memória do Hangar ligada o resumo dela vem junto do arquivo da voz; desligada, só o arquivo', async () => {
+    const note = { place: 'pessoal', title: 'Respostas curtas' };
+    api.summary.mockResolvedValueOnce([note]);
+    openA();
+    await useLiveVoice.getState().refreshMemory();
+    expect(useLiveVoice.getState().view.memory).toMatchObject({ hangar: [note], entries: [memory], error: null });
+    await useLiveVoice.getState().refreshMemory();
+    expect(useLiveVoice.getState().view.memory).toMatchObject({ hangar: null, entries: [memory] });
+  });
+
+  test('o arquivo da voz que não abre não esconde o resumo da Memória do Hangar', async () => {
+    const note = { place: 'pessoal', title: 'Respostas curtas' };
+    openA(); await settle();
+    api.summary.mockResolvedValueOnce([note]);
+    api.memory.mockRejectedValueOnce(Object.assign(new Error('unreadable'), { code: 'memory_unreadable' }));
+    await useLiveVoice.getState().refreshMemory();
+    const view = useLiveVoice.getState().view.memory;
+    expect(view).toMatchObject({ hangar: [note], loading: false });
+    expect(view.error).toBeTruthy();
+  });
+
+  test('a resposta ao aviso do que faltou vai à chamada aberta', async () => {
+    const instance = await startA();
+    useLiveVoice.getState().resolveUnfulfilled(4, true);
+    expect(instance.resolveUnfulfilled).toHaveBeenCalledExactlyOnceWith(4, true);
+    await useLiveVoice.getState().stop();
+    useLiveVoice.getState().resolveUnfulfilled(4, false);
+    expect(instance.resolveUnfulfilled).toHaveBeenCalledOnce();
+  });
+});
+
 describe('uma chamada capturada, sem depender do servidor ativo', () => {
   test('captura A com B ativo; abrir pela conversa B e fechar folha conserva a chamada A', async () => {
     const instance = await startA();
-    expect(instance.start).toHaveBeenCalledWith(a, { server: '', name: 'session-a' }, expect.any(Number));
+    expect(instance.start).toHaveBeenCalledWith(a, { server: '', name: 'session-a' }, expect.any(Number), expect.any(Boolean));
     expect(api.settings).toHaveBeenCalledWith(a);
     expect(api.peers).toHaveBeenCalledWith(a, '/api/peers');
     useLiveVoice.getState().dismiss();
@@ -271,7 +371,7 @@ describe('seleção explícita do servidor da voz', () => {
       memory: { loading: false, entries: [], error: null, forgetError: null } });
     expect(api.settings).toHaveBeenLastCalledWith(b);
     await useLiveVoice.getState().start();
-    expect(calls[1].start).toHaveBeenCalledWith(b, null, expect.any(Number));
+    expect(calls[1].start).toHaveBeenCalledWith(b, null, expect.any(Number), false);
     expect(servers.getState().activeId).toBe(a.id);
   });
 
@@ -305,7 +405,7 @@ describe('seleção explícita do servidor da voz', () => {
     expect(useLiveVoice.getState().view).toMatchObject({ phase: 'idle', error: null, state: null, memory: { entries: [] } });
     expect(api.settings).toHaveBeenLastCalledWith(b);
     await useLiveVoice.getState().start();
-    expect(calls[1].start).toHaveBeenCalledWith(b, null, expect.any(Number));
+    expect(calls[1].start).toHaveBeenCalledWith(b, null, expect.any(Number), false);
     await useLiveVoice.getState().stop();
   });
 
@@ -506,6 +606,14 @@ describe('navegação e ferramentas somente sobre a tela visível', () => {
     expect(instance.handlers.switchTo({ server: 'peer-b-on-a', baseUrl: 'https://same.example/c', name: 'unknown-url' })).toBe(false);
     servers.setState({ servers: [a] });
     expect(instance.handlers.switchTo({ server: 'peer-b-on-a', baseUrl: b.baseUrl, name: 'no-local-token' })).toBe(false);
+  });
+
+  test('acha neste aparelho a sessão que o retrato cita, e nada para máquina desconhecida', async () => {
+    await startA(); await settle();
+    const { locateSession } = useLiveVoice.getState();
+    expect(locateSession({ server: '', name: 'da própria' })).toEqual({ serverId: a.id, name: 'da própria' });
+    expect(locateSession({ server: 'peer-b-on-a', name: 'da outra' })).toEqual({ serverId: b.id, name: 'da outra' });
+    expect(locateSession({ server: 'sem-cadastro', name: 'x' })).toBeNull();
   });
 
   test('falha do mapa de peers registra só código e mantém recusa segura', async () => {

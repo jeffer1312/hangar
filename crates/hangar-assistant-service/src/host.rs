@@ -57,6 +57,8 @@ pub trait Host: Send + Sync + 'static {
     fn attachments(&self, names: &[String]) -> Attachments;
     /// O desfecho do `claude -p` da rodada.
     fn claude_outcome(&self, out: &Output) -> Classified;
+    /// O jeito de falar com o dono que ele escolheu, pronto para o pedido; `None` no padrão.
+    fn personality(&self) -> BoxFuture<'_, Option<String>>;
     /// O código do erro do `assistant_media` diz que a mídia ficou sem ler.
     fn media_unread(&self, code: &str) -> bool;
 

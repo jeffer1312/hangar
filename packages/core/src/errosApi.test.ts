@@ -111,6 +111,11 @@ describe('transcrição de áudio já enviado', () => {
   });
 });
 
+it('o erro lançado pelo pedido diz o texto do servidor, e não o código, quando o app não o conhece', () => {
+  const thrown = Object.assign(new Error('503: login vencido'), { status: 503, code: 'assistant_slack_unreadable', envelope: { code: 'assistant_slack_unreadable', msg: 'login vencido' } });
+  expect(formataErro(thrown)).toBe('login vencido');
+});
+
 describe('recusas do OpenCode', () => {
   it('a falha do serviço leva o motivo que ele deu; a que já diz tudo, não', () => {
     expect(formataErro({ code: 'opencode_service_failed', params: {}, msg: 'motivo-do-servidor' })).toContain('motivo-do-servidor');

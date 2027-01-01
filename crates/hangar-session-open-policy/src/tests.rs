@@ -335,7 +335,23 @@ fn guest_spec_reused_from_disk_never_keeps_a_mode_that_acts_alone() {
 fn bench_open(mut body: serde_json::Value) -> Result<crate::Resolved, OpenError> {
     let facts = StubFacts { saved_permission: None, ..StubFacts::kimi() };
     body["cwd"] = json!("/w");
-    resolve_open(&SessionOpenRequest::parse(&serde_json::to_vec(&body).unwrap()).unwrap(), &OpenCaller::Owner, &facts)
+    let request = SessionOpenRequest { from_bench: true, ..SessionOpenRequest::parse(&serde_json::to_vec(&body).unwrap()).unwrap() };
+    resolve_open(&request, &OpenCaller::Owner, &facts)
+}
+
+/// Sem a marca da bancada, que não vem no corpo, o pedido é recusado mesmo com a senha do dono.
+#[test]
+fn a_bench_session_only_opens_from_the_bench() {
+    let facts = StubFacts { saved_permission: None, ..StubFacts::kimi() };
+    for env in ["clean", "user", "user_no_memory"] {
+        let body = json!({"name": "b", "cwd": "/w", "provider": "claude", "headless": true, "bench_env": env});
+        let request = SessionOpenRequest::parse(&serde_json::to_vec(&body).unwrap()).unwrap();
+        let refused = resolve_open(&request, &OpenCaller::Owner, &facts).unwrap_err();
+        assert_eq!((refused.status, refused.code), (403, Some(crate::BENCH_OPEN_REFUSED)), "{env}");
+        let opened = resolve_open(&SessionOpenRequest { from_bench: true, ..request }, &OpenCaller::Owner, &facts).unwrap();
+        assert_eq!(opened.spec.bench_env.map(BenchEnv::name), Some(env));
+    }
+    assert!(SessionOpenRequest::parse(br#"{"cwd": "/w", "bench_env": "user", "from_bench": true}"#).is_err(), "a marca não vem de fora");
 }
 
 /// Os dois ambientes da bancada gravam a marca no spec, desligam o continuar sozinho e não mudam o provedor lembrado.

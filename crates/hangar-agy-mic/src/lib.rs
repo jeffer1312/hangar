@@ -4,7 +4,8 @@
 //!
 //! - Microfone: o `agy` conecta e não diz nada; o servidor manda PCM s16le mono 16 kHz sem parar.
 //! - Alto-falante: o `agy` diz `JETSKI-AUDIO/1 speaker rate=24000\n`, recebe `\nJETSKI-AUDIO/1 OK\n`
-//!   e manda quadros `'A'` + u32 LE do tamanho + PCM s16le mono 24 kHz.
+//!   e manda quadros `'A'` + u32 LE do tamanho + PCM s16le mono 24 kHz. O quadro `'C'` diz que a pessoa o interrompeu:
+//!   o que ainda não tocou se perde.
 //!
 //! O áudio do WhatsApp entra por [`AgyMic::hear`] e sai na hora pelo microfone; sem ele, sai silêncio
 //! no ritmo real, que o Gemini precisa para ver o fim da fala. A fala do agy desce a 16 kHz e vai ao
@@ -42,7 +43,7 @@ const GREETING_WAIT: Duration = Duration::from_millis(700);
 const GREETING_MAX: usize = 128;
 /// O começo de toda saudação: a conexão já tomada por microfone que diz isto era o alto-falante atrasado.
 const GREETING_PREFIX: &[u8] = b"JETSKI-AUDIO/";
-/// Quadros do WhatsApp à espera do microfone (cerca de 1 s); cheio, o novo se perde.
+/// Quadros do WhatsApp, de 60 ms, à espera do microfone (cerca de 1 s); cheio, o novo se perde.
 const HEARD_BUFFER: usize = 16;
 /// Áudio mandado além do relógio que ainda adia o silêncio: cobre um quadro do WhatsApp atrasado. Mais
 /// que isso atrasaria o silêncio que mostra ao Gemini o fim da fala.
@@ -58,8 +59,17 @@ const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 pub type MicClock = Arc<dyn Fn() -> BoxStream<'static, u32> + Send + Sync>;
 /// Uma espera; o teste troca pela dele.
 pub type Pause = Arc<dyn Fn(Duration) -> BoxFuture<'static, ()> + Send + Sync>;
-/// Recebe a fala do agy já a 16 kHz, em pedaços de qualquer tamanho, na ordem em que chega.
-pub type SpeechSink = Arc<dyn Fn(&[i16]) + Send + Sync>;
+/// O que o alto-falante do agy manda.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speech<'a> {
+    /// A fala já a 16 kHz, em pedaços de qualquer tamanho, na ordem em que chega.
+    Pcm(&'a [i16]),
+    /// A pessoa interrompeu: a fala entregue que ainda não tocou não deve tocar.
+    Cleared,
+}
+
+/// Recebe a fala do agy.
+pub type SpeechSink = Arc<dyn Fn(Speech<'_>) + Send + Sync>;
 
 /// Um tique a cada [`PERIOD`] contado do começo: o tique atrasado conta os períodos que passaram e
 /// não empurra os seguintes.
@@ -80,11 +90,13 @@ pub struct MicOptions {
     pub clock: MicClock,
     /// A espera da saudação, que separa o microfone do alto-falante, e a do `accept` que falhou.
     pub pause: Pause,
+    /// Quantos quadros esperam o microfone; quem manda quadro menor que o do WhatsApp pede mais.
+    pub heard_buffer: usize,
 }
 
 impl Default for MicOptions {
     fn default() -> Self {
-        Self { clock: real_time_clock(), pause: Arc::new(|duration| Box::pin(tokio::time::sleep(duration))) }
+        Self { clock: real_time_clock(), pause: Arc::new(|duration| Box::pin(tokio::time::sleep(duration))), heard_buffer: HEARD_BUFFER }
     }
 }
 
@@ -255,7 +267,7 @@ async fn connection(stream: TcpStream, heard: Arc<Mutex<Heard>>, sink: SpeechSin
             }
         },
         () = (options.pause)(GREETING_WAIT) => {
-            if let Some((reader, writer, greeting)) = microphone(reader, writer, &heard, &options.clock).await {
+            if let Some((reader, writer, greeting)) = microphone(reader, writer, &heard, &options).await {
                 speaker(reader, writer, greeting, &sink, &heard).await;
             }
         }
@@ -263,12 +275,12 @@ async fn connection(stream: TcpStream, heard: Arc<Mutex<Heard>>, sink: SpeechSin
 }
 
 /// Volta com a conexão quando ela se revela o alto-falante, que saudou depois da espera.
-async fn microphone(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, heard: &Mutex<Heard>, clock: &MicClock)
+async fn microphone(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, heard: &Mutex<Heard>, options: &MicOptions)
 -> Option<(OwnedReadHalf, OwnedWriteHalf, Vec<u8>)> {
-    let (sender, mut receiver) = mpsc::channel(HEARD_BUFFER);
+    let (sender, mut receiver) = mpsc::channel(options.heard_buffer);
     let id = lock(heard).take_turn(sender);
     tracing::info!("microfone do agy ligado");
-    let mut ticks = clock();
+    let mut ticks = (options.clock)();
     let mut ahead = 0_usize;
     let mut scratch = [0_u8; 512];
     let mut bytes: Vec<u8> = Vec::new();
@@ -376,8 +388,11 @@ async fn speak(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, mut pendin
             tracing::warn!("alto-falante do agy: {error}; fechando");
             break;
         }
+        if std::mem::take(&mut decoder.cleared) {
+            sink(Speech::Cleared);
+        }
         if !out.is_empty() {
-            sink(&out);
+            sink(Speech::Pcm(&out));
             out.clear();
         }
         match reader.read(&mut buf).await {
@@ -401,6 +416,8 @@ struct Decoder {
     odd: Option<u8>,
     samples: Vec<i16>,
     resampler: Resampler,
+    /// Um `'C'` passou desde a última leitura de quem chama; o `out` já é só o que veio depois dele.
+    cleared: bool,
     warned_kind: bool,
 }
 
@@ -421,7 +438,10 @@ impl Decoder {
                 if self.remaining > MAX_FRAME {
                     return Err(format!("quadro {:?} de {size} bytes", char::from(self.kind)));
                 }
-                if self.kind != b'A' && !self.warned_kind {
+                if self.kind == b'C' {
+                    out.clear();
+                    (self.odd, self.resampler, self.cleared) = (None, Resampler::default(), true);
+                } else if self.kind != b'A' && !self.warned_kind {
                     self.warned_kind = true;
                     tracing::warn!("alto-falante do agy: quadro {:?} desconhecido ignorado", char::from(self.kind));
                 }

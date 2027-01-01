@@ -197,10 +197,14 @@ impl Ctx<'_> {
 }
 
 /// Os cabeçalhos que o MCP e as rotas leem para saber que sessão chama (`mcp::identity::resolve`).
-pub(crate) fn identity_headers(cx: &Ctx) -> Vec<(&'static str, String)> {
-    let key = cx.var("CP_SESSION_KEY").or_else(|| cx.var("HANGAR_CANO_KEY"));
-    [("x-hangar-key", key), ("x-hangar-pane", cx.var("TMUX_PANE")), ("x-hangar-session", cx.var("CP_SESSION_NAME"))]
-        .into_iter().filter_map(|(name, value)| Some((name, value?.to_owned()))).collect()
+pub(crate) fn identity_headers(cx: &Ctx) -> Vec<(&'static str, String)> { identity_headers_from(|name| cx.var(name).map(str::to_owned)) }
+
+/// `var` lê o ambiente; variável vazia conta como ausente.
+pub fn identity_headers_from(var: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    let var = |name| var(name).filter(|value| !value.is_empty());
+    let key = var("CP_SESSION_KEY").or_else(|| var("HANGAR_CANO_KEY"));
+    [("x-hangar-key", key), ("x-hangar-pane", var("TMUX_PANE")), ("x-hangar-session", var("CP_SESSION_NAME"))]
+        .into_iter().filter_map(|(name, value)| Some((name, value?))).collect()
 }
 
 /// O corpo como o `json.loads` do Python o leria.

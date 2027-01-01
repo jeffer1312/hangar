@@ -129,6 +129,11 @@ pub enum SidebarGroup { None, Project, Machine }
 #[serde(rename_all = "snake_case")]
 pub enum SideTab { Files, Media, Activity, Git, Browser, Review, Ports, Questions, #[serde(other)] Context }
 
+/// Onde a orbe da voz fica na chamada: no pé da lista de sessões ou no do painel da direita.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrbPlace { List, #[serde(other)] Side }
+
 /// Automático segue a preferência do sistema; Desktop pinta com a paleta do papel de parede.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -167,10 +172,11 @@ pub enum SurfaceMaterial { Glass, Opaque }
 pub enum Reading { Auto, None, Text, Sheet }
 
 /// Como a chamada de ferramenta aparece na conversa: linha com nome e resumo, verbo e chip, árvore com o
-/// raciocínio dentro do grupo, o desenho do terminal do Claude Code ou a linha de resumo do Claude Desktop.
+/// raciocínio dentro do grupo, o desenho do terminal do Claude Code, a linha de resumo do Claude Desktop ou uma linha
+/// por etapa, em palavras.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ToolLook { Classic, Chips, Tree, Terminal, ClaudeDesktop }
+pub enum ToolLook { Classic, Chips, Tree, Terminal, ClaudeDesktop, Steps }
 
 /// Preferência gravada que não muda mais nada: as chamadas entram sempre no grupo do pensamento.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,6 +381,9 @@ pub struct Appearance {
     pub side_width: f32,
     pub side_browser_width: Option<f32>,
     pub terminal_height: f32,
+    pub voice_orb: OrbPlace,
+    /// Ausente no arquivo = instalação de antes do Etapas: fica com o estilo que via.
+    #[serde(default = "tool_look_before_steps")]
     pub tool_look: ToolLook,
     /// Lista de tarefas do agente (TaskCreate/TaskUpdate) como um bloco de progresso na conversa.
     pub task_list: bool,
@@ -457,8 +466,8 @@ const DEFAULT: Appearance = Appearance { panels: Panels::Attached, window_layout
     background: Background::Plain, background_effect: crate::effects::BackgroundEffect::None, background_scope: BackgroundScope::Everywhere, wallpaper: Wallpaper::Window, reading: Reading::Auto, sheet_solidity: 60, text_contrast: 30,
     font: Font::System, text_size: 100, before_themes: false, new_look_asked: false, classic_before: false, ui_text_offset: 0, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
     navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, coord_panel_size: None, sidebar_compact: false, tabs_full: false, tab_width: TabWidth::Classic, tab_custom_width: 180, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, music_player: MusicPlayer::Hidden, live_corner: [16., 16.],
-    side_width: 300., side_browser_width: None, terminal_height: 260.,
-    tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, central_beta: false, central_widgets: CENTRAL_WIDGETS_DEFAULT, central_motion_paused: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
+    side_width: 300., side_browser_width: None, terminal_height: 260., voice_orb: OrbPlace::Side,
+    tool_look: ToolLook::Steps, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, central_beta: false, central_widgets: CENTRAL_WIDGETS_DEFAULT, central_motion_paused: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
     language: Language::System, currency: Currency::Usd, hands_free: false, skip_chat_confirmations: false, delivery: None, steer_while_working: false, jev_delivery: false, accounts_compact: false, machines_tray_compact: false, sidebar_group: SidebarGroup::None, side_tab: SideTab::Context,
     terminal_font: CodeFont::JetBrainsMono, terminal_size: 12, code_font: CodeFont::JetBrainsMono, code_size: 25, keep_in_tray: false, chrome_autofill: false, full_chrome: false, ardia_browser: false, auto_browser_login: false, integrations_how_hidden: false, memory_how_hidden: false, memory_video_seen: false, assistant_video_seen: false };
 
@@ -496,7 +505,7 @@ impl Appearance {
             surface_material: self.surface_material,
             background: self.background, background_effect: self.background_effect, background_scope: self.background_scope, wallpaper: self.wallpaper, tool_look: self.tool_look, task_list: self.task_list, task_list_default_on: self.task_list_default_on,
             thinking_tools: self.thinking_tools, thinking_collapsed: self.thinking_collapsed, table_chart: self.table_chart, answer_buttons: self.answer_buttons, conversation_beta: self.conversation_beta, claude_code_mode: self.claude_code_mode, central_beta: self.central_beta, central_widgets: self.central_widgets, central_motion_paused: self.central_motion_paused, navigation: self.navigation, show_remote_tabs: self.show_remote_tabs, sidebar_width: self.sidebar_width, ticket_detail_width: self.ticket_detail_width, coord_panel_size: self.coord_panel_size, sidebar_compact: self.sidebar_compact, live_corner: self.live_corner,
-            side_width: self.side_width, side_browser_width: self.side_browser_width, terminal_height: self.terminal_height,
+            side_width: self.side_width, side_browser_width: self.side_browser_width, terminal_height: self.terminal_height, voice_orb: self.voice_orb,
             language: self.language, currency: self.currency, hands_free: self.hands_free, skip_chat_confirmations: self.skip_chat_confirmations,
             delivery: self.delivery, steer_while_working: self.steer_while_working, jev_delivery: self.jev_delivery, accounts_compact: self.accounts_compact, machines_tray_compact: self.machines_tray_compact, sidebar_group: self.sidebar_group, side_tab: self.side_tab, music_player: self.music_player,
             code_font: self.code_font, terminal_font: self.terminal_font, keep_in_tray: self.keep_in_tray, chrome_autofill: self.chrome_autofill, full_chrome: self.full_chrome, ardia_browser: self.ardia_browser, auto_browser_login: self.auto_browser_login,
@@ -841,6 +850,8 @@ pub fn load() -> Result<Appearance, String> {
 
 fn before_themes_file() -> bool { true }
 
+pub(crate) fn tool_look_before_steps() -> ToolLook { ToolLook::Classic }
+
 /// Aparência de antes de experimentar o visual novo; enquanto houver, o arquivo guarda o visual anterior.
 static TRIAL: RwLock<Option<Appearance>> = RwLock::new(None);
 
@@ -865,7 +876,10 @@ fn has_state(dir: &std::path::Path) -> bool {
 }
 
 /// Aparência de quem ainda não gravou nenhuma: instalação existente fica no visual de antes; a nova, no padrão novo.
-fn first_appearance(existing: bool) -> Appearance { Appearance { before_themes: existing, ..DEFAULT } }
+fn first_appearance(existing: bool) -> Appearance {
+    let tool_look = if existing { tool_look_before_steps() } else { DEFAULT.tool_look };
+    Appearance { before_themes: existing, tool_look, ..DEFAULT }
+}
 
 /// Destaque ou tinta escolhidos sobre o Clássico: o resto das cores vem do tema, e mudá-lo mudaria o que a pessoa montou.
 pub(crate) fn recolored_classic(a: &Appearance) -> bool {
@@ -967,7 +981,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("connection.json"), "{}").unwrap();
         assert!(has_state(dir.path()));
-        assert_eq!(first_appearance(true), Appearance { before_themes: true, ..DEFAULT });
+        assert_eq!(first_appearance(true), Appearance { before_themes: true, tool_look: ToolLook::Classic, ..DEFAULT });
 
         // Instalação nova: pasta vazia ou só com o que esta versão cria; vale o padrão novo.
         let fresh = tempfile::tempdir().unwrap();
@@ -976,7 +990,7 @@ mod tests {
         for name in ["instance", "applied.json", "native-crash.txt"] { std::fs::write(fresh.path().join(name), "").unwrap(); }
         std::fs::create_dir(fresh.path().join("themes")).unwrap();
         assert!(!has_state(fresh.path()));
-        assert!(!first_appearance(false).before_themes);
+        assert_eq!(first_appearance(false), DEFAULT);
         assert!(!has_state(&fresh.path().join("nao-existe")));
 
         // Experimentando, o arquivo guarda o visual anterior: fechar o app no meio volta a ele e o aviso reaparece.
@@ -1263,6 +1277,15 @@ mod tests {
     }
 
     #[test]
+    fn the_place_of_the_voice_orb_is_the_side_panel_until_moved_and_survives_reset() {
+        assert_eq!(parse(b"{}").unwrap().voice_orb, OrbPlace::Side);
+        let saved = serde_json::to_vec(&Appearance { voice_orb: OrbPlace::List, ..Appearance::default() }).unwrap();
+        let moved = parse(&saved).unwrap();
+        assert_eq!((moved.voice_orb, moved.reset_keeping_choices().voice_orb), (OrbPlace::List, OrbPlace::List));
+        assert_eq!(parse(br#"{"voice_orb":"ceiling"}"#).unwrap().voice_orb, OrbPlace::Side, "lugar que esta versão não conhece");
+    }
+
+    #[test]
     fn answer_buttons_are_prominent_unless_chosen_and_survive_reset() {
         let old: Appearance = serde_json::from_str(r#"{"navigation":"conversations"}"#).unwrap();
         assert_eq!(old.answer_buttons, AnswerButtons::Prominent);
@@ -1290,7 +1313,8 @@ mod tests {
     fn conversation_choices_default_like_the_web_and_survive_reset() {
         let a = Appearance::default();
         // A lista de tarefas é a exceção: no app do PC ela nasce ligada.
-        assert_eq!((a.tool_look, a.thinking_tools, a.table_chart), (ToolLook::Classic, ThinkingTools::Search, false));
+        assert_eq!((a.tool_look, a.thinking_tools, a.table_chart), (ToolLook::Steps, ThinkingTools::Search, false));
+        assert_eq!(parse(b"{}").unwrap().tool_look, ToolLook::Classic, "arquivo de antes do Etapas mantém o estilo");
         let custom = Appearance { tool_look: ToolLook::Chips, task_list: false, thinking_tools: ThinkingTools::All, table_chart: true, ..a };
         let reset = custom.reset_keeping_choices();
         assert_eq!((reset.tool_look, reset.task_list, reset.thinking_tools, reset.table_chart), (ToolLook::Chips, false, ThinkingTools::All, true));

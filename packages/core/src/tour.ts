@@ -151,6 +151,7 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'memory-habits', anchor: 'settings-memory-habits', need: 'none', screen: 'settings' },
   { id: 'memory-team', anchor: 'settings-memory-team', need: 'none', screen: 'settings' },
   { id: 'memory-first-prompt', anchor: 'settings-memory-first-prompt', need: 'none', screen: 'settings' },
+  { id: 'memory-each-message', anchor: 'settings-memory-each-message', need: 'none', screen: 'settings' },
   { id: 'memory-sync', anchor: 'settings-memory-sync', need: 'none', screen: 'settings' },
   { id: 'memory-semantic', anchor: 'settings-memory-semantic', need: 'none', screen: 'settings' },
   { id: 'private-memory', anchor: 'settings-private-memory', need: 'none', screen: 'settings' },
@@ -198,6 +199,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'new-folder', anchor: 'create-folder', need: 'none', screen: 'home' },
   // O botão do Assistente é só a marca, sem nome: a dica diz o que ele faz e o que o número conta.
   { id: 'assistant', anchor: 'home-assistant', need: 'none', screen: 'home' },
+  // A paleta é só um ícone no alto do Assistente: a dica diz o que ela muda e que segurar arrasta a peça. `settings`, sem passo de tour.
+  { id: 'assistant-look', anchor: 'assistant-look', need: 'none', screen: 'settings' },
   // O número de agente mora no seletor "Número" de WhatsApp: quem já usa o pessoal não o nota.
   { id: 'whatsapp-numbers', anchor: 'settings-whatsapp-numbers', need: 'none', screen: 'settings' },
   // A Bancada de agentes é mais uma linha em Configurações › Agentes: quem já passou por lá não a nota.
@@ -208,6 +211,11 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'bench-request', anchor: 'bench-request', need: 'none', screen: 'settings' },
   // O modo noite mora no ⋯ da inicial (no tablet, na lua da barra): ninguém procura ali o que faz as sessões seguirem sozinhas.
   { id: 'night', anchor: 'home-night', need: 'none', screen: 'home' },
+  // A escolha mora em Detalhes, dentro da folha da voz, que cobre o balão: a dica aponta o botão que a abre.
+  { id: 'voice-providers', anchor: 'home-voice', need: 'none', screen: 'home' },
+  // Só existe durante a chamada, na lista e na conversa. `settings`, sem passo de tour: senão a orbe diria ao tour que a pessoa está na
+  // tela de um passo quando não está.
+  { id: 'voice-orb', anchor: 'voice-orb', need: 'none', screen: 'settings' },
   // A linha do subagente parece só o andamento: a dica diz que tocar abre a conversa dele.
   { id: 'subagent-group', anchor: 'subagent-group', need: 'none', screen: 'chat' },
 ];

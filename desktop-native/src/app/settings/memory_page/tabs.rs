@@ -148,7 +148,7 @@ impl Hangar {
 mod tests {
     use super::super::{TARGET_DREAM, TARGET_EXPLORER, TARGET_SEARCH, TARGET_SUMMARY, TARGET_SYNC, news_place};
     use super::MemoryTab;
-    use crate::tour::anchors::{MEMORY_FIRST_PROMPT, MEMORY_SEMANTIC, MEMORY_SYNC, MEMORY_TEAM, PRIVATE_MEMORY};
+    use crate::tour::anchors::{MEMORY_EACH_MESSAGE, MEMORY_FIRST_PROMPT, MEMORY_SEMANTIC, MEMORY_SYNC, MEMORY_TEAM, PRIVATE_MEMORY};
 
     #[test]
     fn notes_come_first_and_open_first() {
@@ -167,6 +167,7 @@ mod tests {
         let tab = |anchor: &str| news_place(anchor).map(|target| target.map(MemoryTab::of_target));
         assert_eq!(tab(MEMORY_SEMANTIC), Some(Some(MemoryTab::Settings)));
         assert_eq!(tab(MEMORY_FIRST_PROMPT), Some(Some(MemoryTab::Settings)));
+        assert_eq!(tab(MEMORY_EACH_MESSAGE), Some(Some(MemoryTab::Settings)));
         assert_eq!(tab(MEMORY_SYNC), Some(Some(MemoryTab::Settings)));
         assert_eq!(tab(MEMORY_TEAM), Some(Some(MemoryTab::Notes)));
         // O interruptor do topo aparece em todas as abas.

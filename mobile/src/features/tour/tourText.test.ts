@@ -13,6 +13,11 @@ describe('texto da visão geral do celular', () => {
 });
 
 describe('texto das dicas do celular', () => {
+  it('a da aparência do Assistente aponta a paleta e fala de segurar a peça', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'assistant-look', anchor: 'assistant-look', need: 'none', screen: 'settings' });
+    expect(tourText('assistant-look')).toEqual({ title: m.mobile_tour_tip_assistant_look_title(), body: m.mobile_tour_tip_assistant_look_body() });
+  });
+
   it('a do toque longo no cabeçalho do grupo aponta o cabeçalho e fala da etiqueta', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'group-tag', anchor: 'group-header', need: 'none', screen: 'home' });
     expect(tourText('group-tag')).toEqual({ title: m.mobile_tour_tip_group_tag_title(), body: m.mobile_tour_tip_group_tag_body() });
@@ -179,6 +184,16 @@ describe('texto das dicas do celular', () => {
   it('a do limite das contas aponta o seletor do Comparar em Custos', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'costs-limit-compare', anchor: 'costs-limit-compare', need: 'none', screen: 'settings' });
     expect(tourText('costs-limit-compare')).toEqual({ title: m.native_tour_tip_costs_limit_title(), body: m.mobile_tour_tip_costs_limit_body() });
+  });
+
+  it('a de quem fala aponta o botão da voz na inicial', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'voice-providers', anchor: 'home-voice', need: 'none', screen: 'home' });
+    expect(tourText('voice-providers')).toEqual({ title: m.mobile_tour_tip_voice_providers_title(), body: m.mobile_tour_tip_voice_providers_body() });
+  });
+
+  it('a da orbe aponta a orbe da voz e fala do toque que abre a conversa', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'voice-orb', anchor: 'voice-orb', need: 'none', screen: 'settings' });
+    expect(tourText('voice-orb')).toEqual({ title: m.mobile_tour_tip_voice_orb_title(), body: m.mobile_tour_tip_voice_orb_body() });
   });
 
   it('a do subagente aponta o cartão dele na conversa e fala do toque que abre a conversa', () => {

@@ -211,12 +211,11 @@ struct Reader { generation: u64, enabled_at: i64, since: f64, prompts: Arc<Vec<S
 
 impl Reader {
     fn new(st: &MemoryState, memory: &settings::Settings, choice: &Choice) -> Self {
-        let prompts = st.host.scheduled_prompts().map(|tasks| tasks.iter().map(|prompt| prompt.trim().to_owned()).collect());
         Self {
             generation: memory.generation, enabled_at: choice.since,
             // Religar a Memória também recomeça: o que foi dito com ela desligada não é lido.
             since: (choice.since as f64).max(memory.capture_since as f64),
-            prompts: Arc::new(prompts.unwrap_or_default()),
+            prompts: Arc::new(scheduled_prompts(st)),
             prefixes: st.host.internal_prefixes(),
         }
     }
@@ -257,6 +256,22 @@ impl Reader {
             }))
         }).await
     }
+}
+
+/// Recado de outra sessão, pedido de quem abriu a filha, aviso do app, volta de loop e tarefa agendada (`prompts`) não são
+/// a pessoa falando.
+pub(super) fn not_typed(text: &str, prompts: &[String]) -> bool {
+    let scheduled = |p: &String| text.trim_start().strip_prefix(p.as_str())
+        .is_some_and(|rest| rest.trim().is_empty() || rest.trim_start().starts_with("[Hangar — execução oculta"));
+    let child = hangar_delegation::guidance::without_child_prefix(text) != text;
+    // O pedido montado com um aviso traz texto de fora, que não pode virar hábito do dono.
+    let notice = text.contains(hangar_scheduled_tasks::webhook::NOTICE_MARK);
+    child || notice || hangar_delegation::coord_marker::is_automatic_message(text) || text.starts_with("[loop ") || prompts.iter().any(scheduled)
+}
+
+/// Os textos das tarefas agendadas, como chegam à conversa.
+pub(super) fn scheduled_prompts(st: &MemoryState) -> Vec<String> {
+    st.host.scheduled_prompts().unwrap_or_default().iter().map(|prompt| prompt.trim().to_owned()).collect()
 }
 
 struct Reading {
@@ -306,13 +321,7 @@ impl Reading {
         if ts == self.cursor.ts { self.cursor.ids.push(event.id.clone()); }
         if event.kind == ChatKind::UserMsg && let Some(text) = event.text.as_deref() {
             if self.prefixes.iter().any(|p| text.trim_start().starts_with(p)) { self.internal = true; }
-            // Recado de outra sessão, pedido de quem abriu a filha, aviso do app, volta de loop e tarefa agendada não são a pessoa falando.
-            let scheduled = |p: &String| text.trim_start().strip_prefix(p.as_str())
-                .is_some_and(|rest| rest.trim().is_empty() || rest.trim_start().starts_with("[Hangar — execução oculta"));
-            let child = hangar_delegation::guidance::without_child_prefix(text) != text;
-            // O pedido montado com um aviso traz texto de fora, que não pode virar hábito do dono.
-            let notice = text.contains(hangar_scheduled_tasks::webhook::NOTICE_MARK);
-            if child || notice || hangar_delegation::coord_marker::is_automatic_message(text) || text.starts_with("[loop ") || self.prompts.iter().any(scheduled) { return; }
+            if not_typed(text, &self.prompts) { return; }
         }
         self.digest.observe(event);
     }

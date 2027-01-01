@@ -24,7 +24,7 @@ fn integration(id: &str, tool: &str, arguments: Value) -> RoundCall {
 }
 
 fn line(app: RoundStepApp, title: &str, detail: Option<&str>) -> RoundStep {
-    RoundStep { app, title: title.into(), detail: detail.map(str::to_owned) }
+    RoundStep { app, title: title.into(), detail: detail.map(str::to_owned), look_undo: None }
 }
 
 #[test]
@@ -47,6 +47,21 @@ fn a_quiet_round_reads_like_the_owner_would_say_it() {
         line(RoundStepApp::Slack, "Mensagens no Slack para você", Some("depois de 15/12 · e as que você mandou")),
         line(RoundStepApp::Gmail, "Caixa de entrada do Gmail", Some("principal, desde 15/12 · com remetentes excluídos")),
     ]);
+}
+
+/// As tools `assistant_*` não aparecem; a mudança de aparência, sim, com o Desfazer da última.
+#[test]
+fn the_look_the_round_changed_is_one_line_with_the_last_undo() {
+    let change = |undo: &str| call("assistant_look", json!({"look_undo": undo}));
+    let calls = [call("assistant_look", json!({"action": "get"})), call("assistant_look", json!({"action": "set", "accent": "#112233"}))];
+    assert_eq!(steps(&calls, &[]), Vec::new(), "ler ou ser recusada não muda nada");
+    let changed = RoundStep { look_undo: Some("2-b".into()), ..line(RoundStepApp::Hangar, "Mudou a aparência", None) };
+    assert_eq!(steps(&calls, &[change("1-a"), change("2-b")]), vec![changed.clone()]);
+
+    assert_eq!(serde_json::to_value(&changed).unwrap()["look_undo"], "2-b");
+    let plain = serde_json::to_value(line(RoundStepApp::Hangar, "Máquinas", None)).unwrap();
+    assert!(plain.get("look_undo").is_none(), "o app antigo não vê campo novo: {plain}");
+    assert_eq!(serde_json::from_value::<RoundStep>(plain).unwrap().look_undo, None);
 }
 
 #[test]

@@ -114,7 +114,7 @@ export default function Index() {
           <HealthIcon tour />
           <AssistantButton />
           <CompanyInvitesButton style={styles.icon} />
-          {activeId ? <LiveVoiceChatButton serverId={activeId} /> : null}
+          {activeId ? <LiveVoiceChatButton serverId={activeId} tourId="home-voice" /> : null}
           <MoreMenu onServers={() => setServersOpen(true)} />
           <Pressable onPress={() => router.push('/config' as never)} style={styles.icon} accessibilityRole="button" accessibilityLabel={m.config_modal_titulo()} hitSlop={4}>
             <Icon name="Settings" size={20} color={theme.tokens.text.secondary} />

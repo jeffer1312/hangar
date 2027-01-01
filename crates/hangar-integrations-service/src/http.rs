@@ -892,7 +892,6 @@ async fn invalidate_integration_runtime(state: &dyn Host, id: &str) {
     state.integrations().tools_cache.invalidate(id);
     state.integrations().oauth.cancel_pending_for(id);
     state.integrations().approvals.cancel_for_integration(id);
-    state.integrations().clear_voice_confirmations(id);
     state.integrations().clear_error(id);
     state.integrations().clear_cancel_warning(id);
 }
@@ -1080,7 +1079,6 @@ async fn patch_integration(state: &dyn Host, id: &str, request: Request) -> Resp
         state.integrations().tools_cache.invalidate(id);
         state.integrations().oauth.cancel_pending_for(id);
         state.integrations().approvals.cancel_for_integration(id);
-        state.integrations().clear_voice_confirmations(id);
     }
 
     // Troca de URL/destino limpa segredos remotos ANTES de gravar o novo destino em config.json,
@@ -1292,7 +1290,6 @@ async fn patch_integration(state: &dyn Host, id: &str, request: Request) -> Resp
     if should_invalidate {
         state.integrations().clients.invalidate(id).await;
         state.integrations().tools_cache.invalidate(id);
-        state.integrations().clear_voice_confirmations(id);
     }
     if destination_changed {
         state.integrations().oauth.cancel_pending_for(id);

@@ -14,6 +14,7 @@ pub(crate) mod news;
 mod preview;
 mod send;
 pub(in crate::app) mod stage;
+pub(in crate::app) use decide::{arch, slots};
 pub(in crate::app) use send::{Shown as SendShown, link_row};
 
 /// De quanto em quanto tempo a escolha é levada às máquinas que ainda não a têm.

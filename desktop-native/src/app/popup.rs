@@ -283,7 +283,8 @@ impl Hangar {
     /// As peças de dentro do painel suspenso aberto que podem ter balão de dica; `None` sem painel aberto.
     pub(super) fn popup_tip_anchors(&self) -> Option<&'static [&'static str]> {
         self.floating().map(|floating| match floating { Floating::Health => crate::tour::anchors::HEALTH_POPOVER,
-            Floating::Usage => crate::tour::anchors::USAGE_CARD, Floating::Context => crate::tour::anchors::RING_CARD, _ => &[] })
+            Floating::Usage => crate::tour::anchors::USAGE_CARD, Floating::Context => crate::tour::anchors::RING_CARD,
+            Floating::Voice => crate::tour::anchors::VOICE_CARD, _ => &[] })
     }
 
     /// Fecha o painel aberto sobre o compositor; diz se havia um.
@@ -335,6 +336,8 @@ impl Hangar {
         let night = matches!(shown, Floating::Night);
         let own_width = night || matches!(shown, Floating::Suggestion | Floating::MentionPeek(_));
         let viewport = window.viewport_size().height;
+        // Os menus com palco têm a largura e o canto do desenho deles.
+        let staged = matches!(shown, Floating::NewChat(super::create::Menu::Machine | super::create::Menu::Folder | super::create::Menu::Account | super::create::Menu::Branch));
         let (anchor, align, narrow, content) = match shown {
             Floating::WorktreeCleanup => ("topbar-worktree-cleanup".to_owned(), Align::End, true, self.render_worktree_cleanup_panel(cx)),
             Floating::Controls(open) => (open.anchor(), Align::End, true, self.render_ctl_panel_for(open, window, cx)),
@@ -360,7 +363,11 @@ impl Hangar {
                 if appearance::get().navigation == appearance::Navigation::BottomTabs { placement = Placement::Top; }
                 (crate::tour::anchors::MUSIC.to_owned(), Align::Start, true, self.render_music_card(true, cx))
             }
-            Floating::Voice => ("topbar-voice".to_owned(), Align::End, true, Some(self.render_voice_panel(window, cx))),
+            Floating::Voice => {
+                let (anchor, side) = self.voice_panel_anchor();
+                placement = side;
+                (anchor.to_owned(), Align::End, true, Some(self.render_voice_panel(window, cx)))
+            }
             Floating::Suggestion => {
                 let anchor = self.assistant.suggest.menu.as_ref().map(|m| m.anchor.clone())?;
                 if vertical_room(anchor_bounds(&anchor), viewport, false).0 { placement = Placement::Top; }
@@ -387,7 +394,9 @@ impl Hangar {
         let trigger = anchor_bounds(&anchor)?;
         // O seletor de modelos tem trilho, lista e coluna de raciocínio lado a lado: mais largo que os outros.
         let picker = anchor == "ctl-model" || anchor == "new-chat-model";
-        let surface = if night { chrome::popover_rounded(div().child(content?), 20.) } else { chrome::popover(content?, narrow && !card && !picker && !health_wide && anchor != "machines-tray-toggle") };
+        let surface = if night { chrome::popover_rounded(div().child(content?), 20.) }
+            else if staged { chrome::popover_rounded(div().w(px(super::create::MENU_WIDTH)).max_w(window.viewport_size().width - px(16.)).child(content?), super::create::MENU_RADIUS) }
+            else { chrome::popover(content?, narrow && !card && !picker && !health_wide && anchor != "machines-tray-toggle") };
         // O de contas acomoda o selo do harness, o email inteiro e a barra com reset curto na mesma linha.
         let surface = if own_width { surface }
             else if card { div().w(px(540.)).max_w(window.viewport_size().width - px(16.)).child(surface).into_any_element() }
