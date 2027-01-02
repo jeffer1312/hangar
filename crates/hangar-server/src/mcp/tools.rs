@@ -1023,7 +1023,7 @@ pub(crate) fn unconfirmed(status: u16, value: &Value) -> bool {
     status == 409 && value["detail"]["code"] == "erro_sem_confirmacao_resposta"
 }
 
-fn answer_outcome(status: u16, value: Value) -> Outcome {
+pub(super) fn answer_outcome(status: u16, value: Value) -> Outcome {
     if (200..300).contains(&status) { return Ok(dict(value)); }
     if unconfirmed(status, &value) { return Ok(dict(answer_unconfirmed())); }
     Err(coded(status, &value))
@@ -1048,7 +1048,7 @@ fn not_born_yet(status: u16, value: &Value) -> bool {
 
 /// Uma página da resposta final, contada em `char`; `offset` além do fim volta página vazia. `key` é a identidade da
 /// resposta: a página seguinte pedida com ela não junta o pedaço de outra.
-fn answer_page(text: &str, offset: usize, key: &str) -> Value {
+pub(super) fn answer_page(text: &str, offset: usize, key: &str) -> Value {
     let total = text.chars().count();
     let page: String = text.chars().skip(offset).take(link_return::MAX_CHARS).collect();
     let end = offset.saturating_add(link_return::MAX_CHARS);
@@ -1367,7 +1367,7 @@ impl Tools {
     async fn memory(&self, headers: &HeaderMap, name: &str, mut raw: JsonObject) -> Outcome {
         let session = raw.remove("sessao");
         let state = self.st.memory_state();
-        if !matches!(self.resolve(headers).await, Ok((_, Origin::Voice))) {
+        if !matches!(self.resolve(headers).await, Ok((_, Origin::Voice | Origin::App))) {
             return crate::memory::tool(state, headers, name, raw).await.map(dict);
         }
         let session = session.as_ref().and_then(Value::as_str).unwrap_or_default();
@@ -1388,7 +1388,7 @@ impl Tools {
 
     /// `caller`: a sessão que chamou a tool. Vai no `user-agent`, que o diário grava como `cliente`:
     /// sem ele, fechar ou mandar pelo MCP fica igual a um clique do dono.
-    async fn route_from(&self, caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+    pub(super) async fn route_from(&self, caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
         self.route_marked(caller, method, path, body, false).await
     }
 
@@ -1470,6 +1470,9 @@ impl Tools {
         let (name, origin) = self.resolve(headers).await?;
         if origin == Origin::Voice {
             return Ok(dict(json!({"name": name, "origem": origin.as_str(), "kind": "voice", "label": "assistente de voz do Hangar"})));
+        }
+        if origin == Origin::App {
+            return Ok(dict(json!({"name": name, "origem": origin.as_str(), "kind": "app", "label": "app de fora conectado ao Hangar"})));
         }
         if origin == Origin::Assistant {
             return Ok(dict(json!({"name": name, "origem": origin.as_str(), "kind": "assistant", "label": "Assistente do Hangar"})));
@@ -1858,6 +1861,8 @@ impl Tools {
             if let Value::Object(fields) = resp { out.extend(fields); }
             dict(Value::Object(out))
         };
+        let (app_server, app) = a.alvo.split_once("::").map_or((None, a.alvo.as_str()), |(server, name)| (Some(server), name));
+        if hangar_outside_apps::Service::is_address(app) { return self.note_to_app(&me, app_server, app, &texto).await; }
         let Some((server_id, session)) = a.alvo.split_once("::") else {
             let body = json!({"text": format!("[de: {me}] {texto}"), "steer": true});
             return self.send_here(&me, &a.alvo, body, a.notice).await.map(with_target);
@@ -1907,6 +1912,47 @@ impl Tools {
                 }
                 Err(text)
             }
+        }
+    }
+
+    /// Recado a um app de fora: ninguém o acorda, ele lê quando se conectar. Sem máquina no endereço e sem o app aqui, vale o da
+    /// principal, que é onde os apps se conectam.
+    async fn note_to_app(&self, me: &str, server: Option<&str>, address: &str, text: &str) -> Outcome {
+        guest_stays_here()?;
+        let apps = self.st.outside_apps.clone();
+        let own = self.st.current_server_id();
+        let here = apps.addressed(address, crate::outside_apps::device_active(&self.st));
+        let server = match server {
+            Some(server) => match self.resolve_peer_target(server).await? { PeerTarget::Local => None, PeerTarget::Remote(id) => Some(id) },
+            None if here.is_some() => None,
+            None => {
+                let home = self.home();
+                let choice = tokio::task::spawn_blocking(move || hangar_main_machine::load_choice(&home)).await.map_err(std::io::Error::other).flatten()
+                    .map_err(|error| format!("outside_app_unknown: não li qual é a máquina principal ({:?})", error.kind()))?;
+                choice.map(|choice| choice.main).filter(|main| !main.is_empty() && *main != own)
+            }
+        };
+        let unknown = |known: Vec<String>| format!("outside_app_unknown: '{address}' não está conectado; conectados: {}", if known.is_empty() { "nenhum".into() } else { known.join(", ") });
+        let kept = |name: &str| dict(json!({"alvo": address, "delivered": false, "note": format!("recado guardado: {name} lê quando se conectar ao Hangar")}));
+        if let Some(server) = server {
+            let listed = self.st.peers.call(&server, reqwest::Method::GET, "/api/outside-apps", None).await.map_err(|error| peer_failed(&error, &server))?.unwrap_or_default();
+            let listed = listed["apps"].as_array().cloned().unwrap_or_default();
+            let Some(app) = listed.iter().find(|app| app["address"].as_str().is_some_and(|known| known.eq_ignore_ascii_case(address.trim()))) else {
+                return Err(unknown(listed.iter().filter_map(|app| app["address"].as_str().map(str::to_owned)).collect()));
+            };
+            let from = if own.is_empty() { me.to_owned() } else { format!("{own}::{me}") };
+            let path = format!("/api/outside-apps/{}/notes", segment(app["id"].as_str().unwrap_or_default()));
+            self.st.peers.call(&server, reqwest::Method::POST, &path, Some(&json!({"text": text, "from": from}))).await.map_err(|error| peer_failed(&error, &server))?;
+            return Ok(kept(app["name"].as_str().unwrap_or(address)));
+        }
+        let Some((id, name)) = here else { return Err(unknown(apps.addresses(crate::outside_apps::device_active(&self.st)))) };
+        let (text, from) = (text.to_owned(), me.to_owned());
+        let left = tokio::task::spawn_blocking(move || apps.leave_note(&id, &text, Some(&from))).await.map_err(|_| "outside_apps_write_failed: recado não gravado")?;
+        match left {
+            Ok(_) => Ok(kept(&name)),
+            Err(hangar_outside_apps::Refusal::Empty) => Err("recado vazio".into()),
+            Err(hangar_outside_apps::Refusal::TooLong) => Err("recado grande demais para a caixa do app (até 4000 caracteres)".into()),
+            Err(error) => Err(format!("outside_apps_write_failed: recado não gravado ({error:?})")),
         }
     }
 
@@ -2327,30 +2373,8 @@ impl Tools {
                         let path = format!("/api/sessions/{}/linked-child-answer", segment(&name));
                         let peers = self.st.peers.with_message_source(MessageContext::current().wire_source());
                         crate::groups::notice_hold::wrote_to(&format!("{server}::{name}"));
-                        return match peers.call_unsent(&server, reqwest::Method::POST, &path, Some(&body)).await {
-                            Ok(answer) => Ok(dict(answer.unwrap_or_else(|| json!({})))),
-                            Err((crate::groups::peers::PeerError::Refused { status, detail }, _)) => {
-                                let wrapped = json!({"detail": detail});
-                                if unconfirmed(status, &wrapped) {
-                                    Ok(dict(answer_unconfirmed()))
-                                } else {
-                                    let sent = detail["params"]["maybe_sent"]
-                                        .as_bool()
-                                        .unwrap_or_else(|| link_return::answer_maybe_sent(status, &wrapped));
-                                    let erro = remote_child_error(&crate::groups::peers::PeerError::Refused { status, detail }, &server);
-                                    if sent {
-                                        Err(format!("{erro} — a resposta pode ter chegado em '{server}'; confira com `child_status` antes de tentar de novo"))
-                                    } else {
-                                        Err(erro)
-                                    }
-                                }
-                            }
-                            Err((error, true)) => Err(remote_child_error(&error, &server)),
-                            Err((error, false)) => Err(format!(
-                                "child_answer_failed: {} — a resposta pode ter chegado em '{server}'; confira com `child_status` antes de tentar de novo",
-                                peer_failed(&error, &server)
-                            )),
-                        };
+                        let sent = peers.call_unsent(&server, reqwest::Method::POST, &path, Some(&body)).await;
+                        return remote_answer_outcome(sent, &server, "child_status");
                     }
                 }
             }
@@ -2408,6 +2432,17 @@ impl Tools {
     /// O tipo da interação pelo mesmo vínculo que a rota confere; vínculo ilegível ou ID fora da loja é `None`.
     async fn interaction_kind(&self, alvo: &str, id: &str) -> Option<InteractionKind> {
         interaction_kind_for(&self.st, alvo, id).await
+    }
+
+    /// O estado de uma sessão desta máquina e a resposta final dela, sem exigir ligação: para quem age como o dono.
+    pub(super) async fn final_answer(&self, alvo: &str, offset: usize, answer_key: Option<&str>) -> Result<Value, String> {
+        let name = alvo.to_owned();
+        local_child_status(&self.st, alvo, offset, answer_key, |listed| async move {
+            collect_child_events(&name, listed, |limit| {
+                let path = format!("/api/sessions/{}/history?limit={limit}&no_reopen=1", segment(&name));
+                async move { Ok(self.route(Method::GET, &path, None).await) }
+            }).await
+        }).await
     }
 
     /// O fim do histórico até o último pedido, pulando o continue sozinho como o retorno. Rota com erro ou corpo torto é erro, nunca página vazia.
@@ -4206,6 +4241,24 @@ pub(super) fn remote_child_error(error: &crate::groups::peers::PeerError, server
         return format!("{server} está numa versão do Hangar sem suporte remoto para filha ligada; atualize o Hangar lá");
     }
     peer_failed(error, server)
+}
+
+/// O que virou a resposta mandada a uma pergunta de outra máquina. `check`: a tool que mostra se ela chegou.
+pub(super) fn remote_answer_outcome(sent: Result<Option<Value>, (crate::groups::peers::PeerError, bool)>, server: &str, check: &str) -> Outcome {
+    use crate::groups::peers::PeerError;
+    let unsure = |error: String| format!("{error} — a resposta pode ter chegado em '{server}'; confira com `{check}` antes de tentar de novo");
+    match sent {
+        Ok(answer) => Ok(dict(answer.unwrap_or_else(|| json!({})))),
+        Err((PeerError::Refused { status, detail }, _)) => {
+            let wrapped = json!({"detail": detail});
+            if unconfirmed(status, &wrapped) { return Ok(dict(answer_unconfirmed())); }
+            let sent = detail["params"]["maybe_sent"].as_bool().unwrap_or_else(|| link_return::answer_maybe_sent(status, &wrapped));
+            let error = remote_child_error(&PeerError::Refused { status, detail }, server);
+            Err(if sent { unsure(error) } else { error })
+        }
+        Err((error, true)) => Err(remote_child_error(&error, server)),
+        Err((error, false)) => Err(unsure(format!("child_answer_failed: {}", peer_failed(&error, server)))),
+    }
 }
 
 /// O tipo da interação aberta na sessão `alvo`, reutilizado tanto pelo MCP local quanto por `linked-child-answer`.

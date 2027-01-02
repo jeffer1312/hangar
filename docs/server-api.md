@@ -131,6 +131,23 @@ aparelho leva 403 `connect_owner_secret_refused`, também pelo Connect; pedido e
 antigo, 409 `erro_interacao_desatualizada`; chave não gravada, 503 `own_assistant_key_failed`, com o pedido ainda aberto. Revogar:
 `DELETE /api/connect/devices/{device_id}`.
 
+**Apps de fora (somente o dono; aparelho aprovado também):** `GET /api/outside-apps` devolve `{rev, address, fault, window, requests, apps}`; com
+`?since=<rev>` espera até 8 s por um `rev` diferente. `address` é o endereço do MCP (`https://<máquina>.<conta>.hangar.dev.br/mcp/apps`), nulo sem o Connect.
+`POST /api/outside-apps/window` com `{app, id}` (`id` sorteado por quem abre; `app`: `muse`, `chatgpt`, `claude`, `grok`, `other`) abre por 15 min a espera por um pedido, e `DELETE …/window/{id}` a fecha só se for a dela (id já fechado não abre mais: 409 `outside_app_window_closed`); sem Connect, 409
+`outside_apps_need_connect`. `window` traz `{id, kind, stage, expires_at, app_id?}`, com `stage` em `waiting`, `found`, `linking`, `linked` ou `declined`. Cada item de `requests` é
+`{id, code, name, returns_to}` e se responde em `POST /api/outside-apps/requests/{id}` com `{decision: "allow"|"decline"}`. Cada app é `{id, kind, name, address, last_seen, last_deed,
+notes, opened}`; `opened` lista as sessões que ele abriu, `{session, at, state, delivered}`, com `state` em `working`, `asking`, `done`, `closed`, `elsewhere` ou `unknown`.
+`GET /api/outside-apps/{id}/history?before=<id>` traz o que o app fez, da mais nova à mais velha, 30 por página: `{items: [{id, at, app, action, target?, ok}], more}`. `target` é a sessão, o
+título da nota ou a integração, nunca o texto da mensagem; `action: "paused"` é o teto de pedidos (120 chamadas e 30 escritas por minuto, 20 sessões por hora), que o app recebe como
+`outside_app_paused`. A mesma leitura repetida em 10 min é uma linha só. Guarda 30 dias.
+`DELETE /api/outside-apps/{id}` corta o acesso na hora. `POST /api/outside-apps/{id}/notes` com `{text, from?}` deixa um recado (até 4000 caracteres), e `DELETE …/notes/{note}` o apaga. Não achou:
+404 `outside_app_unknown`; arquivo ilegível ou não gravado: 503 `outside_apps_write_failed`.
+
+**A porta dos apps de fora** só existe na entrada do Connect: `/mcp/apps` (MCP streamable HTTP, sem sessão guardada) com `Authorization: Bearer <acesso do app>`. Sem ele, 401 com
+`WWW-Authenticate` apontando `/.well-known/oauth-protected-resource/mcp/apps`. O login é OAuth 2.1 com PKCE S256 e cliente público: `/.well-known/oauth-authorization-server`,
+`POST /mcp/apps/register` (RFC 7591), `GET /mcp/apps/authorize` (página com o código de quatro números) e `POST /mcp/apps/token` (`authorization_code`, `refresh_token`). O acesso vale 24 h e
+a renovação troca a cada uso; a anterior vale até a nova ser usada.
+
 **Cauda sem a saída das ferramentas:** `GET /api/sessions/{name}/history?limit=N&lite=1` devolve os mesmos eventos, com os mesmos ids, ordem e cursor, sem os textos
 acima de 512 bytes das chamadas antigas. O evento que perdeu texto leva `lite` (`{"result_lines"?}`); no resultado, `result` vem nulo e `result_lines` conta as linhas
 dele. Vão inteiros: as 8 últimas chamadas, erro, chamada sem resultado, ferramenta com cartão próprio (`SHOWN_WHOLE`, em `work_summary.rs`), caminho, comando, `patch` e a

@@ -17,12 +17,14 @@ import Bell from 'lucide-react-native/icons/bell';
 import Blocks from 'lucide-react-native/icons/blocks';
 import BookMarked from 'lucide-react-native/icons/book-marked';
 import BookOpen from 'lucide-react-native/icons/book-open';
+import Bookmark from 'lucide-react-native/icons/bookmark';
 import Bot from 'lucide-react-native/icons/bot';
 import Box from 'lucide-react-native/icons/box';
 import Boxes from 'lucide-react-native/icons/boxes';
 import Brain from 'lucide-react-native/icons/brain';
 import Briefcase from 'lucide-react-native/icons/briefcase';
 import Building2 from 'lucide-react-native/icons/building-2';
+import Calendar from 'lucide-react-native/icons/calendar';
 import CalendarClock from 'lucide-react-native/icons/calendar-clock';
 import Camera from 'lucide-react-native/icons/camera';
 import ChartColumn from 'lucide-react-native/icons/chart-column';
@@ -248,12 +250,14 @@ export const LUCIDE_ICONS = {
   Blocks,
   BookMarked,
   BookOpen,
+  Bookmark,
   Bot,
   Box,
   Boxes,
   Brain,
   Briefcase,
   Building2,
+  Calendar,
   CalendarClock,
   Camera,
   ChartColumn,

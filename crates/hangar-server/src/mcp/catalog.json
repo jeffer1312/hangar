@@ -68,7 +68,7 @@
  },
  {
   "name": "send",
-  "description": "Envia recado 1:1 para outra sessão (`alvo` aceita `servidor::sessao`). O texto vira prompt pago no destino: envie apenas a informação ou pedido, direto e sem saudação. `notice: true` = só aviso, sem nada a fazer (\"mesclei\", \"build verde\"): não acorda a sessão, chega junto da próxima mensagem dela. Pergunta, pedido, falha ou marco que ela espera: sem `notice`.",
+  "description": "Envia recado 1:1 para outra sessão (`alvo` aceita `servidor::sessao` e `app:<nome>`, app de fora conectado). O texto vira prompt pago no destino: envie apenas a informação ou pedido, direto e sem saudação. `notice: true` = só aviso, sem nada a fazer (\"mesclei\", \"build verde\"): não acorda a sessão, chega junto da próxima mensagem dela. Pergunta, pedido, falha ou marco que ela espera: sem `notice`.",
   "inputSchema": {
    "properties": {
     "alvo": {
