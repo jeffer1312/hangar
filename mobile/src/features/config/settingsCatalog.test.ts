@@ -74,6 +74,13 @@ describe('settingsCatalog', () => {
     expect(first.hint?.()).toBe(m.mobile_project_folders_hint());
   });
 
+  it('Comandos pesados vem logo depois de Servidores e vale para todas as máquinas do dono', () => {
+    const machines = groupPages('machines', availablePages(true, true));
+    const at = machines.findIndex((p) => p.page === 'servers');
+    expect(machines[at + 1]).toMatchObject({ page: 'heavy_commands', route: '/config/heavy-commands', scope: 'own_machines' });
+    expect(searchSettings(m.heavy_role_sandbox(), availablePages(true, true)).some((h) => h.destination.page === 'heavy_commands')).toBe(true);
+  });
+
   it('devolve o grupo Sistema como fallback para Sobre', () => {
     expect(groupOfPage('about')).toBe('system');
     expect(groupOfPage('memory')).toBe('agents');

@@ -52,7 +52,7 @@ pub(super) enum PageScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     General, Appearance, Sessions, Assistant, Beta, Updates, Manual, Diary, About,
-    Servers, Guests, Connect, Webhooks, Company, Devices, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, ProjectFolders, Worktrees, Placement, Advanced, Bench,
+    Servers, HeavyCommands, Guests, Connect, Webhooks, Company, Devices, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, ProjectFolders, Worktrees, Placement, Advanced, Bench,
 }
 
 impl Page {
@@ -60,7 +60,7 @@ impl Page {
     // O Assistente e a Memória também: o interruptor de cada um vale para todas as máquinas.
     const DEVICE: [Page; 9] = [Page::General, Page::Appearance, Page::Sessions, Page::Assistant, Page::Memory, Page::Beta, Page::Updates, Page::Manual, Page::About];
     // O diário é do servidor escolhido no seletor ("O registro de uso de <servidor>"), não do aparelho.
-    const SERVER: [Page; 30] = [Page::Diary, Page::Servers, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
+    const SERVER: [Page; 31] = [Page::Diary, Page::Servers, Page::HeavyCommands, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
         Page::Voice, Page::Jev, Page::Bench, Page::Windows, Page::Notifications, Page::Shortcuts, Page::ProjectFolders, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
 
     /// Onde a configuração faz efeito: só neste computador, em todas as máquinas ou no servidor ativo.
@@ -83,7 +83,7 @@ impl Page {
     pub(super) fn key(self) -> &'static str {
         match self {
             Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Assistant => "assistant", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
-            Page::Servers => "servers", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
+            Page::Servers => "servers", Page::HeavyCommands => "heavy_commands", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
             Page::Harnesses => "harnesses", Page::Voice => "voice", Page::Jev => "jev", Page::Windows => "windows", Page::Notifications => "notifications",
             Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::ProjectFolders => "project_folders", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced", Page::Bench => "bench",
         }
@@ -107,7 +107,7 @@ impl Page {
             Page::Assistant | Page::Orchestration | Page::Harnesses | Page::Voice | Page::Jev | Page::Bench => SealArea::Violet,
             Page::Memory | Page::Diary => SealArea::Teal,
             Page::Webhooks | Page::Plugins | Page::ResourceCatalog | Page::Integrations => SealArea::Amber,
-            Page::Updates | Page::Servers | Page::Guests | Page::Connect | Page::Company | Page::Devices => SealArea::Blue,
+            Page::Updates | Page::Servers | Page::HeavyCommands | Page::Guests | Page::Connect | Page::Company | Page::Devices => SealArea::Blue,
             Page::Appearance | Page::ApiKeys | Page::Vault | Page::Notifications => SealArea::Rose,
             Page::Accounts | Page::LimitSwitch | Page::Status | Page::WhatsApp => SealArea::Green,
             Page::ProjectFolders | Page::Sessions | Page::Scheduled | Page::Windows | Page::Shortcuts | Page::Attachments | Page::Worktrees | Page::Placement => SealArea::Sky,
@@ -121,7 +121,7 @@ impl Page {
             Page::Integrations => Glyph::Asset(crate::GLYPH_INTEGRATIONS), Page::About => Glyph::Asset(crate::HANGAR_MARK),
             Page::General => Glyph::Icon(IconName::Settings), Page::Appearance => Glyph::Icon(IconName::Palette), Page::Sessions => Glyph::Icon(IconName::MessagesSquare),
             Page::Beta => Glyph::Icon(IconName::FlaskConical), Page::Updates => Glyph::Icon(IconName::CircleArrowDown), Page::Manual => Glyph::Icon(IconName::BookOpen),
-            Page::Diary => Glyph::Icon(IconName::NotebookPen), Page::Servers => Glyph::Icon(IconName::Server),
+            Page::Diary => Glyph::Icon(IconName::NotebookPen), Page::Servers => Glyph::Icon(IconName::Server), Page::HeavyCommands => Glyph::Icon(IconName::Terminal),
             Page::Guests => Glyph::Icon(IconName::Users), Page::Connect => Glyph::Icon(IconName::RadioTower), Page::Webhooks => Glyph::Icon(IconName::Webhook),
             Page::Company => Glyph::Icon(IconName::Building2), Page::Devices => Glyph::Icon(IconName::Smartphone),
             Page::Accounts => Glyph::Icon(IconName::UserRound), Page::LimitSwitch => Glyph::Icon(IconName::Repeat), Page::Status => Glyph::Icon(IconName::Activity),
@@ -146,6 +146,7 @@ impl Page {
             Page::ApiKeys => tr_shared("api_keys_title", &[]),
             Page::Jev => tr_shared("jev_title", &[]),
             Page::Status => tr("status_title"),
+            Page::HeavyCommands => tr_shared("heavy_title", &[]),
             Page::Guests => tr_shared("convidados_titulo", &[]),
             Page::Integrations => tr_shared("integrations_title", &[]),
             Page::LimitSwitch => tr_shared("settings_limit_switch", &[]),
@@ -207,6 +208,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     (Page::Servers, &[("machines_others", None), ("machines_id", Some("machines_id_legend")),
         ("server_term_origins", Some("server_term_origins_help")), ("machines_sign_out_title", None), ("machines_reconnect", None),
         ("machines_search_tailscale", Some("machines_search_tailscale_help"))]),
+    (Page::HeavyCommands, &[("heavy_role_help", Some("heavy_role_help_desc")), ("heavy_role_sandbox", Some("heavy_role_sandbox_desc"))]),
     (Page::Guests, &[("convidados_adicionar", Some("guests_connect_description")), ("convidados_ve_minhas", None),
         ("guests_legacy_title", Some("guests_legacy_bring"))]),
     (Page::Connect, &[("connect_computers_title", Some("connect_computers_subtitle")), ("connect_phones_title", Some("connect_phones_help")),
@@ -888,6 +890,7 @@ impl Hangar {
         if left(Page::Guests) { self.guests_page_left(window, cx); }
         if left(Page::Connect) { self.connect_page_left(window, cx); }
         if left(Page::Shortcuts) { self.shortcuts_page_left(window, cx); }
+        if left(Page::HeavyCommands) { self.heavy_commands_left(); }
         if left(Page::Webhooks) { self.webhooks_page_left(); }
         if left(Page::Status) { self.status_left(); }
         if left(Page::WhatsApp) { self.whatsapp_page_left(); }
@@ -1449,6 +1452,7 @@ impl Hangar {
             Page::Harnesses => self.render_harness(cx),
             Page::Voice | Page::Jev | Page::Notifications | Page::Attachments | Page::Advanced => self.render_server_page(page, f32::from(window.viewport_size().width), cx),
             Page::Servers => self.render_machines(window.viewport_size().width, cx),
+            Page::HeavyCommands => self.render_heavy_commands(window, cx),
             Page::Guests => self.render_guests_page(cx),
             Page::Connect => self.render_connect(window, cx),
             Page::Webhooks => self.render_webhooks(window, cx),
@@ -1467,8 +1471,10 @@ impl Hangar {
         };
         let open_top = matches!(width, PageWidth::Full);
         let SettingsPage { header, body, footer, sidebar, aside, over } = view;
-        let scope_badge = self.render_page_scope_badge(page, &server_scope);
-        let server_bar = (page.scope() == PageScope::Server).then(|| self.render_page_server_bar(&server_scope, cx.entity().downgrade(), cx)).flatten();
+        // Comandos pesados mostra todas as máquinas juntas: não há servidor a escolher nela.
+        let one_server = page != Page::HeavyCommands;
+        let scope_badge = self.render_page_scope_badge(page, &server_scope).filter(|_| one_server);
+        let server_bar = (one_server && page.scope() == PageScope::Server).then(|| self.render_page_server_bar(&server_scope, cx.entity().downgrade(), cx)).flatten();
         // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
         // Páginas sem `PageHeader` (`Assistente`, `Memória`, `Integrações`) posicionam o selo/faixa dentro do próprio topo.
         let header = header.map(|header| {
@@ -1558,6 +1564,8 @@ impl Hangar {
         let target = (self.settings == Some(Page::Appearance)).then(|| self.settings_ui.appearance_section.target.clone());
         el.relative().when(hit, |el| el.bg(theme::accent_dim())).child(reveal_marked(self.settings_ui.scroll.clone(), self.settings_ui.reveal.clone(), target))
     }
+
+    pub(super) fn clear_settings_hit(&mut self) { self.settings_ui.hit = None; }
 
     /// O destaque da busca para o que mora no cabeçalho fixo: não há o que rolar até ela; o corpo volta ao topo, onde a página
     /// começa logo abaixo dela.
@@ -2209,6 +2217,14 @@ mod tests {
         assert!(super::Page::sections().any(|page| page == super::Page::Guests), "Convidados fora da navegação");
         let (_, rows) = super::PAGE_ROWS.iter().find(|(page, _)| *page == super::Page::Guests).expect("Convidados na busca");
         assert!(rows.iter().any(|(row, _)| *row == "convidados_adicionar"));
+    }
+
+    #[test]
+    fn heavy_commands_is_found_by_the_search() {
+        use super::{Page, find};
+        crate::i18n::english_in_this_thread(false);
+        assert!(find("comandos pesados").iter().any(|hit| hit.page == Page::HeavyCommands && hit.row.is_none()));
+        assert!(find("so para executar").iter().any(|hit| hit.page == Page::HeavyCommands && hit.row == Some("heavy_role_sandbox")));
     }
 
     #[test]

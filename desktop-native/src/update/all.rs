@@ -645,6 +645,12 @@ impl Updater {
         machines
     }
 
+    /// O Atualizar do topo cuida deste servidor: é o desta máquina, ou uma das máquinas da lista.
+    pub fn covers(&self, identity: &str) -> bool {
+        self.local.as_ref().is_some_and(|api| api.identity() == identity)
+            || self.update_all_count() >= 2 && self.all_servers.iter().any(|s| crate::app::server_norm(&s.address) == crate::app::server_norm(identity))
+    }
+
     pub(crate) fn refresh_machine_updates(&mut self, cx: &mut Context<Self>) {
         // Ocupado, a consulta espera: o observador de `update::start` a roda quando o atualizador fica ocioso.
         if self.busy() { self.survey.pending = true; return; }
