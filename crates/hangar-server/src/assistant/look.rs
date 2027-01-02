@@ -61,7 +61,11 @@ impl Feed {
 
 /// `rest`: o caminho depois de `/api/assistant/look`.
 pub(super) async fn handle(st: &Arc<AppState>, rest: &str, req: Request) -> Response {
-    route(LookStore::new(&st.hangar_dir), rest, req).await.unwrap_or_else(|error| failure(&error))
+    let answer = match rest.strip_prefix("/drawing").filter(|rest| rest.is_empty() || rest.starts_with('/')) {
+        Some(rest) => super::drawing::route(st, rest, req).await,
+        None => route(LookStore::new(&st.hangar_dir), rest, req).await,
+    };
+    answer.unwrap_or_else(|error| failure(&error))
 }
 
 async fn route(store: LookStore, rest: &str, req: Request) -> Result<Response, Error> {
@@ -106,6 +110,10 @@ async fn route(store: LookStore, rest: &str, req: Request) -> Result<Response, E
             let bytes = image_body(req).await?;
             json!({"file": run(store, move |store| store.add_image(bytes)).await?})
         }
+        ("POST", ["characters"]) => {
+            let bytes = image_body(req).await?;
+            json!({"file": run(store, move |store| store.add_character(&bytes)).await?})
+        }
         ("DELETE", ["images", name]) => {
             let name = image_name(name)?;
             json!(run(store, move |store| store.delete_image(&name)).await?)
@@ -131,7 +139,7 @@ async fn run<T: Send + 'static>(
     super::blocking(move || work(&store).map_err(refusal)).await
 }
 
-fn refusal(error: LookError) -> Error {
+pub(super) fn refusal(error: LookError) -> Error {
     let (status, code) = match &error {
         LookError::Invalid(_) => (409, "look_invalid"),
         LookError::Changed => (409, "look_changed"),
@@ -254,7 +262,7 @@ pub(crate) async fn personality(hangar_dir: &Path) -> Option<String> {
     manner.filter(|manner| !manner.is_empty()).map(|manner| format!("{MANNER}\n{manner}"))
 }
 
-async fn image_body(req: Request) -> Result<Vec<u8>, Error> {
+pub(super) async fn image_body(req: Request) -> Result<Vec<u8>, Error> {
     if crate::http_body_limit::precheck_with_limit(req.headers(), MAX_IMAGE_BYTES).is_some() {
         crate::routes::drain(req.into_body());
         return Err(refusal(LookError::ImageTooLarge));

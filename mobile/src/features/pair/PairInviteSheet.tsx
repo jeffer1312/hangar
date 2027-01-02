@@ -128,7 +128,7 @@ export function PairInviteSheet({ target, onClose }: { target: PairTarget | null
         ) : (
           <>
             <Text style={[styles.secao, { color: theme.tokens.text.secondary }]}>{m.pair_level_title()}</Text>
-            <LevelChoice level={level} onChange={setLevel} opens={target ? [target.name, ...target.members] : []} disabled={orgSentActive} />
+            <LevelChoice level={level} onChange={setLevel} opens={target ? [target.name, ...target.members] : []} disabled={busy || orgSentActive} />
             {target ? (
               <OrgColleaguePicker
                 server={target.server}

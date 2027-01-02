@@ -861,6 +861,10 @@ pub const LOOK_API: u32 = 87;
 pub const PERSONALITY_API: u32 = 88;
 /// A API do servidor em que o Assistente ganhou a agenda de hoje (`GET /api/assistant/agenda`).
 pub const AGENDA_API: u32 = 89;
+/// A API do servidor em que a pessoa cria o próprio personagem (`/api/assistant/look/characters` e `/look/drawing`).
+pub const CHARACTER_API: u32 = 90;
+/// Teto da descrição em `POST /api/assistant/look/drawing`, em caracteres.
+pub const DRAWING_DESCRIPTION_MAX: usize = 500;
 /// A API do servidor em que a configuração ganhou `effort` (esforço de raciocínio do Assistente).
 pub const EFFORT_API: u32 = 60;
 /// Níveis válidos para `Settings::effort` (`None` = padrão do motor).
@@ -945,6 +949,45 @@ pub struct AgendaEvent {
     pub start: Option<String>,
     pub end: Option<String>,
     pub all_day: bool,
+}
+
+/// O personagem que a IA desenha, um por vez na máquina (`GET /api/assistant/look/drawing`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Drawing {
+    pub state: DrawingState,
+    /// `None` só em `Idle`, como `source`.
+    pub id: Option<String>,
+    pub source: Option<DrawingSource>,
+    /// O que a pessoa escreveu; `None` no desenho da foto.
+    pub description: Option<String>,
+    /// Só em `Failed`.
+    pub error: Option<DrawingError>,
+    /// Há conta Codex com login e o programa `codex` nesta máquina.
+    pub available: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DrawingState {
+    Idle,
+    Drawing,
+    Ready,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DrawingSource {
+    Photo,
+    Description,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawingError {
+    /// `look_drawing_limit`, `look_drawing_refused`, `look_drawing_timeout`, `look_drawing_no_codex` ou `look_drawing_failed`.
+    pub code: String,
+    /// Em `look_drawing_failed`, o motivo.
+    pub msg: String,
 }
 
 /// Uma integração na tela do Assistente (`GET /api/assistant`). Gmail, Google Agenda e Slack aparecem sempre;

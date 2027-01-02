@@ -723,7 +723,12 @@ impl Api {
 
     /// POST com corpo cru numa rota do servidor (evidência do Mission Control). Queda depois de mandar é incerteza.
     pub async fn server_upload(&self, path: &[&str], query: &[(&str, &str)], bytes: Vec<u8>) -> Result<Value, Failure> {
-        let r = self.client.post(self.server_target(&Method::POST, path, query).await).header(header::CONTENT_TYPE, "application/octet-stream")
+        self.server_upload_as(path, query, "application/octet-stream", bytes).await
+    }
+
+    /// `server_upload` para a rota que lê o tipo do corpo.
+    pub async fn server_upload_as(&self, path: &[&str], query: &[(&str, &str)], mime: &str, bytes: Vec<u8>) -> Result<Value, Failure> {
+        let r = self.client.post(self.server_target(&Method::POST, path, query).await).header(header::CONTENT_TYPE, mime)
             .body(bytes).timeout(Duration::from_secs(UPLOAD_SECONDS)).send_by(self).await.map_err(|_| Failure::transport(true))?;
         self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }

@@ -406,7 +406,15 @@ ASSISTANT = {"orbe": {}, "aparencia": {"character": "robot"}, "capivara": {"char
              "fundo": {"character": "capybara", "accent": "#2ec4b6", "surface": "light", "background": "cidade.png"}, "claro": {"character": "owl", "accent": "#ff7a59"},
              "vazio": {}, "erro": {}, "fora-do-ar": {"character": "own:mascote.webp", "accent": "#f0b429", "background": "cidade.png"},
              "personalidade": {"character": "robot", "personality": "own"},
-             "mudou": {"character": "capybara", "accent": "#2ec4b6", "surface": "light", "background": "cidade.png"}, "agenda": {}}
+             "mudou": {"character": "capybara", "accent": "#2ec4b6", "surface": "light", "background": "cidade.png"}, "agenda": {},
+             **{f"criar{step}": {"character": "capybara"} for step in ("", "-foto", "-descrever", "-desenhando", "-pronto", "-falhou")},
+             "proprio": {"character": "own:character-0c47a5b0c47a5b00.webp", "accent": "#ff7a59"}}
+# O personagem da pessoa, e o que a IA acabou de desenhar na cena `criar-pronto`.
+OWN_CHARACTER = Path(__file__).with_name("sidebar_fixture_cat.webp")
+DRAWING_TEXT = "Um gato de astronauta"
+# O estado do desenho em cada cena; nas outras não há nenhum.
+DRAWINGS = {"criar-desenhando": {"state": "drawing"}, "criar-pronto": {"state": "ready"},
+            "criar-falhou": {"state": "failed", "error": {"code": "look_drawing_refused", "msg": "O desenho terminou sem imagem."}}}
 # Com algo esperando a pessoa, o balão é o resumo e não a resposta que mudou a aparência.
 ASSISTANT_QUIET = ("vazio", "mudou")
 LOOK_UNDO = "fixture-undo"
@@ -420,9 +428,16 @@ def assistant_view(state):
     pieces = [{"id": name, "on": True, "side": side} for name, side in (("needs_you", "left"), ("to_open", "right"), ("reply", "right"), ("agenda", "left"))]
     look = {"version": 1, "character": "orb", "accent": "#7c87e8", "surface": "auto", "background": None, "personality": "direct", "pieces": pieces, **ASSISTANT[state]}
     error = {"line": 4, "message": "expected `,` or `}`"} if state == "erro" else None
-    return {"look": look, "rev": "fixture", "error": error, "characters": ["orb", "robot", "owl", "capybara", "pilot", "domo", "mechanic"],
+    own = [look["character"].removeprefix("own:")] if state == "proprio" else []
+    return {"look": look, "rev": "fixture", "error": error, "own_characters": own, "characters": ["orb", "robot", "owl", "capybara", "pilot", "domo", "mechanic"],
             "images": [name for name in (look["background"], look["character"].removeprefix("own:") if look["character"].startswith("own:") else None) if name],
             "undo": LOOK_UNDO if state == "mudou" else None}
+
+
+def assistant_drawing(state):
+    """A resposta de `GET /api/assistant/look/drawing`."""
+    idle = {"state": "idle", "id": None, "source": None, "description": None, "error": None, "available": True}
+    return {**idle, "id": "fixture", "source": "description", "description": DRAWING_TEXT, **DRAWINGS[state]} if state in DRAWINGS else idle
 
 
 def assistant_rows(state, away):
@@ -470,6 +485,7 @@ def assistant_bodies(state):
                            "integrations": [{"id": "slack", "name": "Slack", "logo": "slack", "status": "connected", "readable": True, "used": True}]},
         "/api/assistant/look": assistant_view(state),
         "/api/assistant/look/personality": PERSONALITY,
+        "/api/assistant/look/drawing": assistant_drawing(state),
         "/api/assistant/messages": {"messages": messages, "pendings": []},
         "/api/assistant/cards": {"cards": [] if quiet else cards, "open_cards": 0 if quiet else 2, "unseen_cards": 0},
         "/api/assistant/pendings": None if broken else {"pendings": [] if quiet else pendings, "held_cards": []},
@@ -563,6 +579,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self.server.away and state != "fora-do-ar":
                 if parts[:4] == ["api", "assistant", "look", "characters"] and (drawing := CHARACTERS / f"{parts[-1]}.webp").is_file():
                     return self.respond(drawing.read_bytes(), kind="image/webp")
+                if path == "/api/assistant/look/drawing/image" or parts[:4] == ["api", "assistant", "look", "images"] and parts[-1].startswith("character-"):
+                    return self.respond(OWN_CHARACTER.read_bytes(), kind="image/webp")
                 if path == "/api/assistant/look/images/cidade.png":
                     return self.respond(city(), kind="image/png")
                 bodies = assistant_bodies(state)

@@ -1,15 +1,15 @@
 import { useMemo } from 'react';
 import { create } from 'zustand';
 import {
-  defaultLookChange, errorText, getAssistantLook, parseAssistantLookView, patchAssistantLook, restoreAssistantLook, undoAssistantLook,
+  applyAssistantDrawing, defaultLookChange, deleteAssistantImage, errorText, getAssistantLook, parseAssistantLookView, patchAssistantLook, restoreAssistantLook, undoAssistantLook,
   type AssistantLook, type AssistantLookChange, type AssistantLookView, type Server,
 } from '@hangar/core';
 import { haptic } from '../../ui/haptics';
 import { prefs } from '../../stores/prefs';
-import { errorCode } from './model';
+import { errorCode, errorStatus } from './model';
 
 /** O que a mudança escolhe; `all`: a aparência inteira. Duas do mesmo campo: vale a mais nova. */
-type LookField = 'character' | 'accent' | 'personality' | 'all' | 'file' | `on:${string}` | `place:${string}`;
+type LookField = 'character' | 'accent' | 'personality' | 'all' | 'file' | 'own' | `on:${string}` | `place:${string}`;
 type Change = (look: AssistantLook) => AssistantLookChange;
 /** Uma mudança na fila, guardada como intenção: a lista de peças pronta desfaria o que outro aparelho mudou.
  * `known`: o que a pessoa viu ou mandou naquele campo; outro valor ali é escolha de outro aparelho. */
@@ -20,12 +20,14 @@ interface LookJob {
   /** O `undo` da máquina antes do envio sem resposta: outro no lugar diz que ele gravou. */
   undoBefore?: string | null;
   apply: (look: AssistantLook) => AssistantLook; send: (server: Server, view: AssistantLookView) => Promise<AssistantLookView>; undoable?: boolean; once?: boolean;
+  /** Quem pediu recebe o resultado, e a falha é dele: não vira mudança por gravar. */
+  done?: { saved: () => void; failed: (e: unknown) => void };
 }
 /** `jobs`: o que ainda não gravou, na ordem dos toques. `failed`: o motivo e o que não gravou; sem nada, foi a leitura. `undo`: a mudança que o
- * Desfazer da tela volta. `current`: `view` veio da máquina; do disco, ou de antes de uma falha, ela se mostra mas não serve de base para gravar.
+ * Desfazer da tela volta, e `undoOf`, o campo dela. `current`: `view` veio da máquina; do disco, ou de antes de uma falha, ela se mostra mas não serve de base para gravar.
  * `unconfirmed`: por campo, o que foi enviado sem resposta e pode estar na máquina, até ela ser lida. `unsure`: idem, sem saber o que ficou lá. */
 interface LookEntry {
-  view: AssistantLookView | null; jobs: readonly LookJob[]; failed: { text: string; jobs: readonly LookJob[] } | null; undo?: string | null; current?: boolean;
+  view: AssistantLookView | null; jobs: readonly LookJob[]; failed: { text: string; jobs: readonly LookJob[] } | null; undo?: string | null; undoOf?: LookField; current?: boolean;
   unconfirmed?: Readonly<Record<string, string>>; unsure?: boolean;
   /** A versão da máquina, que diz quais peças ela enche. */
   api?: number;
@@ -226,15 +228,18 @@ function enqueue(server: Server, job: LookJob): void {
       // Sem mudar nada o servidor não guarda retrato: o `undo` dele seria o de uma mudança anterior.
       const savedBefore = job.undoBefore !== undefined && saved.undo !== job.undoBefore;
       const undo = job.undoable && (saved.rev !== view.rev || savedBefore) ? saved.undo : null;
-      put(server.id, (e) => ({ view: saved, jobs: without(e.jobs, job), undo }));
+      put(server.id, (e) => ({ view: saved, jobs: without(e.jobs, job), undo, undoOf: job.field }));
       // Gravada, vale só o que ela deixou: uma ordem que nunca chegou lá esconderia a escolha de outro aparelho.
       job.known?.clear();
       learn(server.id, saved.look);
+      job.done?.saved();
     } catch (e) {
       if (!live()) return;
       const rest = without(entryOf(server.id).jobs, job);
       const owed = owedJobs([job], rest);
       put(server.id, () => ({ current: false, jobs: rest }));
+      // Sem resposta pode ter gravado: relê, e quem pediu decide se repete.
+      if (job.done) { readAssistantLook(server); job.done.failed(e); return; }
       // A que já foi trocada por outra na fila não falhou para a pessoa.
       if (!owed.length) return;
       haptic.error();
@@ -249,7 +254,22 @@ export const changeAssistantLook = (server: Server, field: LookField, change: Ch
 export const fixAssistantLook = (server: Server) => enqueue(server, { field: 'file', apply: (look) => look, send: (to, view) => restoreAssistantLook(to, view.rev) });
 /** "Voltar ao padrão". */
 export const resetAssistantLook = (server: Server) => enqueue(server, changeJob('all', (look) => defaultLookChange(look, apiOf(server.id)), { undoable: true }));
-/** O Desfazer dele. */
+/** Põe em uso uma imagem da pessoa que já está na máquina. */
+export const wearOwnCharacter = (server: Server, file: string) => enqueue(server, changeJob('character', () => ({ character: `own:${file}` }), { undoable: true }));
+/** Põe em uso o desenho pronto. Recusado, ele continua pronto, e o motivo volta a quem pediu. */
+export const wearDrawing = (server: Server, id: string) => new Promise<void>((saved, failed) => enqueue(server, {
+  field: 'character', undoable: true, apply: (look) => look, done: { saved: () => saved(), failed },
+  send: (to, view) => applyAssistantDrawing(to, id, view.rev).catch((e: unknown) => {
+    // Sem resposta, ele pode já estar em uso: só a repetição traz o Desfazer dessa troca.
+    if (errorStatus(e)) throw e;
+    return applyAssistantDrawing(to, id, view.rev, true);
+  }),
+}));
+/** Apaga um personagem da pessoa; em uso, volta ao orbe. */
+export const deleteOwnCharacter = (server: Server, file: string) => enqueue(server, {
+  field: 'own', once: true, apply: (look) => (look.character === `own:${file}` ? { ...look, character: 'orb' } : look), send: (to) => deleteAssistantImage(to, file),
+});
+/** O Desfazer do "Voltar ao padrão" e da troca para um personagem da pessoa. */
 export const undoLookReset = (server: Server, id: string) => enqueue(server, { field: 'all', once: true, apply: (look) => look, send: (to) => undoAssistantLook(to, id) });
 /** O Desfazer da resposta que mudou a aparência. A recusa volta a quem pediu: não é uma mudança daqui que ficou por gravar. */
 export const undoLookChange = (server: Server, id: string) => new Promise<void>((resolve, reject) => inLine(server.id, async (live) => {
@@ -270,14 +290,14 @@ export function retryAssistantLook(server: Server): void {
   if (jobs.length) jobs.forEach((job) => enqueue(server, job)); else readAssistantLook(server, true);
 }
 
-/** `undo`: o que o Desfazer volta; `null` quando não há, ou algo mudou depois. */
-export interface ShownLook { look: AssistantLook | null; view: AssistantLookView | null; error: string; undo: string | null }
+/** `undo`: o que o Desfazer volta; `null` quando não há, ou algo mudou depois. `undoCharacter`: ele volta só o personagem. */
+export interface ShownLook { look: AssistantLook | null; view: AssistantLookView | null; error: string; undo: string | null; undoCharacter: boolean }
 /** A aparência na tela: a lida com as mudanças que ainda estão gravando. */
 export function useShownLook(serverId: string | null): ShownLook {
   const entry = useAssistantLook((s) => (serverId ? s.byServer[serverId] : undefined)) ?? EMPTY;
   const look = useMemo(() => entry.view && entry.jobs.reduce((l, job) => job.apply(l), entry.view.look), [entry.view, entry.jobs]);
   const undo = !entry.jobs.length && entry.undo && entry.undo === entry.view?.undo ? entry.undo : null;
-  return { look, view: entry.view, error: entry.failed?.text ?? '', undo };
+  return { look, view: entry.view, error: entry.failed?.text ?? '', undo, undoCharacter: entry.undoOf === 'character' };
 }
 
 /** Esquece a aparência das máquinas removidas, na memória e no disco. */

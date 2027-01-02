@@ -132,7 +132,7 @@ async fn a_damaged_package_is_refused_and_the_right_one_is_kept() {
         id: request("nb").id, branch: None, tip: "a".repeat(40), index: "a".repeat(40), worktree: "a".repeat(40),
         origin: "https://example.com/a/b".into(), bundle_sha256: String::new(), bytes: bytes.len() as u64, state: None,
     };
-    let package = Package { manifest, sha256: hangar_core::ids::sha256_hex(&bytes) };
+    let package = Package { manifest, sha256: hangar_core::ids::sha256_hex(&bytes), disk: String::new() };
     let path = format!("/{}/package?package={}", request("nb").id, package.to_param().unwrap());
     assert_eq!(machine.call(OWNER, reqwest::Method::PUT, &path, b"outro".to_vec()).await.0, 422);
     assert!(run.package().unwrap().is_none());

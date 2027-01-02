@@ -62,6 +62,13 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     encoded(image::DynamicImage::new_rgba8(width, height), image::ImageFormat::Png)
 }
 
+/// Um personagem já sem fundo.
+fn png_with_a_dot() -> Vec<u8> {
+    let mut drawing = image::RgbaImage::new(8, 8);
+    drawing.put_pixel(4, 4, image::Rgba([1, 2, 3, 255]));
+    encoded(drawing.into(), image::ImageFormat::Png)
+}
+
 #[test]
 fn a_broken_file_keeps_the_last_good_look_after_reopening_and_the_edit_is_not_lost() {
     let scene = Scene::new();
@@ -269,6 +276,30 @@ fn undo_never_brings_back_a_deleted_image_and_keeps_the_others() {
     fs::write(scene.file("images/mar.png"), png(8, 8)).unwrap();
     let undo = scene.store.delete_image(&name).unwrap().undo.expect("outra imagem com o nome dentro do dela não conta");
     assert_eq!(json!(scene.store.undo(&undo).unwrap().look.background), json!("alto mar.png"));
+}
+
+#[test]
+fn own_characters_are_listed_from_the_oldest_and_only_by_their_full_name() {
+    let scene = Scene::new();
+    let added = scene.store.add_character(&png_with_a_dot()).unwrap();
+    for name in ["character-0000000000020000.png", "character-00000000000100ff.webp", "character-mar.png", "mar.png", "generated-0000000000000001.png"] {
+        fs::write(scene.file("images").join(name), png(8, 8)).unwrap();
+    }
+    let view = scene.store.view().unwrap();
+    assert_eq!(json!(view.own_characters), json!(["character-00000000000100ff.webp", "character-0000000000020000.png", added]));
+    assert!(view.own_characters.iter().all(|name| view.images.contains(name)));
+    assert_eq!(view.look.character.as_str(), "orb", "enviar não põe em uso");
+}
+
+#[test]
+fn using_a_drawing_has_undo_and_a_late_one_leaves_nothing_behind() {
+    let scene = Scene::new();
+    let seen = scene.store.view().unwrap();
+    let used = scene.store.use_character(png_with_a_dot(), &seen.rev).unwrap();
+    assert_eq!(used.look.character.image().as_ref(), used.own_characters.first());
+    assert!(matches!(scene.store.use_character(png_with_a_dot(), &seen.rev), Err(LookError::Changed)));
+    assert_eq!(scene.store.view().unwrap().images, used.images);
+    assert_eq!(scene.store.undo(&used.undo.unwrap()).unwrap().look.character.as_str(), "orb");
 }
 
 #[test]

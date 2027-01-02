@@ -1790,6 +1790,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (`execute_checked_call` com `Origin::Assistant`, que só lê; os canais do Slack usam o mesmo). O log da falha leva só o código: o texto de fora fica na resposta. O dia é o do fuso da máquina. Cancelado e recusado pela pessoa ficam fora. A falha, inclusive numa só de várias agendas, é 503 com o
   motivo, nunca "sem compromissos". A leitura boa vale 5 min por integração e dia, com a configuração inteira na chave, e pedidos juntos dividem a
   mesma; a falha não fica guardada. [Motivo](#a-agenda-do-assistente-01012027).
+- **O personagem da pessoa entra pela tela, nunca por uma rodada nem por terceiros** (`assistant/drawing/`, `/api/assistant/look/characters` e `/look/drawing`,
+  `CLIENT_API` e `CHARACTER_API` 90). Ele é `images/character-<16 hex>`, com o instante na frente, que dá a ordem. Sem transparência (um fundo só translúcido já conta), vira recorte redondo;
+  com ela, perde as margens vazias (`hangar_assistant_look::cut_character`). O desenho da IA passa pelo mesmo recorte.
+  - **Um desenho por vez na máquina, pelo `codex exec`** (`engine::codex::drawing_args`), nas contas Codex da lista do Assistente, na ordem e com o teto dela
+    (`engine::candidates`); no limite, sem login ou ocupada, a seguinte. A conta sem cota que se leia só sai quando o login
+    (`read_codex_auth_fast`) diz desconectada ou a pasta dela não existe. A conta com outro `model_provider` fica fora: a tela
+    diz que a foto vai para a OpenAI, e o pedido fixa esse provedor por último (`openai_only`), para a conta que troca depois de escolhida. Nunca com a configuração mínima do ditado inteira: ela desliga a ferramenta de imagem. O prazo é de 5 min, somadas as contas.
+  - **A foto não fica.** É recodificada sem EXIF, com até 1536 px, na pasta do pedido em `~/.hangar/assistant/drawing/` (0700), que sai em qualquer fim e na
+    subida do servidor (menos com `CP_RUST_NO_ORPHAN_SWEEP=1`). A imagem sai de `generated_images/<thread>` do `CODEX_HOME` com a pasta dela; a pasta do pedido anota
+    onde ela está (`thread-<id>`), para a subida a apagar quando o servidor cai no meio. A anotação só sai depois da imagem; a foto sai mesmo quando a imagem não sai. A falha vai ao log só com o código: o motivo do
+    `codex` pode repetir o que a pessoa escreveu. A descrição entra no pedido entre aspas, em JSON, como dado.
+  - **O pronto espera fora de `images/`** até a pessoa usar, e some com o servidor. Cancelar e descartar levam o `id` do desenho. Usar é repetível: o servidor lembra o último `id` usado
+    e o `rev` em que a aparência ficou. [Motivo](#o-personagem-da-pessoa-01012027).
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag
@@ -2078,8 +2091,12 @@ conversa ocupa pouco, quem pesa é o comando. Aqui só o comando viaja.
   cargo decide pela data do arquivo. O pacote parte dos commits que a cópia tem, e não do que o origin publicou.
 - **Cada comando apaga os ignorados da cópia, menos o `target`.** Um arquivo que um teste anterior gerou lá faria passar o que aqui falha.
   Limite aceito: o `build.rs` que grava código ignorado fora do `OUT_DIR` não roda de novo, e o comando sai vermelho lá e se repete aqui.
-- **Repositório com filtro do git (`filter=`) fica aqui.** O programa do filtro é da configuração de cada máquina e troca o conteúdo no
-  disco, e o git desfaz a troca antes de comparar: os arquivos seriam outros sem ninguém acusar.
+- **As duas máquinas comparam o que está no disco, e não o que o git diz.** Filtro (`filter=`), quebra de linha e `$Id$` são convertidos pela
+  configuração de cada máquina, e o git desfaz a conversão antes de comparar; o arquivo marcado com `assume-unchanged` ele nem olha. Reler
+  9 mil arquivos custa cerca de 0,5 s de cada lado, e recusar caso a caso deixava passar uns e barrava repositório comum.
+  O bit de execução e o destino dos links entram na conta pelo mesmo motivo.
+- **A entrada do comando não viaja.** Arquivo na entrada (`< dados.txt`) faz o comando rodar aqui. Limite aceito: dados vindos por um cano
+  (`gera | cargo test`) não são percebidos, porque o agente costuma abrir os comandos com um cano vazio, e recusar todos desligaria o recurso.
 - **Arquivo com cara de senha se confere no pacote pronto.** O stage pode mudar durante a montagem.
 - **Supervisor em escopo próprio do systemd.** No processo do servidor, uma atualização mataria o comando. Sem o systemd da pessoa a máquina
   recusa. O escopo do comando é outro, preso ao dele, para o teto de memória não derrubar quem dá a notícia.
@@ -2092,6 +2109,27 @@ conversa ocupa pouco, quem pesa é o comando. Aqui só o comando viaja.
   exige conexão local. Por isso marcar "só para executar" não basta para instalar pacote: o `sudo` é liberado na própria máquina.
 - **Instalar pacote passa por um programa do root que só instala.** Liberar o `apt-get` no sudo seria liberar tudo, porque ele aceita opção
   que roda comando. O nome do pacote vem da busca pelo arquivo que faltou, nunca da mensagem do compilador.
+
+## O personagem da pessoa (01/01/2027)
+
+O dono quis criar o próprio personagem de uma imagem, de uma foto ou de uma descrição. Plano em `docs/planos/2026-12-31-assistente-do-seu-jeito.md`, Tasks 10 e 11.
+
+- **Prova antes do código.** Com o `codex-cli` 0.180.0, `codex exec --ignore-user-config --ignore-rules --ephemeral --sandbox read-only --json`, com o pedido no stdin, desenhou em
+  cerca de 50 s um PNG de fundo transparente, de uma descrição e de uma foto. O JSON não traz o caminho do arquivo: a primeira linha dá o `thread_id`, e a
+  imagem fica em `$CODEX_HOME/generated_images/<thread_id>/`.
+- **Só o que não toca na ferramenta de imagem foi desligado** (pesquisa na web, hooks, apps e plugins). Ela é chamada pelo `exec` interno do `codex`, e a configuração
+  mínima do ditado apaga os dois. O shell continua ligado, preso ao `read-only`. Pelo servidor, com os quatro
+  desligados, a descrição levou 40 s e a foto 50 s, com fundo transparente, e nada sobrou em `generated_images/`.
+- **Sem `--model`.** O modelo que a pessoa escolheu para conversar pode não saber chamar a ferramenta de imagem.
+- **O instante no nome do arquivo.** A data de modificação muda quando a pasta é copiada para outra máquina, e a ordem da grade mudaria junto.
+- **Cancelar espera o processo morrer.** Com a resposta antes disso, um pedido novo desenharia junto com o antigo, e a foto ainda estaria no disco.
+- **A pasta da imagem é anotada assim que o `thread_id` chega.** Ela fica no `CODEX_HOME`, fora da pasta do pedido: sem a anotação, a queda do servidor no meio deixaria ali o
+  desenho feito da foto. A subida só aceita o nome que passa em `is_thread_id`, porque ele vira caminho de algo que se apaga.
+- **O `id` no DELETE e o `use` repetível.** Um cancelamento atrasado levaria o desenho seguinte, e a tela que perde a resposta do `use` não sabe se o desenho já virou
+  personagem: repetir o pedido criaria outra imagem e outro Desfazer, ou diria que o desenho sumiu.
+- **Cotas já lidas, sem releitura ao trocar de conta.** A conta seguinte acima do teto se acusa no próprio pedido, e reler custaria segundos de rede com a pessoa esperando.
+- **A conta acima do teto conta como disponível.** O aviso certo é o de limite, que passa sozinho, e não o de entrar numa conta que já tem login.
+- **O texto do pedido é o da prova, com duas linhas a mais:** sem contorno em volta das formas e sem marcas de pele nem joias. Valem também para a descrição.
 
 ## A agenda do Assistente (01/01/2027)
 

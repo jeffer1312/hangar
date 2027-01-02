@@ -223,6 +223,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   fica na conversa. Peça que a tela ainda não desenha, ou que a dona não serve, não aparece na tela nem na folha (`known_at`, em `assistant_board/model.rs`): a
   Agenda pede `AGENDA_API`. O lugar de uma peça se conta só entre as que aparecem. A Agenda lê quando o quadro é desenhado com ela à vista, ao abrir, ao voltar e a cada 5 min, e não conta no balão.
   [Motivo](#quadro-do-assistente-31122026).
+- **O "Criar o meu" do nativo é uma entidade própria (`own::Creator`), uma por máquina dona.** O desenho é dela: o diálogo abre no passo que ela
+  responder, menos quando a pessoa já está noutro, e só se pergunta de novo, a cada 2 s, com um desenho em andamento e o diálogo ou a folha
+  Aparência abertos. O diálogo e a folha fecham quando a página do Assistente sai. O
+  aviso de que a foto vai para a OpenAI vem antes de todo seletor de foto, também no "Escolher outra foto". Os personagens da pessoa
+  (`own_characters`) ficam na memória só com a folha aberta. Servidor anterior a `CHARACTER_API` não mostra nada disso. [Motivo](#quadro-do-assistente-31122026).
 - **Mods no nativo começam minimizados e têm altura estável entre abas; Minimizar é local.**
   Perguntas ocupam o mesmo espaço do mod e só devolvem o painel quando a interação termina. Minimização manual, aba e
   rolagem pertencem à sessão. Evidência em [frontend.md](#mods-altura-estável-e-pergunta-no-mesmo-espaço-16102026).
@@ -340,6 +345,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Motivo](#folhas-de-custos-no-tamanho-do-conteúdo-22122026).
 - **Folha `scrollable` no Expo cujo conteúdo pode passar da tela tem uma `ScrollView` (ou lista) dentro.** Com `View` comum ela não
   rola, e o fim fica embaixo da barra do Android. Fica fora a câmera do leitor de QR, que usa `scrollable` só para ter altura. [Motivo](#folha-rolável-sem-rolagem-dentro-01012027).
+- **Folha de rota no Android é o `OverlayPanel`, nunca `formSheet`.** O `_layout` põe a moldura (`sheetLayout`) em toda rota com
+  `sheetOptions`; a tela não escolhe `presentation` nem põe `contentStyle`, que taparia a tela de baixo. Na folha nativa de lá, rolar de
+  volta ao começo fecha a tela. No iPhone segue `formSheet`. [Motivo](#pergunta-longa-presa-no-android-01012027).
 - **Escolher modelo no Expo é uma peça só (`ModelPicker`), na conversa nova e na aberta:** agentes ao lado, lista em cartões por
   provedor, raciocínio no pé, favoritos e busca entre todos. Modelo de outro agente leva a conversa, sempre com confirmação. Folha
   com rodapé fixo tem altura calculada (`tallSheetHeight`), nunca `scrollable`; conteúdo que pode passar da tela vai no `SheetBody`
@@ -3441,6 +3449,17 @@ Decisão:
 - **Regra.** Folha `auto` com `View` comum e `SheetScroll` (até 60% da altura) na lista; o filtro troca de conteúdo na
   mesma folha. `NativeTabs.Trigger.Badge` com texto aparece mesmo com `hidden`: sem valor, o selo não é montado.
 
+## Pergunta longa presa no Android (01/01/2027)
+
+- **Caso.** Com uma pergunta longa, dava para descer até as opções, e puxar para voltar ao começo fechava a folha; o título ocupava
+  quase a tela toda.
+- **Causa.** O `BottomSheetBehavior` fica com o arrasto para baixo, porque a `ScrollView` do React Native nasce sem rolagem aninhada no Android.
+- **Tentado e insuficiente.** `nestedScrollEnabled` faz o arrasto curto rolar, mas o embalo que chega ao topo ainda fecha a folha
+  (visto no emulador, Android 16).
+- **Solução.** `mobile/src/ui/OverlayPanel.tsx` sobre a tela de baixo, com alça, voltar e toque fora. Primeiro só na pergunta e na
+  Atividade; depois em todas as rotas de folha, que tinham a mesma causa. O painel solta o teclado antes de montar o conteúdo, como a
+  folha nativa fazia. O texto da pergunta tem três tamanhos, pelo comprimento (`questionSize`); o menor empata com o nome das opções.
+
 ## Folha rolável sem rolagem dentro (01/01/2027)
 
 - **Caso.** No Android com três botões, "Convidar para parear" ficava embaixo da barra do sistema, e a folha não rolava.
@@ -4269,6 +4288,11 @@ sumia. A última aparência guardada diz qual era ela. Quando essa máquina resp
 
 **Arraste.** A GPUI não gira nem escala uma `div`: a peça no ar fica 3% mais larga, com sombra e borda na cor escolhida, no lugar da
 inclinação do mock.
+
+**Personagem da pessoa.** O desenho leva cerca de um minuto e continua com o diálogo fechado, então o passo não pode morar no diálogo: ele sai do
+que a dona responde, e a casa "+" da grade mostra o andamento. O texto da descrição fica na entidade, para não se perder ao fechar. O Desfazer do
+personagem recém-criado aparece na folha porque, feito à mão, ele não tem mensagem na conversa que o mostre; vale só o da troca, e uma
+mudança mais nova o esconde.
 
 **Orbe da chamada.** A regra anterior mandava usar a pílula em qualquer página. No quadro o personagem dá o lugar, e a orbe encolhe
 para as palavras caberem embaixo dela (`Seat::Board`).

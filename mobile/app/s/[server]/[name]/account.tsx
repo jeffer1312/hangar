@@ -1,6 +1,5 @@
-import { useMemo } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../../../src/ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -12,14 +11,11 @@ export default function AccountRoute() {
   const name = typeof params.name === 'string' ? params.name : '';
   const router = useRouter();
   const { theme } = useUnistyles();
-  const backgroundColor = theme.tokens.bg.base;
-  const screenOptions = useMemo(() => ({ headerShown: false, contentStyle: { backgroundColor } }), [backgroundColor]);
   const close = () => {
     if (router.canGoBack()) router.back();
     else router.replace(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}` as never);
   };
   return <View style={styles.root}>
-    <Stack.Screen options={screenOptions} />
     {/* O formSheet precisa medir o cabeçalho junto da rolagem, sem o cabeçalho nativo. */}
     <View collapsable={false} style={styles.header}>
       <Text accessibilityRole="header" style={styles.title}>{m.accounts_switch_title()}</Text>

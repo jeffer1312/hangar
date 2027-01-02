@@ -13371,7 +13371,7 @@ impl Render for Hangar {
         let page = self.settings.filter(|_| !self.settings_ui.live);
         let costs_page = self.costs.view.is_some();
         // Worktrees, Revisões, Mission Control e o mapa da memória: páginas por cima da conversa, sem a lista ao lado.
-        self.assistant_yield();
+        self.assistant_yield(cx);
         self.own_assistant_yield(cx);
         let tool_page = self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open || self.assistant.open || self.night_page_open() || self.memory_map.open || self.own_assistant.open;
         let navigation = appearance::get().navigation;

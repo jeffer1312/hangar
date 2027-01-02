@@ -13,6 +13,8 @@ use super::Classified;
 /// A variável que o `bearer_token_env_var` do MCP lê: o token fica fora da linha de comando.
 pub const TOKEN_ENV: &str = "HANGAR_ASSISTANT_TOKEN";
 const SERVER: &str = "assistant";
+/// Sem o `config.toml` da conta, sem conversa gravada e sem poder escrever no disco.
+const FLAGS: [&str; 7] = ["--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--json"];
 
 static LIMITED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)usage limit|rate limit|quota exceeded").unwrap());
 static LOGGED_OUT: LazyLock<regex::Regex> =
@@ -36,7 +38,7 @@ pub fn args(minimal: BTreeMap<String, Value>, model: Option<&str>, effort: Optio
     let mut args = vec!["exec".to_owned()];
     // Antes das flags: o `--image` aceita vários valores e engoliria o `-` do fim.
     args.extend(images.iter().map(|image| format!("--image={}", image.to_string_lossy())));
-    args.extend(["--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--json"].map(String::from));
+    args.extend(FLAGS.map(String::from));
     if let Some(model) = model {
         args.extend(["--model".to_owned(), model.to_owned()]);
     }
@@ -49,14 +51,45 @@ pub fn args(minimal: BTreeMap<String, Value>, model: Option<&str>, effort: Optio
         (format!("mcp_servers.{SERVER}.url"), json!(url)),
         (format!("mcp_servers.{SERVER}.bearer_token_env_var"), json!(TOKEN_ENV)),
         (format!("mcp_servers.{SERVER}.default_tools_approval_mode"), json!("approve")),
+    ];
+    args.extend(overrides(minimal.chain(round).chain(traces_in(dir))));
+    args
+}
+
+/// Como `args`, para o pedido que desenha uma imagem. Fora da configuração mínima: ela desliga a ferramenta de imagem e o que
+/// a chama. Sem `--model`: o escolhido para conversar pode não saber desenhar.
+pub fn drawing_args(dir: &Path, photo: Option<&Path>) -> Vec<String> {
+    let mut args = vec!["exec".to_owned()];
+    args.extend(photo.map(|photo| format!("--image={}", photo.to_string_lossy())));
+    args.extend(FLAGS.map(String::from));
+    // O que levaria o pedido da pessoa a programas e contas de fora.
+    let closed = [("web_search", json!("disabled")), ("features.hooks", json!(false)), ("features.apps", json!(false)), ("features.plugins", json!(false))];
+    args.extend(overrides(closed.map(|(key, value)| (key.to_owned(), value)).into_iter().chain(traces_in(dir))));
+    args
+}
+
+/// O log, o banco e o histórico da execução vão para a pasta do pedido, que some com ele.
+fn traces_in(dir: &Path) -> [(String, Value); 3] {
+    [
         ("log_dir".to_owned(), json!(dir.join("logs").to_string_lossy())),
         ("sqlite_home".to_owned(), json!(dir.join("state").to_string_lossy())),
         ("history.persistence".to_owned(), json!("none")),
-    ];
-    for (key, value) in minimal.chain(round) {
-        args.extend(["-c".to_owned(), format!("{key}={value}")]);
-    }
-    args
+    ]
+}
+
+fn overrides(config: impl Iterator<Item = (String, Value)>) -> impl Iterator<Item = String> {
+    config.flat_map(|(key, value)| ["-c".to_owned(), format!("{key}={value}")])
+}
+
+/// O `thread_id` da primeira linha: o nome da pasta em que o `codex` deixa a imagem.
+pub fn thread_id(line: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(line).ok().filter(|value: &Value| value["type"] == "thread.started")?;
+    value["thread_id"].as_str().filter(|id| is_thread_id(id)).map(str::to_owned)
+}
+
+/// Só o que serve de nome de pasta: ele vira caminho de algo que se apaga.
+pub fn is_thread_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn mcp_item(line: &str, kind: &str) -> Option<Value> {
@@ -86,7 +119,7 @@ pub(super) fn tool_results(line: &str) -> Vec<(String, Option<String>)> {
 
 /// `turn.completed` sem `turn.failed` e saída 0 é feito, mesmo com um `error` no caminho (reconexão); o resto se lê pela mensagem da falha e pelo
 /// stderr (onde o `codex` sem login escreve "Not logged in").
-pub(super) fn classify(out: &Output) -> Classified {
+pub fn classify(out: &Output) -> Classified {
     let mut completed = false;
     let mut turn_failed = false;
     let mut failure: Option<String> = None;
@@ -160,6 +193,26 @@ mod tests {
         assert_eq!(classify(&out(2, &[], "WARNING: x\nerro de verdade\n")), Classified::Failed("erro de verdade".into()));
         let reconnect = r#"{"type":"error","message":"Reconnecting... 1/5"}"#;
         assert_eq!(classify(&out(0, &[reconnect, DONE], "")), Classified::Done, "o turno terminou: a reconexão não é falha");
+    }
+
+    #[test]
+    fn the_drawing_keeps_the_image_tool_and_the_photo_before_the_flags() {
+        let dir = Path::new("/tmp/desenho");
+        let args = drawing_args(dir, Some(Path::new("/tmp/desenho/photo.jpg")));
+        assert_eq!(args[..3], ["exec".to_owned(), "--image=/tmp/desenho/photo.jpg".to_owned(), "--ignore-user-config".to_owned()]);
+        for wanted in ["--ephemeral", "read-only", "--json", "features.hooks=false", "history.persistence=\"none\""] {
+            assert!(args.iter().any(|arg| arg == wanted), "falta {wanted}: {args:?}");
+        }
+        assert!(!args.iter().any(|arg| arg.starts_with("features.image_generation") || arg.starts_with("features.shell") || arg == "--model"), "{args:?}");
+        assert!(!drawing_args(dir, None).iter().any(|arg| arg.starts_with("--image")));
+    }
+
+    #[test]
+    fn the_thread_id_is_only_what_serves_as_a_folder_name() {
+        let started = r#"{"type":"thread.started","thread_id":"01a2d2d4-7709-7be2-8b9d-259004ceb17c"}"#;
+        assert_eq!(thread_id(started).as_deref(), Some("01a2d2d4-7709-7be2-8b9d-259004ceb17c"));
+        assert_eq!(thread_id(&started.replace("01a2d2d4", "../01a2d2d4")), None);
+        assert_eq!(thread_id(r#"{"type":"turn.started"}"#), None);
     }
 
     #[test]

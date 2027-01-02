@@ -65,7 +65,7 @@ impl Event {
 }
 
 /// A falha no diário. O `detail` fica só na tela: pode trazer o nome dos compromissos e o e-mail da conta.
-fn trace(error: &Failure) -> String { format!("status={:?} code={}", error.status, error.code.as_deref().unwrap_or("-")) }
+pub(super) fn trace(error: &Failure) -> String { format!("status={:?} code={}", error.status, error.code.as_deref().unwrap_or("-")) }
 
 /// A agenda lida da dona e quando perguntar de novo.
 #[derive(Default)]

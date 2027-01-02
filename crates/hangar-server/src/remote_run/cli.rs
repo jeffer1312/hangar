@@ -26,6 +26,8 @@ pub fn cli(args: &[String]) -> ExitCode {
         [flag, machine, sep, argv @ ..] if flag == "--machine" && sep == "--" && !argv.is_empty() => (machine, argv),
         _ => { eprintln!("{USAGE}"); return 2.into(); }
     };
+    // Eles já chegaram trocados: nem lá nem aqui rodaria o comando pedido.
+    if std::env::args_os().any(|arg| arg.to_str().is_none()) { eprintln!("hangar: remote-run só aceita argumentos em UTF-8"); return 2.into(); }
     let ready = Server::local().and_then(|server| Ok((server, prepare(machine, argv)?)));
     let (server, outgoing) = match ready {
         Ok(ready) => ready,
@@ -63,6 +65,7 @@ pub fn allow_packages() -> ExitCode {
 fn prepare(machine: &str, argv: &[String]) -> Result<Outgoing, String> {
     if !cfg!(target_os = "linux") { return Err("por enquanto só o Linux manda comandos para outra máquina".into()); }
     let tool = eligible::portable(argv).map_err(|stay| stay.to_string())?;
+    if std::fs::metadata("/dev/stdin").is_ok_and(|input| input.is_file()) { return Err("o comando lê um arquivo pela entrada, que não vai para outra máquina".into()); }
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
     let vars = std::env::vars_os().map(|(name, value)| match (name.into_string(), value.into_string()) {
         (Ok(name), Ok(value)) => Ok((name, value)),
@@ -74,7 +77,7 @@ fn prepare(machine: &str, argv: &[String]) -> Result<Outgoing, String> {
     let folder = tool.folder(&root, &cwd);
     let cargo_home = eligible::cargo_home(&std::env::home_dir().unwrap_or_default());
     if let Some(stay) = eligible::outside_config(&cargo_home, &root, &folder, |path| git::ignored(&root, path).unwrap_or(true)) { return Err(stay.to_string()); }
-    git::check(&root).and_then(|()| git::check_filters(&root)).map_err(|error| error.detail)?;
+    git::check(&root).map_err(|error| error.detail)?;
     let metadata = metadata(argv, &folder)?;
     if let Some(stay) = eligible::outside_package(&metadata, &root) { return Err(stay.to_string()); }
     // Sem o `Cargo.lock` daqui, lá o cargo escolheria outras versões das dependências.

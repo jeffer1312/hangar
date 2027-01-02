@@ -20,6 +20,9 @@ describe('códigos com frase própria', () => {
     'opencode_conversation_failed', 'opencode_stop_failed', 'opencode_offline', 'opencode_answer_invalid',
     'opencode_model_invalid', 'opencode_unsupported', 'opencode_sidecar_unreadable', 'opencode_entry_conflict',
     'opencode_not_ready', 'erro_rota_so_opencode',
+    // Personagem do Assistente desenhado pela IA.
+    'look_drawing_busy', 'look_drawing_no_codex', 'look_drawing_limit', 'look_drawing_refused', 'look_drawing_timeout', 'look_drawing_failed', 'look_drawing_gone',
+    'look_image_unsupported', 'look_image_too_large', 'look_image_dimensions',
     // Par externo.
     'erro_grupo_orq_par_externo', 'erro_par_repetido', 'erro_par_remetente_invalido',
     // Painel da fila.

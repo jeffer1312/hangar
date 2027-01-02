@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Text, View } from 'react-native';
+import { AccessibilityInfo, Platform, Pressable, Text, View } from 'react-native';
 import type { NativeStackNavigationProp } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
@@ -8,6 +8,7 @@ import { chatStore } from '../../../../src/stores/chat';
 import { useServers } from '../../../../src/stores/servers';
 import { AskStepper } from '../../../../src/features/ask/AskStepper';
 import { useAskColor } from '../../../../src/ui/AskFill';
+import { Icon } from '../../../../src/ui/Icon';
 import { askDraftScope } from '../../../../src/features/ask/askDraft';
 import { NightAskCountdown } from '../../../../src/features/night/NightAskCountdown';
 import { answerQuestions, skipQuestion } from '@hangar/core';
@@ -20,6 +21,8 @@ import { useDeliveryMode, useQueueDelivery } from '../../../../src/chat/useQueue
 const askKey = (payload: AskQuestionPayload) => JSON.stringify([
   payload.interaction_id, payload.request_id, payload.request_id == null ? payload.questions : null,
 ]);
+
+const android = Platform.OS === 'android';
 
 export default function AskSheet() {
   const { theme } = useUnistyles();
@@ -179,9 +182,11 @@ export default function AskSheet() {
     }
   };
 
+  const close = () => { if (router.canGoBack()) router.back(); };
+
   return (
     <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.root}>
-      <View style={styles.inner} accessibilityViewIsModal onAccessibilityEscape={() => { if (router.canGoBack()) router.back(); }}>
+      <View style={styles.inner} accessibilityViewIsModal onAccessibilityEscape={close}>
         <View collapsable={false} style={styles.status}>
           <View style={[styles.symbol, amber && { backgroundColor: theme.tokens.pill.input.bg }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
             <Text style={[styles.questionMark, amber && { color: askColor }]}>?</Text>
@@ -193,6 +198,11 @@ export default function AskSheet() {
             <View style={styles.dot} />
             <Text style={styles.waitLabel}>{m.estado_aguardando()}</Text>
           </View>
+          {android ? (
+            <Pressable onPress={close} accessibilityRole="button" accessibilityLabel={m.native_close()} style={styles.close}>
+              <Icon name="X" size={20} color={theme.tokens.text.secondary} />
+            </Pressable>
+          ) : null}
         </View>
         <NightAskCountdown serverId={serverId} name={sessionName} style={styles.night} />
         <AskStepper key={request.generation} scope={askDraftScope(serverId, sessionName)} payload={payload} onSubmit={handleSubmit} onClose={handleCancel}
@@ -229,6 +239,7 @@ const styles = StyleSheet.create((theme) => ({
   wait: { flexDirection: 'row', alignItems: 'center', marginLeft: 'auto', gap: theme.base.space[1.5] },
   dot: { width: 7, height: 7, borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.status.warning },
   waitLabel: { ...theme.type.label, color: theme.tokens.status.warning, textTransform: 'capitalize' },
+  close: { width: 44, height: 44, marginVertical: -theme.base.space[2], alignItems: 'flex-end', justifyContent: 'center' },
   night: { marginHorizontal: theme.base.space[4], marginTop: theme.base.space[2] },
   empty: {
     flex: 1,

@@ -48,7 +48,8 @@ pub fn uptime() -> f64 { 0.0 }
 
 /// A trava, se ninguém a segura.
 fn try_lock(path: &Path) -> std::io::Result<Option<File>> {
-    let file = File::options().create(true).append(true).open(path)?;
+    // `read`: o Windows recusa a trava num arquivo aberto só para acrescentar.
+    let file = File::options().read(true).create(true).append(true).open(path)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),

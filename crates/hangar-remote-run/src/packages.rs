@@ -113,6 +113,8 @@ impl Manager {
             Self::Apt => Command::new("timeout").args([SEARCH_LIMIT, "apt-file", "-x", "search", &pattern]).env("LC_ALL", "C").output(),
             Self::Pacman => Command::new("timeout").args([SEARCH_LIMIT, "pacman", "-Fxq", "--", pattern.trim_start_matches("^/").trim_start_matches('^')]).env("LC_ALL", "C").output(),
         }.ok()?;
+        // Cortada pelo prazo, a lista pela metade esconderia que o arquivo está em pacotes demais.
+        if !out.status.success() { return None; }
         pick(self, want.kind, &String::from_utf8_lossy(&out.stdout))
     }
 }

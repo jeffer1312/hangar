@@ -2,7 +2,7 @@
 //! dela fica igual aos arquivos, e o git só regrava o que mudou de conteúdo.
 use std::{fs, path::Path};
 
-use crate::git::{FAILED, GitManifest, Result, VERIFY_FAILED, check_chain, fail, git, git_ok, in_ref, ok, out_ref, refuse_filters, run, validate};
+use crate::git::{ALTERED, FAILED, GitManifest, Result, VERIFY_FAILED, check_chain, disk_digest, fail, git, git_ok, in_ref, ok, out_ref, run, validate};
 
 /// O commit da origem no último pacote, que ela ainda tem: o próximo não leva de novo os que não foram publicados.
 const LAST: &str = "refs/hangar/copy/last";
@@ -40,8 +40,8 @@ pub fn tips(copy: &Path) -> Result<Vec<String>> {
 }
 
 /// Leva a cópia ao retrato `manifest`: HEAD no commit da origem, pasta e índice nos arquivos dela. Do que o git ignora, só
-/// fica o que tem um destes nomes (`keep`).
-pub fn apply(copy: &Path, bundle: &Path, manifest: &GitManifest, keep: &[&str]) -> Result<()> {
+/// fica o que tem um destes nomes (`keep`). `disk`: o que a origem leu dos arquivos dela, byte a byte.
+pub fn apply(copy: &Path, bundle: &Path, manifest: &GitManifest, disk: &str, keep: &[&str]) -> Result<()> {
     validate(copy, manifest)?;
     let reference = in_ref(&manifest.id);
     ok(git(copy).args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--"]).arg(bundle)
@@ -58,7 +58,6 @@ pub fn apply(copy: &Path, bundle: &Path, manifest: &GitManifest, keep: &[&str]) 
     clean.args(["clean", "-ffdqx"]);
     for name in keep { clean.args(["-e", name]); }
     ok(&mut clean)?;
-    refuse_filters(&mut git(copy))?;
     // Só o HEAD muda: o índice fica nos arquivos, com as datas que evitam regravar tudo na próxima vez.
     git_ok(copy, &["update-ref", "--no-deref", "HEAD", &manifest.tip])?;
     git_ok(copy, &["update-ref", LAST, &manifest.tip])?;
@@ -67,17 +66,23 @@ pub fn apply(copy: &Path, bundle: &Path, manifest: &GitManifest, keep: &[&str]) 
     if git_ok(copy, &["write-tree"])? != tree || run(git(copy).args(["diff-files", "--quiet"]))?.code != 0 {
         return Err(fail(VERIFY_FAILED, "os arquivos da cópia diferem dos da origem"));
     }
+    if disk_digest(copy, &|| git(copy))? != disk {
+        // O índice diria que eles estão em dia: sem ele, a próxima vez regrava todos.
+        fs::remove_file(copy.join(".git").join("index")).map_err(|e| fail(FAILED, format!("apagar o índice da cópia: {e}")))?;
+        return Err(fail(ALTERED, "os arquivos no disco não são os que o git guarda: filtro, quebra de linha, permissão, link ou arquivo que ele foi mandado não olhar"));
+    }
     Ok(())
 }
 
-#[cfg(test)]
+// Só o Linux manda e recebe comandos; no Windows, o git do sistema converte a quebra de linha de um lado só.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::path::PathBuf;
     use std::process::Command;
     use std::time::{Duration, SystemTime};
 
     use super::*;
-    use crate::git::{BASE_MISSING, FILTER, export_from};
+    use crate::git::{BASE_MISSING, export_from};
 
     const BUILD: &[&str] = &["target"];
     const LIMIT: u64 = 100 * 1024 * 1024;
@@ -117,9 +122,9 @@ mod tests {
         /// Os arquivos novos que foram.
         fn send(&self, id: &str, keep: &[&str]) -> Vec<String> {
             let copy = self.at("copies/app");
-            let (export, added) = export_from(&self.at("work"), id, &self.at("out"), LIMIT, &[], &tips(&copy).unwrap()).unwrap();
-            apply(&copy, &export.bundle, &export.manifest, keep).unwrap();
-            added
+            let (export, sent) = export_from(&self.at("work"), id, &self.at("out"), LIMIT, &[], &tips(&copy).unwrap()).unwrap();
+            apply(&copy, &export.bundle, &export.manifest, &sent.disk, keep).unwrap();
+            sent.added
         }
     }
 
@@ -165,21 +170,54 @@ mod tests {
     }
 
     #[test]
-    fn a_filter_of_either_machine_is_refused() {
+    fn bytes_that_git_hides_are_refused_and_the_copy_recovers() {
         let case = Case::new();
         let (work, copy) = (case.at("work"), case.at("copies/app"));
-        let export = || export_from(&work, "um", &case.at("out"), LIMIT, &[], &tips(&copy).unwrap());
-        let (sent, _) = export().unwrap();
-        let rule = |folder: &Path, text: &str| {
-            fs::create_dir_all(folder.join(".git/info")).unwrap();
-            fs::write(folder.join(".git/info/attributes"), text).unwrap();
+        let once = |id: &str| {
+            let (export, sent) = export_from(&work, id, &case.at("out"), LIMIT, &[], &tips(&copy).unwrap()).unwrap();
+            apply(&copy, &export.bundle, &export.manifest, &sent.disk, BUILD).map_err(|error| error.code)
         };
-        rule(&copy, "*.rs filter=x\n");
-        assert_eq!(apply(&copy, &sent.bundle, &sent.manifest, BUILD).unwrap_err().code, FILTER);
-        rule(&copy, "*.rs -filter\n");
-        apply(&copy, &sent.bundle, &sent.manifest, BUILD).unwrap();
-        fs::write(work.join(".gitattributes"), "same.rs filter=x\n").unwrap();
-        assert_eq!(export().unwrap_err().code, FILTER);
+        fs::write(work.join(".gitattributes"), "*.cmd text eol=crlf\n").unwrap();
+        fs::write(work.join("run.cmd"), "um\r\n").unwrap();
+        fs::write(work.join("new.rs"), "um\r\ndois\r\n").unwrap();
+        assert_eq!(once("conversao-igual"), Ok(()));
+        fs::write(work.join("run.cmd"), "um\n").unwrap();
+        assert_eq!(once("quebra-so-la"), Err(ALTERED));
+        fs::write(work.join("run.cmd"), "um\r\n").unwrap();
+        sh(&work, &["config", "core.autocrlf", "input"]);
+        assert_eq!(once("quebra-so-aqui"), Err(ALTERED));
+        sh(&work, &["config", "--unset", "core.autocrlf"]);
+        sh(&work, &["update-index", "--assume-unchanged", "same.rs"]);
+        fs::write(work.join("same.rs"), "outro").unwrap();
+        assert_eq!(once("nao-olha"), Err(ALTERED));
+        sh(&work, &["update-index", "--no-assume-unchanged", "same.rs"]);
+        // O nome entre aspas não pode ser lido como o do arquivo sem elas.
+        fs::write(work.join("\"new.rs\""), "um\r\n").unwrap();
+        fs::write(work.join("duas\nlinhas"), "um\n").unwrap();
+        std::os::unix::fs::symlink("same.rs", work.join("link")).unwrap();
+        sh(&work, &["add", "link"]);
+        assert_eq!(once("nomes-e-link"), Ok(()));
+        sh(&work, &["config", "core.autocrlf", "input"]);
+        fs::write(work.join("new.rs"), "um\n").unwrap();
+        assert_eq!(once("nome-entre-aspas"), Err(ALTERED));
+        sh(&work, &["config", "--unset", "core.autocrlf"]);
+        sh(&work, &["config", "core.symlinks", "false"]);
+        fs::remove_file(work.join("link")).unwrap();
+        fs::write(work.join("link"), "same.rs").unwrap();
+        assert_eq!(once("link-vira-arquivo"), Err(ALTERED));
+        sh(&work, &["config", "--unset", "core.symlinks"]);
+        fs::remove_file(work.join("link")).unwrap();
+        sh(&work, &["config", "core.fileMode", "false"]);
+        fs::set_permissions(work.join("same.rs"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(once("programa-so-aqui"), Err(ALTERED));
+        sh(&work, &["config", "core.fileMode", "true"]);
+        fs::write(copy.join(".git/info/attributes"), "*.rs filter=x\n").unwrap();
+        sh(&copy, &["config", "filter.x.smudge", "tr a-z A-Z"]);
+        sh(&copy, &["config", "filter.x.clean", "tr A-Z a-z"]);
+        assert_eq!(once("filtro"), Err(ALTERED));
+        fs::remove_file(copy.join(".git/info/attributes")).unwrap();
+        assert_eq!(once("voltou"), Ok(()));
+        assert_eq!(fs::read_to_string(copy.join("same.rs")).unwrap(), "outro");
     }
 
     #[test]
