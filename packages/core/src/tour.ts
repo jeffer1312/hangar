@@ -172,6 +172,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'pair-access', anchor: 'pair-access', need: 'none', screen: 'chat' },
   // Webhooks pelo Hangar Connect: URL pública fixa para portas locais sem ngrok.
   { id: 'webhooks', anchor: 'settings-webhooks', need: 'none', screen: 'settings' },
+  // A página é mais uma linha em Integrações e extensões: ninguém procura ali que o Muse ou o ChatGPT podem usar o Hangar.
+  { id: 'outside_apps', anchor: 'settings-outside-apps', need: 'none', screen: 'settings' },
   // A lista de Máquinas passou a dizer qual é a principal: a dica conta o que ela leva sozinha e o que espera o toque.
   { id: 'main-machine', anchor: 'settings-main-machine', need: 'none', screen: 'settings' },
   // O relógio na linha parece só a hora: a dica diz que é a tarefa agendada e onde abri-la.

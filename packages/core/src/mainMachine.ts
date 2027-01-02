@@ -317,6 +317,19 @@ export function mainChoiceToRemember(servers: readonly Server[], reads: MainMach
   return currentMainChoice(servers, reads, remembered) ?? remembered;
 }
 
+/** Por onde entra o que fala com uma máquina só, como os apps de fora. `choose`: há várias e nenhuma escolhida. `missing`: a principal
+ *  não está na lista deste app. `off`: a máquina certa não responde. */
+export type MainMachineHost = { state: 'reading' | 'choose' | 'missing' } | { state: 'ready' | 'off'; server: Server };
+export function mainMachineHost(servers: readonly Server[], reads: MainMachineReads, remembered: MainChoice | null): MainMachineHost {
+  const machines = machinesOf(servers, reads);
+  const choice = currentMainChoice(servers, reads, remembered);
+  const host = machines.length === 1 ? machines[0] : choice && machines.find((machine) => machine.id === choice.main);
+  if (host) return { state: host.read?.state === 'offline' ? 'off' : 'ready', server: host.server };
+  // Quem ainda não respondeu pode ser a principal, ou saber qual é.
+  if (machines.some((machine) => !machine.read)) return { state: 'reading' };
+  return { state: choice ? 'missing' : 'choose' };
+}
+
 // ---- Quando perguntar ----
 
 export type GateStatus = 'reading' | 'on' | 'offline' | 'refused' | 'outdated' | 'unnamed' | 'failed';

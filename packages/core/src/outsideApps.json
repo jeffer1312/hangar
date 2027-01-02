@@ -1,0 +1,7 @@
+[
+  { "kind": "muse", "name": "Muse", "handoff": "message", "link": "https://muse.ai" },
+  { "kind": "chatgpt", "name": "ChatGPT", "handoff": "address", "link": "https://chatgpt.com/plugins" },
+  { "kind": "claude", "name": "Claude", "handoff": "open", "link": "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Hangar&connectorUrl={url}" },
+  { "kind": "grok", "name": "Grok Bot", "handoff": "message", "link": "https://x.ai/bot" },
+  { "kind": "other", "name": "", "handoff": "address", "link": "" }
+]

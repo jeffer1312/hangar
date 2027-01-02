@@ -11,6 +11,7 @@ export * from './servers';
 export * from './machineImport';
 export * from './machinePeers';
 export * from './mainMachine';
+export * from './outsideApps';
 export * from './machineSend';
 export * from './rota';
 export * from './share';
