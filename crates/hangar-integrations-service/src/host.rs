@@ -25,7 +25,8 @@ pub struct Machine {
     pub online: bool,
 }
 
-/// Quem pediu a chamada. O Assistente só lê; a voz escreve no pedido falado do dono.
+/// Quem pediu a chamada. O Assistente só lê; a voz escreve no pedido falado do dono; o app de fora escreve com a aprovação
+/// dele, como uma sessão.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallOrigin {
@@ -33,12 +34,23 @@ pub enum CallOrigin {
     Session,
     Assistant,
     Voice,
+    App,
 }
 
 impl CallOrigin {
-    /// A voz e o Assistente não são sessão: agem como o dono.
+    /// A voz, o Assistente e o app de fora não são sessão: agem como o dono.
     pub(crate) fn is_session(self) -> bool {
         self == Self::Session
+    }
+
+    /// Sem sessão por trás: o projeto só vale quando a chamada diz qual.
+    pub(crate) fn is_outside_sessions(self) -> bool {
+        matches!(self, Self::Voice | Self::App)
+    }
+
+    /// Como a outra máquina o lê: um Hangar anterior não conhece o app de fora, e a sessão pede a mesma aprovação.
+    pub(crate) fn on_the_wire(self) -> Self {
+        if self == Self::App { Self::Session } else { self }
     }
 }
 

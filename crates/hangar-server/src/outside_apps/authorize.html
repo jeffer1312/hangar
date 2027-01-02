@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="__LANG__">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Hangar</title>
+<style nonce="__NONCE__">
+:root{color-scheme:dark;--ink:#e6e0e2;--mute:#a39a9e;--line:rgba(255,248,244,.16);--accent:#7c87e8;--ok:#34c25e}
+*{box-sizing:border-box;margin:0}
+body{min-height:100dvh;display:grid;place-items:center;padding:28px 22px;background:radial-gradient(120% 60% at 50% 0,rgba(124,135,232,.26),rgba(124,135,232,0) 70%),#121013;color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+main{width:100%;max-width:400px;text-align:center}
+.mark{width:72px;height:72px;margin:0 auto 26px;border-radius:20px;display:grid;place-items:center;color:#fff;background:linear-gradient(180deg,#8d97f2,#6470d8);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 0 0 8px rgba(124,135,232,.14),0 14px 44px rgba(124,135,232,.45)}
+.mark path{stroke-dasharray:1;animation:draw .7s cubic-bezier(.23,1,.32,1) both}
+.mark path:nth-child(2){animation-delay:.08s}.mark path:nth-child(3){animation-delay:.16s}
+@keyframes draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+h1{font-size:25px;line-height:1.18;letter-spacing:-.02em;font-weight:600;text-wrap:balance}
+p{margin-top:10px;color:var(--mute);text-wrap:balance}
+.code{display:flex;justify-content:center;gap:10px;margin:28px 0 22px}
+.code span{width:58px;height:70px;border-radius:16px;display:grid;place-items:center;font-size:34px;font-weight:600;font-variant-numeric:tabular-nums;background:linear-gradient(180deg,#2d282f,#211d23);box-shadow:inset 0 0 0 1px var(--line)}
+.wait{display:inline-flex;align-items:center;gap:10px;margin-top:22px;color:var(--mute);font-size:15px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--accent);animation:beat 1.6s ease-in-out infinite}
+@keyframes beat{50%{opacity:.3}}
+[data-state=go] .dot{background:var(--ok);animation:none}
+[data-state=go] .code,[data-state=declined] .code,[data-state=gone] .code,[data-state=closed] .code{display:none}
+[data-state=declined] .wait,[data-state=gone] .wait,[data-state=closed] .wait{display:none}
+@media (prefers-reduced-motion:reduce){.mark path,.dot{animation:none}}
+</style>
+</head>
+<body>
+<main id="page" data-state="__STATE__" data-ticket="__TICKET__">
+<div class="mark"><svg width="40" height="40" viewBox="0 0 200 200" fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" aria-hidden="true"><path pathLength="1" d="M34.18 154A76 76 0 1 1 165.82 154"/><path pathLength="1" d="M49.59 132.38A53 53 0 1 1 150.41 132.38"/><path pathLength="1" d="M70.16 119.14A30 30 0 1 1 129.84 119.14"/></svg></div>
+<h1 id="title">__TITLE__</h1>
+<p id="text">__TEXT__</p>
+<div class="code" role="img" aria-label="__CODE__">__DIGITS__</div>
+<div class="wait" role="status"><i class="dot"></i><span id="wait">__WAIT__</span></div>
+</main>
+<script type="application/json" id="words">__WORDS__</script>
+<script nonce="__NONCE__">
+(() => {
+  const page = document.getElementById('page'), words = JSON.parse(document.getElementById('words').textContent);
+  const show = state => {
+    page.dataset.state = state;
+    const [title, text] = words[state];
+    document.getElementById('title').textContent = title;
+    document.getElementById('text').textContent = text;
+    if (state === 'go') document.getElementById('wait').textContent = words.back;
+  };
+  const ask = async () => {
+    let answer = null;
+    try {
+      const response = await fetch('authorize/status?ticket=' + encodeURIComponent(page.dataset.ticket), {cache: 'no-store'});
+      if (response.ok) answer = await response.json();
+    } catch { /* a rede voltou a dormir: a próxima volta pergunta de novo */ }
+    if (answer && answer.state !== 'waiting') {
+      show(answer.state);
+      if (answer.url) location.replace(answer.url);
+      return;
+    }
+    setTimeout(ask, 1500);
+  };
+  if (page.dataset.ticket) ask();
+})();
+</script>
+</body>
+</html>

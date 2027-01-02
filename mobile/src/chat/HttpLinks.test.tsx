@@ -8,6 +8,7 @@ import { InlineText } from './InlineText';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
+vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAwareScrollView: (await import('react-native')).ScrollView }));
 vi.mock('react-native', async (original) => {
   const native = await original<typeof import('react-native')>();
   return { ...native, Text: (props: TextProps) => createElement(native.Text, {

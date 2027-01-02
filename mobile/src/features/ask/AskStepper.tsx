@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, Text, TextInput, View, type ScrollViewProps } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
+import { KeyboardAwareScrollView, type KeyboardAwareScrollViewProps } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { questionImages, splitRecommendation, type AnswerItem, type AskQuestionPayload } from '@hangar/core';
@@ -9,6 +10,7 @@ import { questionSize } from './questionSize';
 import { askDraftKey, clearAskDraft, readAskDraft, saveAskDraft } from './askDraft';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
+import { MultilineInput } from '../../ui/MultilineInput';
 import { semEmoji } from '../../ui/semEmoji';
 import { superficie } from '../../theme/superficie';
 import { useAskColor } from '../../ui/AskFill';
@@ -17,6 +19,9 @@ import { SelectionPressable } from '../../chat/SelectionPressable';
 
 // Só carrega com imagem na pergunta: os anexos puxam áudio, visor e imagem nativos que a pergunta comum não usa.
 const CitedFiles = lazy(() => import('../../chat/CitedFiles').then((mod) => ({ default: mod.CitedFiles })));
+
+/** O Confirmar fica logo abaixo do campo e também precisa escapar do teclado. */
+const BELOW_CURSOR = 88;
 
 interface Props {
   /** A conversa da pergunta (servidor e sessão), que separa os rascunhos. */
@@ -137,15 +142,16 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
     </Pressable>
   );
 
-  const scroll: ScrollViewProps = {
+  const scroll: KeyboardAwareScrollViewProps = {
     contentContainerStyle: [styles.scroll, { paddingBottom: insets.bottom + theme.base.space[6] }],
     keyboardShouldPersistTaps: 'handled', keyboardDismissMode: 'on-drag',
+    bottomOffset: BELOW_CURSOR, disableScrollOnKeyboardHide: true,
   };
 
   // Revisão quando step fora das perguntas
   if (step >= questions.length) {
     return (
-      <ScrollView {...scroll}>
+      <KeyboardAwareScrollView {...scroll}>
         {more}
         {/* Escolha única avança sozinha ao tocar: sem esta volta, um toque errado na ÚLTIMA
             pergunta (ou na única) só tinha saída pelo cancelar, que descarta tudo. */}
@@ -179,7 +185,7 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
         <Pressable onPress={() => onClose?.(displayed)} style={styles.ghostBtn} accessibilityRole="button">
           <Text style={[styles.ghostTxt, { color: theme.tokens.text.secondary }]}>{m.comum_cancelar()}</Text>
         </Pressable>
-      </ScrollView>
+      </KeyboardAwareScrollView>
     );
   }
 
@@ -198,7 +204,7 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
   const directTextOnly = (isCodex || isAntigravity) && q.options.length === 0;
 
   return (
-    <ScrollView {...scroll}>
+    <KeyboardAwareScrollView {...scroll}>
       {more}
       <View style={styles.stepNav}>
         {step > 0 ? back : null}
@@ -296,16 +302,18 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
         )
       ) : (
         <View style={[styles.textEscape, { borderTopColor: theme.tokens.border.subtle }]}>
-          <TextInput
+          <MultilineInput
             style={styles.fieldInput}
             value={textValue}
-            onChangeText={setTextValue}
+            // Quebra de linha colada vira espaço: na sessão com terminal o servidor recusa a resposta que a traz.
+            onChangeText={(text) => setTextValue(text.replace(/\s*\n\s*/g, ' '))}
+            multiline={!q.isSecret}
+            submitBehavior="blurAndSubmit"
             secureTextEntry={q.isSecret}
             autoCorrect={!q.isSecret}
             autoCapitalize={q.isSecret ? 'none' : 'sentences'}
             accessibilityLabel={q.question}
             placeholder={m.askq_sua_resposta()}
-            placeholderTextColor={theme.tokens.text.muted}
             autoFocus
           />
           <View style={styles.textActions}>
@@ -330,7 +338,7 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
           </View>
         </View>
       )}
-    </ScrollView>
+    </KeyboardAwareScrollView>
   );
 }
 
@@ -474,11 +482,12 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: superficie(theme),
     borderColor: theme.palette === 'neutral' ? theme.tokens.border.default : theme.tokens.border.strong,
     color: theme.tokens.text.primary,
-    height: 44,
+    minHeight: 44,
     borderWidth: 1,
     borderRadius: theme.base.radius.md,
     fontSize: theme.base.text.sm,
     paddingHorizontal: theme.base.space[3],
+    textAlignVertical: 'center',
   },
   textActions: {
     gap: theme.base.space[2],

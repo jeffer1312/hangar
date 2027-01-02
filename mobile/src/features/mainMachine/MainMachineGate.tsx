@@ -1,11 +1,9 @@
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AccessibilityInfo, BackHandler, Keyboard, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
-import Animated, { Easing, FadeIn, FadeInDown, FadeOut, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
+import { AccessibilityInfo, BackHandler, Pressable, ScrollView, Text, View } from 'react-native';
+import Animated, { FadeIn, FadeInDown, FadeOut, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { scheduleOnRN } from 'react-native-worklets';
 import { useShallow } from 'zustand/react/shallow';
 import {
   currentMainChoice, joinList, mainMachineDifferences, mainMachineDoneText, mainMachineGate, mainMachineLinkText, mainMachineProgress, MAIN_MACHINE_STEPS,
@@ -21,9 +19,9 @@ import { useSettingsColors, withAlpha } from '../config/colors';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { closeMainMachine, nextPace, retryMainMachine, saveChoice, settle, skipMainMachine, startPace, useMainMachine, useMainMachineFollow, type Pace } from './store';
 import { GhostButton, MainButton } from './Buttons';
+import { useFullScreen } from './fullScreen';
 import { OUT, Reveal, Stage, STAGE_HEIGHT, useClock, type StageMachine, type StagePhase } from './Stage';
 
-const SHEET = Easing.bezierFn(0.32, 0.72, 0, 1);
 // Enquanto espera a pessoa: outra tela dela pode ter escolhido.
 const WAIT_READ_MS = 5_000;
 const SEND_READ_MS = 700;
@@ -33,8 +31,6 @@ const RETURN_READ_MS = 15_000;
 const SLOW_MS = 20_000;
 /** A principal vai ao centro e as linhas se desenham antes do primeiro ícone partir. */
 const LAUNCH_MS = 1_400;
-const MAX_WIDTH = 560;
-const ROW = 62;
 const STEPS: Record<MainMachineStep, { icon: IconName; title: () => string; hint: () => string }> = {
   settings: { icon: 'SlidersHorizontal', title: m.main_machine_step_settings, hint: m.main_machine_step_settings_hint },
   keys: { icon: 'Key', title: m.main_machine_step_keys, hint: m.main_machine_step_keys_hint },
@@ -91,8 +87,6 @@ function usePace(progress: MainMachineProgress, start: number | null): { pace: P
 function Question() {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const insets = useSafeAreaInsets();
-  const { width, height, fontScale } = useWindowDimensions();
   const still = useReducedMotion();
   const away = useContext(WorkingMarkPaused);
   const clock = useClock(!still && !away);
@@ -119,19 +113,8 @@ function Question() {
   const trouble = progress.machines.filter((machine) => machine.state === 'failed' || machine.state === 'unlinked');
 
   // ---- Entrada e saída ----
-  const lift = useSharedValue(still ? 0 : 1);
-  const leaving = useRef(false);
-  useEffect(() => {
-    Keyboard.dismiss();
-    lift.value = still ? 0 : withTiming(0, { duration: 550, easing: SHEET });
-  }, [lift, still]);
-  const leave = (then?: () => void) => {
-    if (leaving.current) return;
-    leaving.current = true;
-    const finish = () => { closeMainMachine(); void settle(); then?.(); };
-    if (still) { finish(); return; }
-    lift.value = withTiming(1, { duration: 450, easing: SHEET }, () => { scheduleOnRN(finish); });
-  };
+  const { leaving, slide, column, top, bottom, scale, roomy, ...screen } = useFullScreen(Math.min(gate.machines.length, 4));
+  const leave = (then?: () => void) => screen.leave(() => { closeMainMachine(); void settle(); then?.(); });
   // Com diferença, a tela de decidir continua desta, no mesmo fundo.
   const next = () => {
     haptic.selection();
@@ -141,7 +124,6 @@ function Question() {
     closeMainMachine(true);
     void settle();
   };
-  const slide = useAnimatedStyle(() => ({ transform: [{ translateY: lift.value * height }] }));
   useEffect(() => {
     const back = BackHandler.addEventListener('hardwareBackPress', () => true);
     return () => back.remove();
@@ -208,15 +190,6 @@ function Question() {
     };
   }), [gate, progress, main, apart, icons, phase, pace.steps]);
 
-  const column = Math.min(width, MAX_WIDTH);
-  const top = Math.max(insets.top - 8, theme.base.space[3]);
-  const bottom = Math.max(insets.bottom, theme.base.space[4]);
-  // Letra grande e tela baixa: o palco cede lugar à lista; o botão nunca sai da tela.
-  const text = Math.max(1, fontScale);
-  const room = (rows: number) => (height - top - 104 * text - 80 - 18 * text - bottom - Math.min(gate.machines.length, rows) * ROW * text) / STAGE_HEIGHT;
-  const scale = Math.min(1, Math.max(0.5, room(4)));
-  // Sem lugar nem para ele pela metade com duas máquinas à vista: some, e só o botão fica fora da rolagem.
-  const roomy = room(2) >= 0.5;
   const scroll = useRef<ScrollView>(null);
   useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [phase]);
   // Só depois de a principal ter gravado: antes disso, continuar fecharia a pergunta sem escolha.
@@ -288,7 +261,7 @@ function Question() {
 }
 
 /** Enche a coluna e troca de conteúdo desbotando. */
-function Fade({ still, children }: { still: boolean; children: ReactNode }) {
+export function Fade({ still, children }: { still: boolean; children: ReactNode }) {
   return <Animated.View entering={still ? undefined : FadeIn.duration(220).delay(150)} exiting={still ? undefined : FadeOut.duration(200)}>{children}</Animated.View>;
 }
 
@@ -337,13 +310,17 @@ const stepText = (step: MainMachineStep, state: MainMachineStepState): string =>
   : state === 'failed' ? m.main_machine_step_failed() : STEPS[step].hint());
 
 function StepRow({ step, index, state }: { step: MainMachineStep; index: number; state: MainMachineStepState }) {
+  const { icon, title } = STEPS[step];
+  return <StepLine icon={icon} title={title()} text={stepText(step, state)} index={index} last={index === MAIN_MACHINE_STEPS.length - 1} state={state} />;
+}
+
+/** Um passo ligado ao seguinte: acende na vez dele, e a linha enche quando termina. */
+export function StepLine({ icon, title, text, index, last, state }: { icon: IconName; title: string; text: string; index: number; last: boolean; state: MainMachineStepState }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const still = useReducedMotion();
-  const { icon, title } = STEPS[step];
   const { success, warning } = theme.tokens.status;
-  const text = stepText(step, state);
-  return <Animated.View accessible accessibilityLabel={`${title()}, ${text}`} style={styles.step}
+  return <Animated.View accessible accessibilityLabel={`${title}, ${text}`} style={styles.step}
     entering={still ? undefined : FadeInDown.duration(450).delay(250 + index * 70).easing(OUT).withInitialValues({ transform: [{ translateY: 14 }] })}>
     <View style={[styles.stepIcon, { backgroundColor: theme.tokens.bg.elevated, borderColor: theme.tokens.border.default }]}>
       <Icon name={icon} size={20} color={c.faint} />
@@ -359,12 +336,12 @@ function StepRow({ step, index, state }: { step: MainMachineStep; index: number;
         <Icon name="TriangleAlert" size={20} color={warning} />
       </Reveal>
     </View>
-    {index < MAIN_MACHINE_STEPS.length - 1 ? <View style={[styles.link, { backgroundColor: theme.tokens.border.strong }]}>
+    {!last ? <View style={[styles.link, { backgroundColor: theme.tokens.border.strong }]}>
       <Reveal on={state === 'done'} from={1} duration={250} delay={50} style={[StyleSheet.absoluteFill, { backgroundColor: success }]} />
     </View> : null}
     <View style={styles.rowText}>
-      <Text style={[styles.stepTitle, { color: c.text }]}>{title()}</Text>
-      <Animated.Text key={state} entering={still ? undefined : FadeIn.duration(200)}
+      <Text style={[styles.stepTitle, { color: c.text }]}>{title}</Text>
+      <Animated.Text key={text} entering={still ? undefined : FadeIn.duration(200)}
         style={[styles.stepText, { color: state === 'done' ? success : state === 'failed' ? warning : c.muted }]}>{text}</Animated.Text>
     </View>
   </Animated.View>;

@@ -4,7 +4,7 @@ import { _limparEsfriamentoParaTestes } from './esfriamento';
 import {
   acknowledgeConflicts, chooseMain, currentMainChoice, decisionCards, decisionCardTitle, decisionCardWhere, decisionChoiceText, decisionHint, decisionLineDetail, decisionLineTitle, decisionPicked, decisionSummary,
   decisionTasks, mainMachineBatch, mainMachineCannotUndo, mainMachineCodeText, mainMachineConflicts, mainMachineDifferences, mainMachineName,
-  mainChoiceToRemember, mainMachineDoneText, mainMachineEntryName, mainMachineGate, mainMachineProgress, mainMachineTapText, newDecisionBatch, NO_CHOICES, parseMainChoice, parseMainMachine, readMainMachine,
+  mainChoiceToRemember, mainMachineDoneText, mainMachineEntryName, mainMachineGate, mainMachineHost, mainMachineProgress, mainMachineTapText, newDecisionBatch, NO_CHOICES, otherMachines, parseMainChoice, parseMainMachine, readMainMachine,
   sendDecision, settleMainMachine, undoMainMachine, type DecisionChoices, type MainMachineRead, type MainMachineReads,
 } from './mainMachine';
 import fixtures from './mainMachine.fixtures.json';
@@ -17,6 +17,8 @@ import type { Server } from './servers';
 type Text = string | [string, Record<string, string>?] | null;
 interface Fixtures {
   gates: { name: string; machines: FixtureMachine[]; remembered?: unknown; ask: boolean; main: string | null; statuses: [string, string][] }[];
+  hosts: { name: string; machines: FixtureMachine[]; state: string; host: string | null }[];
+  others: { name: string; machines: FixtureMachine[]; host: string | null; others: string[] | null }[];
   choices: { name: string; machines: FixtureMachine[]; remembered?: unknown; main: string; apart: string[]; body: object }[];
   progress: {
     name: string; machines: FixtureMachine[]; remembered?: unknown; failed?: [string, string][]; finished: boolean; done?: Text;
@@ -75,6 +77,17 @@ describe('shared cases', () => {
     expect(gate.machines.map((machine) => [machine.server, machine.status])).toEqual(statuses);
     expect(currentMainChoice(servers, reads, remembered)?.main ?? null).toBe(main);
     expect(mainChoiceToRemember(servers, reads, remembered)?.main ?? null).toBe(main ?? remembered?.main ?? null);
+  });
+
+  it.each(cases.hosts)('host: $name', ({ machines, state, host }) => {
+    const found = mainMachineHost(...setup(machines), null);
+    expect([found.state, 'server' in found ? found.server.id : null]).toEqual([state, host]);
+  });
+
+  it.each(cases.others)('others: $name', ({ machines, host, others }) => {
+    const [servers, reads] = setup(machines);
+    const found = otherMachines(servers, reads, servers.find((server) => server.id === host) ?? null);
+    expect(found && found.map((server) => server.id)).toEqual(others);
   });
 
   it.each(cases.progress)('progress: $name', (fixture) => {

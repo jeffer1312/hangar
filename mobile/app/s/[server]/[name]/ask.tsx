@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Platform, Pressable, Text, View } from 'react-native';
+import { AccessibilityInfo, Keyboard, Platform, Pressable, Text, View } from 'react-native';
 import type { NativeStackNavigationProp } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { chatStore } from '../../../../src/stores/chat';
 import { useServers } from '../../../../src/stores/servers';
 import { AskStepper } from '../../../../src/features/ask/AskStepper';
@@ -116,6 +115,8 @@ export default function AskSheet() {
     const id = displayed.request_id;
     const interactionId = displayed.interaction_id;
     if (!displayed.is_async || typeof id !== 'string') { chat.closeAsk(); return; }
+    // O erro sai no pé da folha, fora da rolagem: com o teclado aberto ele nasceria coberto.
+    Keyboard.dismiss();
     const target = useServers.getState().servers.find((s) => s.id === serverId);
     if (!target) { setRouteError(m.chat_servidor_removido()); return; }
     inFlight.current = request;
@@ -185,35 +186,33 @@ export default function AskSheet() {
   const close = () => { if (router.canGoBack()) router.back(); };
 
   return (
-    <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.root}>
-      <View style={styles.inner} accessibilityViewIsModal onAccessibilityEscape={close}>
-        <View collapsable={false} style={styles.status}>
-          <View style={[styles.symbol, amber && { backgroundColor: theme.tokens.pill.input.bg }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-            <Text style={[styles.questionMark, amber && { color: askColor }]}>?</Text>
-          </View>
-          <Text ref={headingRef} accessible accessibilityRole="header" style={styles.statusTitle}>
-            {m.board_precisa_de_voce()}
-          </Text>
-          <View style={styles.wait}>
-            <View style={styles.dot} />
-            <Text style={styles.waitLabel}>{m.estado_aguardando()}</Text>
-          </View>
-          {android ? (
-            <Pressable onPress={close} accessibilityRole="button" accessibilityLabel={m.native_close()} style={styles.close}>
-              <Icon name="X" size={20} color={theme.tokens.text.secondary} />
-            </Pressable>
-          ) : null}
+    <View style={styles.root} accessibilityViewIsModal onAccessibilityEscape={close}>
+      <View collapsable={false} style={styles.status}>
+        <View style={[styles.symbol, amber && { backgroundColor: theme.tokens.pill.input.bg }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          <Text style={[styles.questionMark, amber && { color: askColor }]}>?</Text>
         </View>
-        <NightAskCountdown serverId={serverId} name={sessionName} style={styles.night} />
-        <AskStepper key={request.generation} scope={askDraftScope(serverId, sessionName)} payload={payload} onSubmit={handleSubmit} onClose={handleCancel}
-          sessionName={sessionName} serverId={serverId} />
-        {routeError ? (
-          <Text style={styles.error} accessibilityRole="alert">
-            {routeError}
-          </Text>
+        <Text ref={headingRef} accessible accessibilityRole="header" style={styles.statusTitle}>
+          {m.board_precisa_de_voce()}
+        </Text>
+        <View style={styles.wait}>
+          <View style={styles.dot} />
+          <Text style={styles.waitLabel}>{m.estado_aguardando()}</Text>
+        </View>
+        {android ? (
+          <Pressable onPress={close} accessibilityRole="button" accessibilityLabel={m.native_close()} style={styles.close}>
+            <Icon name="X" size={20} color={theme.tokens.text.secondary} />
+          </Pressable>
         ) : null}
       </View>
-    </KeyboardAvoidingView>
+      <NightAskCountdown serverId={serverId} name={sessionName} style={styles.night} />
+      <AskStepper key={request.generation} scope={askDraftScope(serverId, sessionName)} payload={payload} onSubmit={handleSubmit} onClose={handleCancel}
+        sessionName={sessionName} serverId={serverId} />
+      {routeError ? (
+        <Text style={styles.error} accessibilityRole="alert">
+          {routeError}
+        </Text>
+      ) : null}
+    </View>
   );
 }
 
@@ -221,9 +220,6 @@ const styles = StyleSheet.create((theme) => ({
   root: {
     flex: 1,
     backgroundColor: theme.tokens.bg.base,
-  },
-  inner: {
-    flex: 1,
   },
   status: {
     flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.base.space[2],

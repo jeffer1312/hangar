@@ -2583,6 +2583,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-outside-apps"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "form_urlencoded",
+ "hangar-core",
+ "ring",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "hangar-own-assistant"
 version = "0.1.0"
 dependencies = [
@@ -3137,6 +3153,7 @@ dependencies = [
  "hangar-org",
  "hangar-orq",
  "hangar-orq-panel",
+ "hangar-outside-apps",
  "hangar-own-assistant",
  "hangar-package",
  "hangar-pages",

@@ -217,6 +217,7 @@ pub const TIPS: &[Tip] = &[
     sighted(step("company", anchors::COMPANY, "tour_tip_company_title", "tour_tip_company_body")),
     sighted(step("company-photo", anchors::COMPANY_PHOTO, "tour_tip_company_photo_title", "tour_tip_company_photo_body")),
     sighted(step("webhooks", anchors::WEBHOOKS, "tour_tip_webhooks_title", "tour_tip_webhooks_body")),
+    sighted(step("outside-apps", anchors::OUTSIDE_APPS, "tour_tip_outside_apps_title", "tour_tip_outside_apps_body")),
     sighted(step("visual", anchors::VISUAL_SCREENS, "tour_tip_visual_title", "tour_tip_visual_body")),
     sighted(step("visual-mark", anchors::VISUAL_MARK, "tour_tip_visual_mark_title", "tour_tip_visual_mark_body")),
     sighted(step("context-card", anchors::CONTEXT_CARD, "tour_tip_context_card_title", "tour_tip_context_card_body")),

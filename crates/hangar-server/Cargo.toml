@@ -168,6 +168,8 @@ hangar-notice-ignores = { path = "../hangar-notice-ignores" }
 hangar-hide-children = { path = "../hangar-hide-children" }
 # O pedido de uma sessão para ligar o assistente próprio (`own_assistant/requests.rs`).
 hangar-own-assistant.workspace = true
+# Apps de fora (Muse, ChatGPT…) ligados pelo MCP: OAuth, credenciais e recados (`outside_apps.rs`, `mcp/outside.rs`).
+hangar-outside-apps.workspace = true
 hangar-jev-aux-usage = { path = "../hangar-jev-aux-usage" }
 hangar-themes.workspace = true
 hangar-quota-history = { path = "../hangar-quota-history" }

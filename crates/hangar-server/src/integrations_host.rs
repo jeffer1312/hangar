@@ -23,6 +23,7 @@ impl From<Origin> for CallOrigin {
         match origin {
             Origin::Assistant => Self::Assistant,
             Origin::Voice => Self::Voice,
+            Origin::App => Self::App,
             Origin::Key | Origin::Pane | Origin::Name => Self::Session,
         }
     }

@@ -61,6 +61,7 @@ mod mermaid_routes;
 mod mux_breakaway;
 mod hide_children;
 mod own_assistant;
+mod outside_apps;
 mod notice_ignores;
 mod orq_bigint;
 mod orq_cli;

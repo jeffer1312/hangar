@@ -216,6 +216,9 @@ async function ask(): Promise<void> {
   }
 }
 
+/** Abre a pergunta a pedido de uma página que depende da escolha, mesmo depois de "Continuar" sem ela. */
+export const openMainMachine = () => set({ asking: true });
+
 /** Seguir sem escolha, depois de falhar ao gravar mais de uma vez. */
 export const skipMainMachine = () => set({ skipped: true });
 
