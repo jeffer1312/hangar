@@ -90,8 +90,9 @@ pub fn take(home: &Path, request: &RunRequest, free: impl Fn() -> Option<u64>) -
 
 fn take_in(base: &Path, first: &str, owner: &str, free: impl Fn() -> Option<u64>) -> io::Result<Option<Copy>> {
     let (mut ready, missing): (Vec<_>, Vec<_>) = [first.to_owned(), format!("{first}{SECOND}")].into_iter().partition(|name| base.join(name).exists());
-    ready.sort_by_key(|name| (fs::read_to_string(note(base, name, "owner")).ok().as_deref() != Some(owner), last_used(base, name)));
-    for name in &ready {
+    ready.sort_by_key(|name| last_used(base, name));
+    let (own, others): (Vec<_>, Vec<_>) = ready.iter().partition(|name| fs::read_to_string(note(base, name, "owner")).ok().as_deref() == Some(owner));
+    for name in own.into_iter().rev().chain(others) {
         if let Some(copy) = take_named(base, name)? { return Ok(Some(copy)); }
     }
     for (at, name) in missing.iter().enumerate() {
@@ -146,7 +147,7 @@ impl Copy {
 pub fn note_size(folder: &Path) -> io::Result<()> {
     let (Some(base), Some(name)) = (folder.parent(), folder.file_name().and_then(|name| name.to_str())) else { return Ok(()) };
     match hangar_status::dirs::dir_bytes(folder) {
-        Some(bytes) => fs::write(note(base, name, "size"), bytes.to_string()),
+        Some(bytes) => hangar_core::fs::atomic_write(&note(base, name, "size"), bytes.to_string().as_bytes()),
         None => Ok(()),
     }
 }
@@ -261,6 +262,9 @@ mod tests {
         let other = take("/h/dois");
         assert_eq!(name(&other).as_deref(), Some("app"));
         assert!(take("/h/um").is_none(), "nunca uma terceira");
+        drop((held, other));
+        ready(base, "app", "/h/dois", 100);
+        assert_eq!(name(&take("/h/dois")).as_deref(), Some("app.2"), "das duas dele, a mais recente");
     }
 
     #[test]
