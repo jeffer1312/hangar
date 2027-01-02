@@ -300,6 +300,7 @@ impl Work<'_> {
     /// Deixa a cópia igual ao checkout da origem, pelo pacote do git.
     fn fill(&mut self, copy: &Copy, source: &Path) -> Result<(), Stop> {
         let folder = copy.folder.as_path();
+        copy.set_source(source)?;
         if !folder.join(".git").exists() || git_copy::refresh(source, folder).is_err() {
             if folder.exists() { hangar_core::fs::remove_tree(folder)?; }
             copy.set_cold()?;
@@ -509,6 +510,58 @@ fn environment(here: impl Iterator<Item = (String, String)>, carried: &[(String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O código de `checkout` por lista de arquivos até a cópia, e o que viajou. O teste faz o papel da origem.
+    fn sent_by_files(home: &Path, checkout: &Path, id: char) -> Vec<String> {
+        let request = RunRequest {
+            id: id.to_string().repeat(32), from: "nb".into(), origin: String::new(), checkout: "/h/b".into(), argv: vec!["cargo".into(), "check".into()],
+            cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None, project: Some("/h/b".into()),
+        };
+        let files = manifest::snapshot(checkout, &mut manifest::Seen::default(), SystemTime::UNIX_EPOCH, |_| false).unwrap().files;
+        let order = Order { request: request.clone(), source: None };
+        let run = Run::create(home, &order).unwrap().unwrap();
+        let _alive = run.supervise().unwrap().unwrap();
+        let copy = copies::take(home, &request, true, || Some(u64::MAX)).unwrap().unwrap();
+        let status = Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None };
+        let mut work = Work { home, run: &run, order, status, used: None, waited: Duration::ZERO };
+        let sent = thread::scope(|scope| {
+            let filling = scope.spawn(|| work.fill_by_files(&copy).map_err(|Stop(_, why)| why));
+            let list = run.dir().join("list.part");
+            fs::write(&list, serde_json::to_vec(&files).unwrap()).unwrap();
+            run.receive_list(&list).unwrap();
+            let missing = loop {
+                if let RunState::AwaitingFiles { missing } = run.status().unwrap().state { break missing; }
+                if filling.is_finished() { break Vec::new(); }
+                thread::yield_now();
+            };
+            let wanted = manifest::at(&files, &missing);
+            if !wanted.is_empty() {
+                let named: Vec<(String, PathBuf)> = wanted.iter().map(|(at, path, _)| (at.to_string(), checkout.join(path))).collect();
+                let entries: Vec<(&str, &Path)> = named.iter().map(|(name, path)| (name.as_str(), path.as_path())).collect();
+                fs::create_dir_all(run.parts()).unwrap();
+                let packed = archive::pack_compressed(&archive::part_path(&run.parts(), 0), &entries).unwrap();
+                run.receive_files(&crate::protocol::Sent { sha256: packed.sha256, bytes: packed.bytes, parts: 1 }).unwrap();
+            }
+            filling.join().unwrap().unwrap();
+            wanted.iter().map(|(_, path, _)| (*path).to_owned()).collect()
+        });
+        for path in files.keys() { assert_eq!(fs::read(copy.folder.join(path)).unwrap(), fs::read(checkout.join(path)).unwrap(), "{path}"); }
+        sent
+    }
+
+    #[test]
+    fn listed_code_reaches_the_copy_and_only_what_changed_travels_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, checkout) = (dir.path().join("home"), dir.path().join("work"));
+        fs::create_dir_all(checkout.join("src")).unwrap();
+        let out = Command::new("git").arg("-C").arg(&checkout).args(["init", "-q"]).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        assert!(out.status.success());
+        for (path, text) in [("Cargo.toml", "[package]"), ("src/lib.rs", "um")] { fs::write(checkout.join(path), text).unwrap(); }
+        assert_eq!(sent_by_files(&home, &checkout, 'a'), ["Cargo.toml", "src/lib.rs"]);
+        assert!(sent_by_files(&home, &checkout, 'b').is_empty());
+        fs::write(checkout.join("src/lib.rs"), "dois").unwrap();
+        assert_eq!(sent_by_files(&home, &checkout, 'c'), ["src/lib.rs"]);
+    }
 
     #[test]
     fn the_command_sees_the_origin_settings_and_never_the_server_secrets() {

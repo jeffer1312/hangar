@@ -136,8 +136,16 @@ async fn deliver(st: &Arc<AppState>, wanted: &Outgoing) -> Result<Vec<String>, O
         sent = async { match have { Some(have) => send(st, wanted, have).await, None => send_files(st, wanted).await } } => sent,
         () = keep_alive(st, machine, &id) => Err(OpenError::new(502, "remote_run_unreachable", format!("{machine} parou de responder durante o envio"))),
     };
-    if sent.is_err() { stop_there(st, machine, &id).await; }
+    if sent.is_ok() { return sent; }
+    // Ele acabou no meio do envio, e a recusa do que chegou depois não diz por quê.
+    if over(st, machine, &id).await { return Ok(Vec::new()); }
+    stop_there(st, machine, &id).await;
     sent
+}
+
+async fn over(st: &AppState, machine: &str, id: &str) -> bool {
+    let answer = call(st, machine, reqwest::Method::GET, &there(id, "output?from=0")).await.ok();
+    answer.and_then(|answer| serde_json::from_value::<Chunk>(answer).ok()).is_some_and(|chunk| chunk.status.state.finished())
 }
 
 /// O pacote pode ter chegado e o comando ter começado: só devolve com o cancelamento respondido ou com o prazo em que ele
@@ -224,7 +232,7 @@ fn listed(home: &Path, root: &Path) -> Result<(Snapshot, Vec<u8>), OpenError> {
     let now = std::time::SystemTime::now();
     let note = manifest::seen_path(home, root);
     let mut seen = Seen::load(&note);
-    let snapshot = manifest::snapshot(root, &mut seen, now, secret_file).map_err(|error| OpenError::new(409, error.code, error.detail))?;
+    let snapshot = manifest::snapshot(root, &mut seen, now, secret_file).map_err(failed)?;
     // Sem eles, a próxima vez só relê tudo.
     if let Err(error) = seen.save(&note) { tracing::warn!(%error, "os resumos dos arquivos do projeto não foram guardados"); }
     hangar_remote_run::sweep_origin(home, now);
@@ -272,17 +280,11 @@ fn secret_file(path: &str) -> bool {
     ![".rs", "example", "sample", "template"].iter().any(|end| path.ends_with(end)) && crate::remote_fs::sensitive_path(Path::new(path))
 }
 
-/// A leitura do git troca `\r` por quebra de linha e o que não é texto por `U+FFFD`: o nome lido não é o do arquivo, e a
-/// exclusão por ele não pegaria.
-fn readable(paths: &[String]) -> Result<(), OpenError> {
-    match paths.iter().find(|path| path.contains(['\n', '\u{FFFD}'])) {
-        Some(path) => Err(OpenError::new(409, "remote_run_name", format!("o nome de um arquivo novo não é texto comum: {path:?}"))),
-        None => Ok(()),
-    }
-}
+fn failed(error: git::GitError) -> OpenError { OpenError::new(409, error.code, error.detail) }
+
+fn readable(paths: &[String]) -> Result<(), OpenError> { paths.iter().try_for_each(|path| manifest::exact_name(path)).map_err(failed) }
 
 fn pack(root: &Path, id: &str, folder: &Path, have: &[String]) -> Result<(Vec<u8>, Package, Vec<String>), OpenError> {
-    let failed = |error: git::GitError| OpenError::new(409, error.code, error.detail);
     hangar_remote_run::private_dir(folder).map_err(io)?;
     let mut leave = git::untracked(root).map_err(failed)?;
     readable(&leave)?;

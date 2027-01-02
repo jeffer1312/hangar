@@ -123,24 +123,18 @@ fn local_packages(metadata: &Value) -> impl Iterator<Item = &Value> {
 
 /// O projeto pode consultar o `.git`, que não vai na lista de arquivos: sem ele, o comando daria outro resultado sem acusar
 /// erro. Na dúvida, sim.
-pub fn reads_git(repos: &[PathBuf], metadata: &Value, tool: Tool) -> bool {
+pub fn reads_git(repos: &[PathBuf], metadata: &Value) -> bool {
     /// Gravam no programa o commit ou a versão. Os que têm `git` no nome entram pelo nome.
     const READERS: [&str; 6] = ["build-data", "build-info", "built", "rustc-tools-util", "shadow-rs", "vergen"];
-    /// O que não é programa.
-    const SCRIPTS: [&str; 8] = [":(exclude)*.md", ":(exclude)*.toml", ":(exclude)*.lock", ":(exclude)*.json", ":(exclude)*.yml", ":(exclude)*.yaml",
-        ":(exclude).git*", ":(exclude)*/.git*"];
+    /// O que nenhum programa do projeto executa. Um `package.json` ou `Makefile.toml` tem comandos, e um script se chama de muitos jeitos.
+    const NOT_RUN: [&str; 8] = [":(exclude)*.md", ":(exclude)*.lock", ":(exclude,glob)**/Cargo.toml", ":(exclude,glob)**/.gitignore",
+        ":(exclude,glob)**/.gitattributes", ":(exclude,glob)**/.gitmodules", ":(exclude,glob)**/.github/**/*.yml", ":(exclude,glob)**/.github/**/*.yaml"];
     let reader = |name: &str| {
         let name = name.replace('_', "-");
         READERS.iter().any(|known| name.starts_with(known)) || name.split('-').any(|part| ["git", "gix", "libgit2"].iter().any(|known| part.starts_with(known)))
     };
-    let cites = |word: &str, files: &[&str]| repos.iter().any(|repo| git::mentions(repo, word, files).unwrap_or(true));
-    // O `build.rs` ou um teste pode chamar um script ou compilar outra linguagem.
-    let calls = || tool == Tool::Pinned || cites("Command", &["*.rs"])
-        || local_packages(metadata).filter_map(|package| package["targets"].as_array()).flatten()
-            .any(|target| target["kind"].as_array().is_some_and(|kinds| kinds.iter().any(|kind| kind == "custom-build")));
     local_packages(metadata).filter_map(|package| package["dependencies"].as_array()).flatten().filter_map(|used| used["name"].as_str()).any(reader)
-        || cites("git", &["*.rs"])
-        || (calls() && ["git", "Git"].iter().any(|word| cites(word, &SCRIPTS)))
+        || repos.iter().any(|repo| ["git", "Git"].iter().any(|word| git::mentions(repo, word, &NOT_RUN).unwrap_or(true)))
 }
 
 /// A pasta do cargo desta máquina.
@@ -308,27 +302,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = std::process::Command::new("git").arg("-C").arg(dir.path()).args(["init", "-q"]).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
         assert!(out.status.success());
-        let put = |path: &str, text: &str| std::fs::write(dir.path().join(path), text).unwrap();
-        let meta = |used: &str, kind: &str| serde_json::json!({"packages": [
-            {"source": null, "dependencies": [{"name": used}], "targets": [{"kind": [kind]}]},
-            {"source": "registry", "dependencies": [{"name": "git2"}], "targets": [{"kind": ["custom-build"]}]}]});
-        let reads = |metadata: &Value, tool: Tool| reads_git(&[dir.path().to_owned()], metadata, tool);
-        let plain = meta("serde", "lib");
+        let put = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let meta = |used: &str| serde_json::json!({"packages": [
+            {"source": null, "dependencies": [{"name": used}]}, {"source": "registry", "dependencies": [{"name": "git2"}]}]});
+        let reads = |used: &str| reads_git(&[dir.path().to_owned()], &meta(used));
         put("main.rs", "fn main() {}");
-        put("README.md", "git clone");
-        put("Cargo.toml", "x = { git = \"https://example.com/x\" }");
-        assert!(!reads(&plain, Tool::Cargo) && !reads(&meta("digest", "custom-build"), Tool::Pinned));
-        for name in ["git2", "git-version", "vergen-gitcl", "shadow-rs", "rustc_tools_util"] { assert!(reads(&meta(name, "lib"), Tool::Cargo), "{name}"); }
-        // Um script só conta quando algo do projeto pode chamá-lo.
-        put("version", "git describe || echo unknown");
-        assert!(!reads(&plain, Tool::Cargo));
-        assert!(reads(&meta("serde", "custom-build"), Tool::Cargo) && reads(&plain, Tool::Pinned));
-        put("main.rs", "use std::process::Command;");
-        assert!(reads(&plain, Tool::Cargo));
-        std::fs::remove_file(dir.path().join("version")).unwrap();
-        assert!(!reads(&plain, Tool::Cargo));
-        put("main.rs", "include_str!(\"../.git/HEAD\")");
-        assert!(reads(&plain, Tool::Cargo));
+        for path in ["README.md", "docs/a.md", "Cargo.lock", "Cargo.toml", "crates/a/Cargo.toml", ".gitignore", "crates/a/.gitignore", ".gitmodules", ".github/workflows/ci.yml"] { put(path, "git clone"); }
+        assert!(!reads("serde") && !reads("digest"));
+        for name in ["git2", "git-version", "vergen-gitcl", "shadow-rs", "rustc_tools_util"] { assert!(reads(name), "{name}"); }
+        // Quem o chama pode ser qualquer um: basta existir.
+        for path in ["version", "main.rs", "package.json", "crates/a/Makefile.toml", ".github/scripts/version", "ci.yml"] {
+            put(path, "git describe || echo unknown");
+            assert!(reads("serde"), "{path}");
+            put(path, "");
+        }
+        put("version.py", "from git import Git");
+        assert!(reads("serde"));
     }
 
     #[test]

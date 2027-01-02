@@ -144,6 +144,12 @@ async fn a_list_and_the_parts_of_its_files_are_kept_only_when_they_arrive_whole(
     assert_eq!((end(2).await, end(2).await), (200, 200));
     assert_eq!(run.sent().unwrap().unwrap().parts, 2);
     assert_eq!(put(format!("files/99999?sha256={}", sha(b"a")), b"a").await, 413);
+
+    // Acabado o trabalho, nada que chega atrasado fica no disco, e a repetição do fim do envio ainda responde.
+    run.set_status(&Status { state: RunState::Exited { code: 0 }, copy: String::new(), installed: Vec::new(), measured: None }).unwrap();
+    assert_eq!((put(format!("list?sha256={}", sha(&list)), &list).await, put(format!("files/2?sha256={}", sha(b"x")), b"x").await), (409, 409));
+    assert!(!run.parts().exists());
+    assert_eq!(end(2).await, 200);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

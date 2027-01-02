@@ -54,14 +54,14 @@ pub fn check(files: &Files) -> Result<(), String> {
     Ok(())
 }
 
-/// O destino do link continua na pasta. `..` só no começo: depois de um nome, que pode ser outro link, ele subiria de outro lugar.
+/// O destino do link continua na pasta, e não é um `.git`, que não vai. `..` só no começo: depois de um nome, que pode ser outro link, ele subiria de outro lugar.
 fn stays(path: &str, to: &str) -> bool {
     let (mut above, mut named) = (folders_of(path).count(), false);
     !to.is_empty() && !to.starts_with('/') && !to.contains('\0') && to.split('/').all(|part| match part {
         "" | "." => true,
         ".." if named || above == 0 => false,
         ".." => { above -= 1; true }
-        _ => { named = true; true }
+        name => { named = true; !name.eq_ignore_ascii_case(".git") }
     })
 }
 
@@ -72,12 +72,18 @@ pub struct Snapshot {
     pub left: Vec<String>,
 }
 
+/// A leitura do git troca `\r` por quebra de linha e o que não é texto por `U+FFFD`: o nome lido não é o do arquivo, e ele ficaria
+/// para trás, ou escaparia de uma exclusão, sem ninguém saber.
+pub fn exact_name(path: &str) -> Result<(), GitError> {
+    if !path.contains(['\n', '\u{FFFD}']) { return Ok(()); }
+    Err(GitError::new("remote_run_name", format!("o nome de um arquivo não é texto comum: {path:?}")))
+}
+
 /// O que o checkout tem no disco agora. `secret`: o arquivo que nenhum commit tem e não sai daqui.
 pub fn snapshot(root: &Path, seen: &mut Seen, now: SystemTime, secret: impl Fn(&str) -> bool) -> Result<Snapshot, GitError> {
     let (mut files, mut left) = (Files::new(), Vec::new());
     for (path, new) in git::tree(root)?.files {
-        // A leitura do git troca o que não é texto: o nome lido não é o do arquivo, e ele ficaria sem ninguém saber.
-        if path.contains(['\n', '\u{FFFD}']) { return Err(GitError::new("remote_run_name", format!("o nome de um arquivo não é texto comum: {path:?}"))); }
+        exact_name(&path)?;
         if new && secret(&path) {
             if fs::symlink_metadata(root.join(&path)).is_ok() { left.push(path); }
             continue;
@@ -236,15 +242,47 @@ mod tests {
         assert_eq!(got.files.keys().collect::<Vec<_>>(), [".gitmodules", "main.rs", "vendor/library/.gitignore", "vendor/library/lib.rs", "vendor/library/new.rs"]);
         assert_eq!(got.files["vendor/library/lib.rs"], Content::File(of("sem commit")));
         assert_eq!(got.left, ["vendor/library/site.key"]);
-        assert_eq!(git::tree(&root).unwrap().repos.len(), 2);
-        let ignored = |name: &str| git::ignored(&root, &inside.join(name)).unwrap();
-        assert!(ignored("out") && !ignored("new.rs"), "quem responde é o submódulo");
+        let tree = git::tree(&root).unwrap();
+        assert!(tree.repos.len() == 2 && tree.loose.is_empty());
 
         // Não iniciado e vazio, não há o que levar; com arquivos, ninguém saberia quais são.
         sh(&root, &["submodule", "deinit", "-qf", "vendor/library"]);
         assert_eq!(taken(&root).unwrap().files.len(), 2);
         fs::write(inside.join("lost.rs"), "x").unwrap();
         assert!(taken(&root).is_err());
+    }
+
+    #[test]
+    fn a_repository_the_project_does_not_have_in_a_commit_is_named_and_its_secrets_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, library) = (dir.path().join("app"), dir.path().join("library"));
+        repository(&library, &[("lib.rs", "um"), ("site.key", "em commit só lá")]);
+        repository(&root, &[("main.rs", "um")]);
+        repository(&root.join("tools"), &[("a.rs", "a"), ("b.key", "em commit só lá")]);
+        sh(&root.join("tools"), &["submodule", "add", "-q", &library.to_string_lossy(), "library"]);
+        sh(&root.join("tools"), &["commit", "-qm", "com submodulo"]);
+        let got = taken(&root).unwrap();
+        assert_eq!(got.files.keys().collect::<Vec<_>>(), ["main.rs", "tools/.gitmodules", "tools/a.rs", "tools/library/lib.rs"]);
+        assert_eq!(got.left, ["tools/b.key", "tools/library/site.key"]);
+        assert_eq!(git::tree(&root).unwrap().loose, ["tools/", "tools/library/"]);
+        // No stage ainda não é de nenhum commit.
+        sh(&root, &["add", "tools"]);
+        assert_eq!(git::tree(&root).unwrap().loose, ["tools/", "tools/library/"]);
+        sh(&root, &["commit", "-qm", "anotado"]);
+        assert!(git::tree(&root).unwrap().loose.is_empty());
+    }
+
+    #[test]
+    fn another_worktree_inside_the_project_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("app");
+        repository(&root, &[("main.rs", "um")]);
+        sh(&root, &["worktree", "add", "-q", "-b", "other", "trees/other"]);
+        for checkout in [root.clone(), root.join("trees/other")] {
+            let tree = git::tree(&checkout).unwrap();
+            assert_eq!(tree.files, BTreeMap::from([("main.rs".to_owned(), false)]));
+            assert!(tree.repos.len() == 1 && tree.loose.is_empty());
+        }
     }
 
     #[test]
@@ -294,7 +332,7 @@ mod tests {
         }
         // Gravar no segundo sairia pelo primeiro.
         assert!(check(&list(&[("a", link("b")), ("a/x", file())])).is_err());
-        for to in ["", "/etc", "..", "b/../../x"] { assert!(check(&list(&[("a", link(to))])).is_err(), "{to:?}"); }
+        for to in ["", "/etc", "..", "b/../../x", ".git", "b/.GIT/HEAD"] { assert!(check(&list(&[("a", link(to))])).is_err(), "{to:?}"); }
         assert!(check(&list(&[("a", Content::File("curto".into()))])).is_err());
     }
 

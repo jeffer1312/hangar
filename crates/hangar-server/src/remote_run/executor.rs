@@ -8,11 +8,10 @@ use std::time::Duration;
 use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
-use hangar_machine_move::archive;
+use hangar_machine_move::{archive, git};
 use hangar_machine_move::incoming::blocking;
 use hangar_machine_move::intake::{MAX_WHOLE_BYTES, PART_BYTES};
-use hangar_remote_run::output;
-use hangar_remote_run::packages;
+use hangar_remote_run::{copies, output, packages};
 use hangar_remote_run::protocol::{CHUNK_BYTES, Chunk, FailReason, Offer, Package, Refused, RunRequest, RunState, Sent, Status};
 use hangar_remote_run::role::{self, Config, Role};
 use hangar_remote_run::runs::{self, Order, Run};
@@ -82,28 +81,43 @@ pub async fn offer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
 #[cfg(target_os = "linux")]
 fn look(st: &AppState, wanted: &RunRequest) -> Result<Offer, OpenError> {
     let home = &st.accounts.env.home;
-    let free = hangar_status::host::free_bytes(home);
-    let next = |by_files: bool| hangar_remote_run::copies::next(home, wanted, by_files, free).map_err(io);
-    // Procurar o repositório lê todos os desta máquina: com a cópia pronta, ela responde por ele.
-    let mut ready = None;
-    if !wanted.origin.is_empty() { ready = Some(next(false)?).filter(|next| next.exists); }
-    if ready.is_none() && wanted.project.is_some() { ready = Some(next(true)?).filter(|next| next.exists); }
-    let next = match ready {
-        Some(next) => next,
-        None => {
-            let source = source_of(st, wanted)?;
-            if source.is_none() && wanted.project.is_none() { return Ok(Offer::refusing(Refused::NoRepo)); }
-            next(source.is_none())?
-        }
+    let by_files = match code_of(home, wanted, || search(st, wanted))? {
+        Code::Repo(_) => false,
+        Code::Files => true,
+        Code::Missing => return Ok(Offer::refusing(Refused::NoRepo)),
     };
+    let next = copies::next(home, wanted, by_files, hangar_status::host::free_bytes(home)).map_err(io)?;
     hangar_remote_run::offer::offer(home, wanted, &next, std::time::SystemTime::now()).map_err(io)
 }
 #[cfg(not(target_os = "linux"))]
 fn look(_: &AppState, _: &RunRequest) -> Result<Offer, OpenError> { Ok(Offer::refusing(Refused::System)) }
 
-/// O repositório daqui de onde sai a cópia. Sem ele, o código vem por lista de arquivos, quando a origem diz o projeto.
-fn source_of(st: &AppState, wanted: &RunRequest) -> Result<Option<PathBuf>, OpenError> {
-    if wanted.origin.is_empty() { return Ok(None); }
+/// De onde o código do pedido sai.
+#[derive(Debug, PartialEq, Eq)]
+enum Code {
+    /// Do repositório que esta máquina tem, mais o pacote da origem.
+    Repo(PathBuf),
+    /// Da origem, por lista de arquivos.
+    Files,
+    Missing,
+}
+
+/// A oferta e o trabalho perguntam aqui, para a cópia prometida ser a usada. `search` lê todos os repositórios desta máquina, e por
+/// isso fica para quando nenhuma cópia pronta responde.
+fn code_of(home: &Path, wanted: &RunRequest, search: impl FnOnce() -> Result<Option<PathBuf>, OpenError>) -> Result<Code, OpenError> {
+    let listed = wanted.project.is_some();
+    if wanted.origin.is_empty() { return Ok(if listed { Code::Files } else { Code::Missing }); }
+    let same = |repo: &PathBuf| git::origin_url(repo).is_ok_and(|url| hangar_placement::clone::same_repo(&url, &wanted.origin));
+    if let Some(repo) = copies::source_of(home, wanted).filter(same) { return Ok(Code::Repo(repo)); }
+    if listed && copies::ready_by_files(home, wanted) { return Ok(Code::Files); }
+    Ok(match search()? {
+        Some(repo) => Code::Repo(repo),
+        None if listed => Code::Files,
+        None => Code::Missing,
+    })
+}
+
+fn search(st: &AppState, wanted: &RunRequest) -> Result<Option<PathBuf>, OpenError> {
     Ok(incoming::repo_with_origin(st, &wanted.origin)?.map(PathBuf::from))
 }
 
@@ -119,8 +133,11 @@ async fn accept(st: &Arc<AppState>, request: Request) -> Result<(StatusCode, Val
         let id = wanted.id.clone();
         let accepted = json!({ "id": id });
         if Run::of(&home, &id).is_some() { return Ok((StatusCode::OK, accepted)); }
-        let source = source_of(&st, &wanted)?;
-        if source.is_none() && wanted.project.is_none() { return Err(OpenError::new(409, "remote_run_no_repo", "esta máquina não tem o repositório")); }
+        let source = match code_of(&home, &wanted, || search(&st, &wanted))? {
+            Code::Repo(repo) => Some(repo),
+            Code::Files => None,
+            Code::Missing => return Err(OpenError::new(409, "remote_run_no_repo", "esta máquina não tem o repositório")),
+        };
         runs::sweep(&home, std::time::SystemTime::now());
         if let Some(run) = Run::create(&home, &Order { request: wanted, source }).map_err(io)? {
             // A recusa é um resultado do trabalho: a origem o lê como lê os outros.
@@ -168,13 +185,15 @@ async fn received(request: Request, dir: &Path, sha256: &str) -> Result<PathBuf,
 
 /// O `received` de um pedido que cabe numa parte e diz o próprio resumo no endereço.
 async fn received_part(request: Request, dir: &Path) -> Result<PathBuf, Response> {
-    if let Some(response) = crate::http_body_limit::precheck_with_limit(request.headers(), PART_BYTES as usize) { return Err(response); }
-    let Some(sha256) = crate::auth::query_param(request.uri().query(), "sha256") else {
-        return Err(reply(Err(OpenError::new(422, "remote_run_invalid", "falta o resumo do que foi enviado"))));
-    };
-    // Sem tamanho declarado, só o corpo diz que passou.
-    let request = request.map(|body| axum::body::Body::new(http_body_util::Limited::new(body, PART_BYTES as usize)));
+    let (request, sha256) = incoming::one_part(request)?;
     received(request, dir, &sha256).await
+}
+
+/// O trabalho ainda quer o que chega. Acabado, ele já apagou as partes, e uma nova ficaria no disco sem ninguém para usá-la.
+fn still_wanted(run: &Run) -> Result<(), OpenError> {
+    if !run.status().map_err(io)?.state.finished() { return Ok(()); }
+    let _ = hangar_core::fs::remove_tree(&run.parts());
+    Err(OpenError::new(409, "remote_run_over", "o comando já acabou nesta máquina"))
 }
 
 /// `PUT /api/remote-runs/{id}/list?sha256=`: os arquivos do projeto, com o resumo de cada um.
@@ -182,7 +201,10 @@ pub async fn list(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
     if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
     let run = match run_of(&st, &id) { Ok(run) => run, Err(error) => return reply(Err(error)) };
     let part = match received_part(request, run.dir()).await { Ok(part) => part, Err(response) => return response };
-    reply(blocking(move || run.receive_list(&part).map(|()| (StatusCode::OK, json!({}))).map_err(io)).await)
+    reply(blocking(move || {
+        if let Err(over) = still_wanted(&run) { let _ = std::fs::remove_file(part); return Err(over); }
+        run.receive_list(&part).map(|()| (StatusCode::OK, json!({}))).map_err(io)
+    }).await)
 }
 
 /// `PUT /api/remote-runs/{id}/files/{part}?sha256=`: um pedaço do pacote com os arquivos que faltam. Repetido, troca o anterior.
@@ -192,7 +214,10 @@ pub async fn files_part(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
     if u64::from(part) >= MAX_WHOLE_BYTES / PART_BYTES { return reply(Err(OpenError::new(413, "remote_run_too_big", "o código passa do que esta máquina recebe"))); }
     let dir = run.parts();
     let arrived = match received_part(request, &dir).await { Ok(arrived) => arrived, Err(response) => return response };
-    reply(blocking(move || std::fs::rename(arrived, archive::part_path(&dir, part)).map(|()| (StatusCode::OK, json!({}))).map_err(io)).await)
+    reply(blocking(move || {
+        still_wanted(&run)?;
+        std::fs::rename(arrived, archive::part_path(&dir, part)).map(|()| (StatusCode::OK, json!({}))).map_err(io)
+    }).await)
 }
 
 /// `POST /api/remote-runs/{id}/files`: todas as partes chegaram.
@@ -203,8 +228,8 @@ pub async fn files(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     reply(blocking(move || {
         // Repetido, as partes já podem ter saído do disco.
         if run.sent().map_err(io)?.is_none() {
-            let arrived = (0..sent.parts).try_fold(0u64, |total, part| std::fs::metadata(archive::part_path(&run.parts(), part)).map(|meta| total + meta.len()));
-            if arrived.ok() != Some(sent.bytes) || sent.parts == 0 { return Err(OpenError::new(409, "remote_run_files_missing", "faltam partes do código")); }
+            still_wanted(&run)?;
+            if !archive::parts_arrived(&run.parts(), sent.parts, sent.bytes) { return Err(OpenError::new(409, "remote_run_files_missing", "faltam partes do código")); }
             run.receive_files(&sent).map_err(io)?;
         }
         Ok((StatusCode::OK, json!({})))
@@ -239,4 +264,44 @@ pub async fn output(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 pub async fn cancel(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, UrlPath(id): UrlPath<String>, request: Request) -> Response {
     if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
     reply(blocking(move || run_of(&st, &id)?.cancel().map(|()| (StatusCode::OK, json!({}))).map_err(io)).await)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ready_copy_says_where_the_code_comes_from_while_it_can() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let request = |project: bool| RunRequest {
+            id: "a".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(), argv: vec!["cargo".into(), "test".into()],
+            cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None, project: project.then(|| "https://example.com/a/b".into()),
+        };
+        let found = PathBuf::from("/h/found");
+        let code = |project: bool, here: Option<&PathBuf>| code_of(home, &request(project), || Ok(here.cloned())).unwrap();
+        assert_eq!((code(false, None), code(true, None), code(true, Some(&found))), (Code::Missing, Code::Files, Code::Repo(found.clone())));
+        let listed = RunRequest { origin: String::new(), ..request(true) };
+        assert_eq!(code_of(home, &listed, || panic!("não há o que procurar")).unwrap(), Code::Files);
+
+        let copy = |by_files: bool| {
+            let copy = copies::take(home, &request(true), by_files, || None).unwrap().unwrap();
+            std::fs::create_dir_all(&copy.folder).unwrap();
+            copy
+        };
+        drop(copy(true));
+        assert_eq!(code(true, Some(&found)), Code::Files, "o repositório chegou depois, e a cópia pronta ainda serve");
+        assert_eq!(code(false, Some(&found)), Code::Repo(found.clone()));
+
+        let repo = home.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [&["init", "-q"][..], &["remote", "add", "origin", "https://example.com/a/b.git"]] {
+            let out = std::process::Command::new("git").arg("-C").arg(&repo).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        copy(false).set_source(&repo).unwrap();
+        assert_eq!(code(true, None), Code::Repo(repo.clone()));
+        std::fs::remove_dir_all(&repo).unwrap();
+        assert_eq!((code(true, None), code(false, None)), (Code::Files, Code::Missing), "a cópia não serve sem o repositório dela");
+    }
 }

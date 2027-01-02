@@ -48,15 +48,18 @@ pub const EXECUTOR_PATIENCE: f64 = 90.0;
 /// correr nas duas.
 pub const ORIGIN_PATIENCE: f64 = 150.0;
 
-/// As pastas da origem que se refazem ou que só servem durante um envio: os resumos já calculados e os pacotes.
-const PASSING: [&str; 2] = ["seen", "outgoing"];
+/// As pastas da origem que se refazem ou que só servem durante um envio, e por quantos dias: os resumos já calculados e os
+/// pacotes, que têm o código do projeto.
+const PASSING: [(&str, u64); 2] = [("seen", 14), ("outgoing", 1)];
 
 /// Apaga o que sobrou nelas de um projeto que saiu ou de um envio que caiu.
 pub fn sweep_origin(home: &Path, now: std::time::SystemTime) {
-    const KEEP: std::time::Duration = std::time::Duration::from_secs(14 * 24 * 3600);
-    for entry in PASSING.iter().flat_map(|name| std::fs::read_dir(base_dir(home).join(name))).flatten().flatten() {
-        let old = entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > KEEP));
-        if old { let _ = hangar_core::fs::remove_tree(&entry.path()); }
+    for (name, days) in PASSING {
+        let keep = std::time::Duration::from_secs(days * 24 * 3600);
+        for entry in std::fs::read_dir(base_dir(home).join(name)).into_iter().flatten().flatten() {
+            let old = entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > keep));
+            if old { let _ = hangar_core::fs::remove_tree(&entry.path()); }
+        }
     }
 }
 
@@ -84,4 +87,27 @@ pub fn exit_code(status: std::process::ExitStatus) -> i32 {
     #[cfg(unix)]
     if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) { return 128 + signal; }
     status.code().unwrap_or(1)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    use super::*;
+
+    #[test]
+    fn a_package_left_by_a_sending_goes_before_the_digests() {
+        let home = tempfile::tempdir().unwrap();
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for (name, _) in PASSING {
+            let left = base_dir(home.path()).join(name).join("x");
+            std::fs::create_dir_all(&left).unwrap();
+            File::open(left).unwrap().set_modified(at).unwrap();
+        }
+        let there = |days: u64| {
+            sweep_origin(home.path(), at + Duration::from_secs(days * 24 * 3600 + 1));
+            PASSING.map(|(name, _)| base_dir(home.path()).join(name).join("x").exists())
+        };
+        assert_eq!((there(0), there(1), there(14)), ([true, true], [true, false], [false, false]));
+    }
 }

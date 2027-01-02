@@ -138,19 +138,25 @@ fn prepare(argv: &[String]) -> Result<(RunRequest, Vec<PathBuf>), String> {
         Err(error) if [git::SUBMODULE, git::NO_ORIGIN].contains(&error.code) => true,
         Err(error) => return Err(error.detail),
     };
-    let repos = if only_files { git::tree(&root).map_err(|error| error.detail)?.repos } else { vec![root.clone()] };
+    let tree = if only_files { Some(git::tree(&root).map_err(|error| error.detail)?) } else { None };
+    let repos = tree.as_ref().map_or_else(|| vec![root.clone()], |tree| tree.repos.clone());
+    // Com submódulo, quem sabe do arquivo pode ser outro repositório: vale a lista do que vai.
+    let stays_here = |path: &Path| match &tree {
+        Some(tree) => !path.strip_prefix(&root).ok().and_then(Path::to_str).is_some_and(|path| tree.files.contains_key(path)),
+        None => git::ignored(&root, path).unwrap_or(true),
+    };
     let cited = |name: &str| repos.iter().any(|repo| git::mentions(repo, name, &["*.rs", "*.toml"]).unwrap_or(true));
     if let Some(name) = carried::left_behind(&vars, &shells_above(), cited) { return Err(format!("a variável {name} não vai para outra máquina")); }
     let folder = tool.folder(&root, &cwd);
     let cargo_home = eligible::cargo_home(&std::env::home_dir().unwrap_or_default());
-    if let Some(stay) = eligible::outside_config(&cargo_home, &root, &folder, |path| git::ignored(&root, path).unwrap_or(true)) { return Err(stay.to_string()); }
+    if let Some(stay) = eligible::outside_config(&cargo_home, &root, &folder, stays_here) { return Err(stay.to_string()); }
     let metadata = metadata(argv, &folder)?;
     if let Some(stay) = eligible::outside_package(&metadata, &root) { return Err(stay.to_string()); }
     // Sem o `Cargo.lock` daqui, lá o cargo escolheria outras versões das dependências.
     let lock = Path::new(metadata["workspace_root"].as_str().unwrap_or_default()).join("Cargo.lock");
-    if lock.exists() && git::ignored(&root, &lock).unwrap_or(true) { return Err("o Cargo.lock é ignorado pelo git e não vai para outra máquina".into()); }
+    if lock.exists() && stays_here(&lock) { return Err("o Cargo.lock é ignorado pelo git e não vai para outra máquina".into()); }
     let origin = git::origin_url(&root);
-    let by_files = !eligible::reads_git(&repos, &metadata, tool);
+    let by_files = !eligible::reads_git(&repos, &metadata);
     if only_files && !by_files { return Err("o projeto pode ler o próprio repositório, que não vai inteiro para outra máquina".into()); }
     let project = match &origin {
         _ if !by_files => None,
@@ -295,6 +301,12 @@ async fn run(outgoing: &Outgoing, server: &Server) -> ExitCode {
     };
     let root = PathBuf::from(&request.checkout);
     let before = fingerprint(&root);
+    // Só por lista um repositório de dentro viaja, e sem saber quais são o comando fica.
+    let loose = match request.origin.is_empty().then(|| git::tree(&root)).transpose() {
+        Ok(tree) => tree.map(|tree| tree.loose).unwrap_or_default(),
+        Err(error) => { eprintln!("hangar: {}; rodando aqui", error.detail); return here(&request.argv); }
+    };
+    if !loose.is_empty() { eprintln!("hangar: também vai para {} o que está em {}, que é outro repositório dentro do projeto", outgoing.machine, loose.join(", ")); }
     let ended = tokio::select! {
         end = remote(outgoing, server, &mut entry) => end,
         signal = signals.next() => End::Stopped(signal),

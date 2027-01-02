@@ -13,6 +13,19 @@ use crate::manifest::{self, Content, Files, Seen, folders_of};
 /// O que já foi compilado fica.
 const BUILD: &str = "target";
 
+/// O `build.rs` que não diz o que lê roda de novo quando um arquivo do pacote muda, e sem o `.git` o cargo não olha estes.
+fn unwatched(path: &str) -> bool { path.split('/').any(|name| name.starts_with('.') || name == BUILD) }
+
+/// Renova a data de cada `Cargo.toml` que já está certo na cópia: esse o cargo sempre olha, e os outros chegam novos.
+fn renew(copy: &Copy, files: &Files, missing: &[u32], now: SystemTime) -> io::Result<()> {
+    let kept = (0..).zip(files.keys()).filter(|(at, path)| (*path == "Cargo.toml" || path.ends_with("/Cargo.toml")) && missing.binary_search(at).is_err());
+    for (_, path) in kept { touch(&copy.folder.join(path), now)?; }
+    Ok(())
+}
+
+/// Segue link: só serve a um caminho que já está como a lista diz. O que não abre, o cargo também não lê.
+fn touch(path: &Path, now: SystemTime) -> io::Result<()> { File::open(path).map_or(Ok(()), |file| file.set_modified(now)) }
+
 /// A lista já anotada, o que sobrava já apagado e o que ainda falta chegar.
 pub struct Mirror<'a> {
     copy: &'a Copy,
@@ -49,6 +62,9 @@ impl<'a> Mirror<'a> {
         let extra = Extra { root: &copy.folder, files, folders: folders(files.keys().map(String::as_str)), before: folders(before.iter().map(String::as_str)) };
         extra.remove("")?;
         let missing = manifest::missing(&copy.folder, files, &mut seen, now);
+        // Antes de gravar: quem cair no meio renova de novo, porque a lista de antes só sai da anotação no `finish`.
+        let gone = before.iter().filter(|path| !files.contains_key(*path)).map(String::as_str);
+        if gone.chain(manifest::at(files, &missing).into_iter().map(|(_, path, _)| path)).any(unwatched) { renew(copy, files, &missing, now)?; }
         Ok(Self { copy, files, seen, missing })
     }
 
@@ -81,6 +97,8 @@ impl<'a> Mirror<'a> {
             // A troca nunca escreve através de um link que esteja no lugar.
             fs::rename(sent, target)?;
         }
+        // O cargo olha a data do destino, e um mais velho que a última compilação passaria por igual.
+        for (_, path, content) in manifest::at(self.files, &self.missing) { if matches!(content, Content::Link(_)) { touch(&self.copy.folder.join(path), now)?; } }
         let wrong = manifest::missing(&self.copy.folder, self.files, &mut self.seen, now);
         if let Some((_, path, _)) = manifest::at(self.files, &wrong).first() { return Err(io::Error::other(format!("{path} não ficou igual ao da origem"))); }
         note_list(self.copy, self.files.keys().map(String::as_str))?;
@@ -259,6 +277,48 @@ mod tests {
         assert_eq!(case.send(), [".gitignore", "src/a.rs", "src/b.rs"]);
         for name in ["a.rs", "keep"] { assert_eq!(fs::read_to_string(outside.join(name)).unwrap(), "de fora"); }
         assert!(!outside.join("b.rs").exists() && fs::symlink_metadata(case.there("target")).is_err());
+    }
+
+    #[test]
+    fn what_the_cargo_does_not_watch_makes_every_manifest_new() {
+        let case = Case::new();
+        fs::write(case.work("Cargo.toml"), "[package]").unwrap();
+        fs::write(case.work("src/.data"), "um").unwrap();
+        case.send();
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        // O `Cargo.toml` da cópia ficou novo com este envio.
+        let renewed = || {
+            File::open(case.there("Cargo.toml")).unwrap().set_modified(old).unwrap();
+            case.send();
+            fs::metadata(case.there("Cargo.toml")).unwrap().modified().unwrap() != old
+        };
+        assert!(!renewed());
+        fs::write(case.work("src/a.rs"), "outro").unwrap();
+        assert!(!renewed(), "este o cargo vê");
+        fs::write(case.work("src/.data"), "dois").unwrap();
+        assert!(renewed());
+        fs::remove_file(case.work("src/.data")).unwrap();
+        assert!(renewed());
+        // Uma pasta `target` com arquivos do projeto.
+        fs::write(case.work(".gitignore"), "").unwrap();
+        fs::create_dir(case.work("target")).unwrap();
+        case.send();
+        fs::write(case.work("target/x"), "x").unwrap();
+        assert!(renewed());
+    }
+
+    #[test]
+    fn a_link_that_changes_its_target_makes_the_target_new() {
+        let case = Case::new();
+        symlink("src/a.rs", case.work("link")).unwrap();
+        case.send();
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for name in ["src/a.rs", "src/b.rs"] { File::open(case.there(name)).unwrap().set_modified(old).unwrap(); }
+        fs::remove_file(case.work("link")).unwrap();
+        symlink("src/b.rs", case.work("link")).unwrap();
+        assert_eq!(case.send(), ["link"]);
+        let modified = |name: &str| fs::metadata(case.there(name)).unwrap().modified().unwrap();
+        assert!(modified("src/b.rs") != old && modified("src/a.rs") == old);
     }
 
     #[test]

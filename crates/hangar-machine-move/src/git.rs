@@ -234,13 +234,15 @@ pub fn untracked(root: &Path) -> Result<Vec<String>> {
 pub struct Tree {
     /// A raiz e os repositórios de dentro.
     pub repos: Vec<PathBuf>,
+    /// Os de dentro que nenhum commit de quem os contém anota, relativos à raiz e com `/` no fim.
+    pub loose: Vec<String>,
     /// Relativos à raiz; `true` é o que nenhum commit tem. O versionado que já saiu do disco continua aqui.
     pub files: BTreeMap<String, bool>,
 }
 
 pub fn tree(root: &Path) -> Result<Tree> {
-    let mut walk = Walk { root, links: HashMap::new(), tree: Tree::default() };
-    walk.enter("")?;
+    let mut walk = Walk { root, links: HashMap::new(), known: HashSet::new(), tree: Tree::default() };
+    walk.enter("", false)?;
     Ok(walk.tree)
 }
 
@@ -248,17 +250,23 @@ struct Walk<'a> {
     root: &'a Path,
     /// As pastas já olhadas, e se cada uma é um link.
     links: HashMap<String, bool>,
+    /// Os repositórios em que já se entrou, como o `repository_of` os chama.
+    known: HashSet<String>,
     tree: Tree,
 }
 
 impl Walk<'_> {
-    /// `inside`: a pasta do repositório, com `/` no fim; vazio é a raiz.
-    fn enter(&mut self, inside: &str) -> Result<()> {
+    /// `inside`: a pasta do repositório, com `/` no fim; vazio é a raiz. `loose`: o projeto não o versiona, e por isso nem o que
+    /// ele tem em commit foi entregue junto com o projeto.
+    fn enter(&mut self, inside: &str, loose: bool) -> Result<()> {
         let repo = self.root.join(inside);
         // Com o `.git` da pasta estragado, quem responderia é o repositório de cima.
         if !git_ok(&repo, &["rev-parse", "--show-prefix"])?.is_empty() {
             return Err(fail(SUBMODULE, format!("{inside} não é um repositório inteiro")));
         }
+        // Outra worktree de um repositório que já vai é outro checkout do mesmo código.
+        if !self.known.insert(repository_of(&repo)?) && loose { return Ok(()); }
+        if loose { self.tree.loose.push(inside.to_owned()); }
         let committed = match resolve(&repo, "HEAD^{commit}")? {
             Some(head) => git_ok(&repo, &["ls-tree", "-r", "--name-only", "-z", &head])?,
             None => String::new(),
@@ -270,19 +278,20 @@ impl Walk<'_> {
             let path = format!("{inside}{name}");
             if self.beyond_link(&path) { continue; }
             let folder = fs::symlink_metadata(self.root.join(&path)).is_ok_and(|meta| meta.is_dir());
-            if folder && kind.starts_with("160000 ") { nested.push(path); } else { self.tree.files.insert(path, !committed.contains(name)); }
+            let new = loose || !committed.contains(name);
+            if folder && kind.starts_with("160000 ") { nested.push((path, new)); } else { self.tree.files.insert(path, new); }
         }
         for name in untracked(&repo)? {
             match name.strip_suffix('/') {
-                Some(folder) => nested.push(format!("{inside}{folder}")),
+                Some(folder) => nested.push((format!("{inside}{folder}"), true)),
                 None => { self.tree.files.insert(format!("{inside}{name}"), true); }
             }
         }
         self.tree.repos.push(repo);
-        for path in nested {
+        for (path, loose) in nested {
             let folder = self.root.join(&path);
             if fs::symlink_metadata(folder.join(".git")).is_ok() {
-                self.enter(&format!("{path}/"))?;
+                self.enter(&format!("{path}/"), loose)?;
             } else if fs::read_dir(&folder).map_err(|e| fail(FAILED, format!("ler {path}: {e}")))?.next().is_some() {
                 return Err(fail(SUBMODULE, format!("o submódulo {path} não foi iniciado, e a pasta dele tem arquivos que o git não lista")));
             }
@@ -318,10 +327,9 @@ pub fn mentions(root: &Path, word: &str, patterns: &[&str]) -> Result<bool> {
     }
 }
 
-/// O git ignora o arquivo. O que já está no índice não conta como ignorado. Quem responde é o repositório da pasta dele, que pode
-/// ser um submódulo.
+/// O git ignora o arquivo. O que já está no índice não conta como ignorado.
 pub fn ignored(root: &Path, path: &Path) -> Result<bool> {
-    let out = run(git(path.parent().unwrap_or(root)).args(["check-ignore", "-q", "--"]).arg(path))?;
+    let out = run(git(root).args(["check-ignore", "-q", "--"]).arg(path))?;
     match out.code {
         0 => Ok(true),
         1 => Ok(false),

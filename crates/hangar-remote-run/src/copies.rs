@@ -95,6 +95,15 @@ pub fn take(home: &Path, request: &RunRequest, by_files: bool, free: impl Fn() -
     take_in(&base(home), &copy_name(request, by_files), &owner_of(request), free)
 }
 
+/// Já há uma cópia que recebe o código por lista de arquivos.
+pub fn ready_by_files(home: &Path, request: &RunRequest) -> bool { !in_order(&base(home), &copy_name(request, true), "").0.is_empty() }
+
+/// O repositório de onde saiu uma cópia pelo git que ainda existe.
+pub fn source_of(home: &Path, request: &RunRequest) -> Option<PathBuf> {
+    let base = base(home);
+    in_order(&base, &copy_name(request, false), "").0.iter().find_map(|name| fs::read_to_string(note(&base, name, "source")).ok()).map(PathBuf::from)
+}
+
 fn take_in(base: &Path, first: &str, owner: &str, free: impl Fn() -> Option<u64>) -> io::Result<Option<Copy>> {
     let (ready, missing) = in_order(base, first, owner);
     for name in &ready {
@@ -172,6 +181,9 @@ impl Copy {
         fs::write(note(&self.base, &self.name, "owner"), owner_of(request))?;
         Ok(last)
     }
+
+    /// Anota o repositório de onde ela sai.
+    pub fn set_source(&self, source: &Path) -> io::Result<()> { fs::write(note(&self.base, &self.name, "source"), source.to_string_lossy().as_bytes()) }
 
     /// O disco livre que ela pede para começar: a que ainda não existe vai crescer até o tamanho das outras.
     pub fn disk_needed(&self) -> u64 { if self.folder.exists() { DISK_TO_REUSE } else { DISK_TO_START + largest(&self.base, &self.name) } }
