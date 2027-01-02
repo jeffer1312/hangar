@@ -92,6 +92,10 @@ describe('apps de fora', () => {
     expect(outsideApp('desconhecido').kind).toBe('other');
   });
 
+  it('o link do Muse abre o app: a página inicial do site o iPhone deixa no navegador', () => {
+    expect(new URL(outsideAppLink(outsideApp('muse'), '')).pathname).toBe('/chat');
+  });
+
   it('o histórico diz sobre o que foi e o que falhou, e aceita a ação que não conhece', () => {
     const deed = { id: 1, at: 1, action: 'sent' as OutsideAction, target: 'api', ok: true };
     expect(outsideDeedText(deed)).toEqual({ title: m.outside_apps_did_sent(), detail: 'api' });
