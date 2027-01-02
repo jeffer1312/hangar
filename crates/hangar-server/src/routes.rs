@@ -170,6 +170,8 @@ pub struct AppState {
     pub vault_requests: Arc<crate::vault::requests::Requests>,
     /// Pedidos das sessões para ligar o assistente próprio; o `hub` publica o evento `own_assistant` deles.
     pub own_assistant_requests: Arc<hangar_own_assistant::Requests>,
+    /// Apps de fora ligados pelo MCP (`/mcp/apps`): credenciais, recados e sessões que abriram.
+    pub outside_apps: Arc<hangar_outside_apps::Service>,
     /// Integrações MCP externas (catálogo, segredos isolados, OAuth e fila de aprovações).
     pub integrations: Arc<crate::integrations::IntegrationsService>,
     /// Cadeado das mudanças em plugins do Claude e o último `check` bem-sucedido.
@@ -377,6 +379,7 @@ impl AppState {
                 .with_mux(list.env().capture_program.to_string_lossy().into_owned())), list.clone(), diag.clone(), mission.clone());
         let vault_requests = Arc::new(crate::vault::requests::Requests::default());
         let own_assistant_requests = Arc::new(hangar_own_assistant::Requests::default());
+        let outside_apps = crate::outside_apps::service(&hangar_dir);
         let integrations = Arc::new(crate::integrations::IntegrationsService::system(&hangar_dir));
         let accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::capture());
         let search = crate::search::Index::server(crate::search_host::agents(&accounts.env));
@@ -430,6 +433,7 @@ impl AppState {
             integrations,
             vault_requests,
             own_assistant_requests,
+            outside_apps,
             claude_plugins: Arc::default(),
             connectors,
             mission,
@@ -1048,7 +1052,8 @@ fn router_with(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
     let agent_call = crate::agent_call::router(state.clone(), crate::assistant::mcp::router(state.clone(), api.clone(), assistant_tools.clone()));
     let voice_mcp = crate::voice::google::router(state.clone(), api.clone(), assistant_tools.clone());
     let assistant_routes = crate::assistant::http::router(state.clone(), api.clone(), assistant_tools);
-    api.clone().merge(crate::mcp::router(state.clone(), api)).merge(assistant).merge(agent_call).merge(voice_mcp).merge(assistant_routes)
+    let outside_apps = crate::outside_apps::router(state.clone()).merge(crate::mcp::outside::router(state.clone(), api.clone()));
+    api.clone().merge(crate::mcp::router(state.clone(), api)).merge(outside_apps).merge(assistant).merge(agent_call).merge(voice_mcp).merge(assistant_routes)
         // Por dentro do porteiro: o login do convidado e a marca `NotOwner` já estão no pedido.
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::telemetry_hooks::count_feature))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::login_guests::gate::guard))

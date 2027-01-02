@@ -29,22 +29,28 @@ pub const ASSISTANT: &str = "assistente";
 tokio::task_local! {
     /// Marcado só por `as_assistant`, dentro do processo: cabeçalho de fora não chega aqui.
     static ACTING_ASSISTANT: ();
+    /// O endereço (`app:muse`) do app de fora que chama, marcado só por `as_app`.
+    static ACTING_APP: String;
 }
 
 /// Roda `call` como o Assistente: `resolve` responde `(assistente, Origin::Assistant)` lá dentro.
 pub async fn as_assistant<F: std::future::Future>(call: F) -> F::Output { ACTING_ASSISTANT.scope((), call).await }
+
+/// Roda `call` como o app de fora: `resolve` responde `(address, Origin::App)` lá dentro.
+pub async fn as_app<F: std::future::Future>(address: String, call: F) -> F::Output { ACTING_APP.scope(address, call).await }
+
 pub const HINT: &str = "nenhum cabeçalho de identidade resolveu uma sessão viva — mande X-Hangar-Key \
 (CP_SESSION_KEY), X-Hangar-Pane (TMUX_PANE) ou X-Hangar-Session (CP_SESSION_NAME)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Origin { Voice, Key, Pane, Name, Assistant }
+pub enum Origin { Voice, Key, Pane, Name, Assistant, App }
 
 impl Origin {
-    /// A voz e o Assistente não são sessão: agem como o dono e dizem em nome de qual sessão.
-    pub fn is_session(self) -> bool { !matches!(self, Origin::Voice | Origin::Assistant) }
+    /// A voz, o Assistente e o app de fora não são sessão: agem como o dono e dizem em nome de qual sessão.
+    pub fn is_session(self) -> bool { !matches!(self, Origin::Voice | Origin::Assistant | Origin::App) }
 
     pub fn as_str(self) -> &'static str {
-        match self { Origin::Voice => VOICE, Origin::Key => "chave", Origin::Pane => "pane", Origin::Name => "nome", Origin::Assistant => "assistente" }
+        match self { Origin::Voice => VOICE, Origin::Key => "chave", Origin::Pane => "pane", Origin::Name => "nome", Origin::Assistant => "assistente", Origin::App => "app" }
     }
 }
 
@@ -54,6 +60,7 @@ pub struct Local<'a> { pub home: &'a Path, pub mux: &'a Mux }
 /// `(nome, origem)`; o erro é a frase de por que nada resolveu. Nunca um chamador padrão.
 pub async fn resolve(headers: &HeaderMap, local: &Local<'_>, secret: &str) -> Result<(String, Origin), String> {
     if ACTING_ASSISTANT.try_with(|()| ()).is_ok() { return Ok((ASSISTANT.to_owned(), Origin::Assistant)); }
+    if let Ok(address) = ACTING_APP.try_with(Clone::clone) { return Ok((address, Origin::App)); }
     if let Some(value) = header(headers, "x-hangar-voice") {
         if voice_signature_valid(value, secret) { return Ok((VOICE.to_owned(), Origin::Voice)); }
         return Err("assinatura da voz inválida (o hangar-server reiniciou ou não é a voz)".into());

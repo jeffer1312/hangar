@@ -1023,7 +1023,7 @@ pub(crate) fn unconfirmed(status: u16, value: &Value) -> bool {
     status == 409 && value["detail"]["code"] == "erro_sem_confirmacao_resposta"
 }
 
-fn answer_outcome(status: u16, value: Value) -> Outcome {
+pub(super) fn answer_outcome(status: u16, value: Value) -> Outcome {
     if (200..300).contains(&status) { return Ok(dict(value)); }
     if unconfirmed(status, &value) { return Ok(dict(answer_unconfirmed())); }
     Err(coded(status, &value))
@@ -1048,7 +1048,7 @@ fn not_born_yet(status: u16, value: &Value) -> bool {
 
 /// Uma página da resposta final, contada em `char`; `offset` além do fim volta página vazia. `key` é a identidade da
 /// resposta: a página seguinte pedida com ela não junta o pedaço de outra.
-fn answer_page(text: &str, offset: usize, key: &str) -> Value {
+pub(super) fn answer_page(text: &str, offset: usize, key: &str) -> Value {
     let total = text.chars().count();
     let page: String = text.chars().skip(offset).take(link_return::MAX_CHARS).collect();
     let end = offset.saturating_add(link_return::MAX_CHARS);
@@ -1367,7 +1367,7 @@ impl Tools {
     async fn memory(&self, headers: &HeaderMap, name: &str, mut raw: JsonObject) -> Outcome {
         let session = raw.remove("sessao");
         let state = self.st.memory_state();
-        if !matches!(self.resolve(headers).await, Ok((_, Origin::Voice))) {
+        if !matches!(self.resolve(headers).await, Ok((_, Origin::Voice | Origin::App))) {
             return crate::memory::tool(state, headers, name, raw).await.map(dict);
         }
         let session = session.as_ref().and_then(Value::as_str).unwrap_or_default();
@@ -1470,6 +1470,9 @@ impl Tools {
         let (name, origin) = self.resolve(headers).await?;
         if origin == Origin::Voice {
             return Ok(dict(json!({"name": name, "origem": origin.as_str(), "kind": "voice", "label": "assistente de voz do Hangar"})));
+        }
+        if origin == Origin::App {
+            return Ok(dict(json!({"name": name, "origem": origin.as_str(), "kind": "app", "label": "app de fora conectado ao Hangar"})));
         }
         if origin == Origin::Assistant {
             return Ok(dict(json!({"name": name, "origem": origin.as_str(), "kind": "assistant", "label": "Assistente do Hangar"})));
@@ -1858,6 +1861,7 @@ impl Tools {
             if let Value::Object(fields) = resp { out.extend(fields); }
             dict(Value::Object(out))
         };
+        if hangar_outside_apps::Service::is_address(&a.alvo) { return self.note_to_app(&me, &a.alvo, &texto).await; }
         let Some((server_id, session)) = a.alvo.split_once("::") else {
             let body = json!({"text": format!("[de: {me}] {texto}"), "steer": true});
             return self.send_here(&me, &a.alvo, body, a.notice).await.map(with_target);
@@ -1907,6 +1911,27 @@ impl Tools {
                 }
                 Err(text)
             }
+        }
+    }
+
+    /// Recado a um app de fora: ninguém o acorda, ele lê quando se conectar.
+    async fn note_to_app(&self, me: &str, address: &str, text: &str) -> Outcome {
+        guest_stays_here()?;
+        if !me.starts_with("app:") && self.login_guest_of(me).await?.is_some() {
+            return Err("erro_fora_do_convidado: recado a app conectado é só do dono".into());
+        }
+        let apps = self.st.outside_apps.clone();
+        let Some((id, name)) = apps.addressed(address) else {
+            let known = apps.addresses();
+            return Err(format!("outside_app_unknown: '{address}' não está conectado; conectados: {}", if known.is_empty() { "nenhum".into() } else { known.join(", ") }));
+        };
+        let (text, from) = (text.to_owned(), me.to_owned());
+        let left = tokio::task::spawn_blocking(move || apps.leave_note(&id, &text, Some(&from))).await.map_err(|_| "outside_apps_write_failed: recado não gravado")?;
+        match left {
+            Ok(_) => Ok(dict(json!({"alvo": address, "delivered": false, "note": format!("recado guardado: {name} lê quando se conectar ao Hangar")}))),
+            Err(hangar_outside_apps::Refusal::Empty) => Err("recado vazio".into()),
+            Err(hangar_outside_apps::Refusal::TooLong) => Err("recado grande demais para a caixa do app (até 4000 caracteres)".into()),
+            Err(error) => Err(format!("outside_apps_write_failed: recado não gravado ({error:?})")),
         }
     }
 
@@ -2408,6 +2433,17 @@ impl Tools {
     /// O tipo da interação pelo mesmo vínculo que a rota confere; vínculo ilegível ou ID fora da loja é `None`.
     async fn interaction_kind(&self, alvo: &str, id: &str) -> Option<InteractionKind> {
         interaction_kind_for(&self.st, alvo, id).await
+    }
+
+    /// O estado de uma sessão desta máquina e a resposta final dela, sem exigir ligação: para quem age como o dono.
+    pub(super) async fn final_answer(&self, alvo: &str, offset: usize, answer_key: Option<&str>) -> Result<Value, String> {
+        let name = alvo.to_owned();
+        local_child_status(&self.st, alvo, offset, answer_key, |listed| async move {
+            collect_child_events(&name, listed, |limit| {
+                let path = format!("/api/sessions/{}/history?limit={limit}&no_reopen=1", segment(&name));
+                async move { Ok(self.route(Method::GET, &path, None).await) }
+            }).await
+        }).await
     }
 
     /// O fim do histórico até o último pedido, pulando o continue sozinho como o retorno. Rota com erro ou corpo torto é erro, nunca página vazia.

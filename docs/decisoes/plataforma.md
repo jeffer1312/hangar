@@ -766,6 +766,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   (`403 erro_org_agente_so_view`) e nunca aceitam convites; o aceite é manual no desktop nativo e
   no mobile. Evidência em
   [plataforma.md](#empresa-no-hangar-connect-05122026).
+- **App de fora (Muse, ChatGPT, Claude, Grok) entra só por `/mcp/apps`, na porta do Connect, com credencial própria.** O token do dono e o de aparelho nunca
+  vão a ele; o `/mcp` das sessões continua só de loopback. Um pedido de conexão só é aceito com a tela de conectar aberta pela pessoa (15 min), mostra o mesmo código
+  de quatro números no app e no Hangar, e só o dono ou um aparelho aprovado o aceita; aparelho revogado leva o app que aprovou. Conectado, o app alcança o que uma
+  sessão do dono alcança, sem nível: ficam fora só as tools que agem sobre a própria sessão (`SESSION_ONLY`, em `mcp/outside.rs`). Ele é `Origin::App`, aparece como
+  `[de: app:<nome>]`, e a escrita em integração pede aprovação como a de uma sessão. Nada o acorda: recado fica guardado. Regras puras em `crates/hangar-outside-apps`.
+  [Motivo](#apps-de-fora-pelo-mcp-02012027).
 - **Prévia de porta pelo Connect: `127.0.0.1:8769` é um listener próprio (`hangar-connect/src/preview.rs`),
   fora de `hangar_auth`.** O link de uso único abre uma página com botão, e só o `POST` dela o gasta
   e vira cookie `__Host-` por 303, com sessão de 8 h. O projeto nunca vê credencial do Hangar e guarda
@@ -2084,6 +2090,27 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Apps de fora pelo MCP (02/01/2027)
+
+O dono queria abrir sessão e usar a memória pelo Muse, e servir a qualquer outro app. O `/mcp` das sessões exige o token dele e loopback, e nenhum dos dois pode sair
+daqui. O Muse recusa senha e cookie, e aceita OAuth ou chave; ChatGPT, Claude e Grok pedem o endereço do servidor e seguem o OAuth que ele anuncia.
+
+- **Sem nível de acesso.** Conectar é dar a permissão; "só leitura" foi recusado pelo dono. O que segura é a aprovação com código, a origem visível em cada sessão e o
+  Desconectar, que corta também a resposta em curso.
+- **A tela aberta é a trava.** O endereço da máquina se adivinha: sem a janela de 15 min, qualquer um na internet faria aparecer um pedido de aprovação. Aprovar um pedido
+  recusa os outros que esperavam.
+- **Cadastro assinado, sem guardar.** O `client_id` leva o nome e os endereços de retorno assinados: cadastro anônimo não ocupa disco nem tem o que apagar.
+- **A renovação anterior vale até a nova ser usada.** Com troca imediata, uma resposta perdida no caminho desligaria o app sem ninguém saber.
+- **MCP sem sessão guardada.** O app volta horas depois, ou com o servidor reiniciado, e não sabe refazer o `initialize`.
+- **`session_wait` espera no máximo 50 s e pede para repetir.** Os apps desistem da chamada perto de um minuto. A resposta que já existia antes do último recado não conta
+  como a dele.
+- **Entra sempre pela máquina principal.** O dono escolheu: conectado à máquina que estava na tela, o app ficaria preso a um PC ao acaso, e desligá-lo cortaria todas. Com uma
+  máquina só, é ela. Trocada a principal, a tela mostra o app que ficou na anterior, para ele não manter acesso sem aparecer.
+- **Um teto de pedidos e um histórico, sem níveis de acesso.** O teto fica bem acima de uma conversa e só segura um app em laço. O histórico é pelo nome do app
+  (`muse`), para quem desconecta e volta reencontrar o que ele fez, e não guarda o texto das mensagens.
+- **Para outra máquina ele vai como sessão.** Um Hangar anterior não lê a origem nova, e a sessão pede a mesma aprovação.
+- **Sem prova:** a conexão real com cada app. Só o endereço no ar mostra se algum deles exige mais do que o padrão pede.
 
 ## Quem termina antes no comando em outra máquina (02/01/2027)
 
