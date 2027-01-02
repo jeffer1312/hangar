@@ -18,6 +18,8 @@ const USAGE: &str = "uso: hangar-server remote-run --machine <máquina> -- <coma
 /// Saída falante vem em blocos, e não num pedido por linha.
 const GATHER: Duration = Duration::from_millis(100);
 const RETRY: Duration = Duration::from_secs(2);
+/// Segundos para a rede voltar depois que esta máquina dorme.
+const WAKE_GRACE: f64 = 30.0;
 
 pub fn cli(args: &[String]) -> ExitCode {
     let (machine, argv) = match args {
@@ -273,14 +275,18 @@ async fn remote(outgoing: &Outgoing, server: &Server, entry: &mut Entry) -> End 
     if !left.is_empty() { eprintln!("hangar: não foram para {machine}, por parecerem ter senha: {}", left.join(", ")); }
     entry.sent_secs = began.elapsed().as_secs_f64();
     let sent = Instant::now();
-    let (mut from, mut heard) = (0, uptime());
+    let (mut from, mut heard, mut turn) = (0, uptime(), uptime());
     let end = loop {
         let answer = server.call(reqwest::Method::GET, &[machine, &request.id, "output"], Some(from), None, Duration::from_secs(30)).await
             .and_then(|answer| serde_json::from_value::<Chunk>(answer).map_err(|error| Refusal { lost: false, unsure: false, text: error.to_string() }));
+        let now = uptime();
+        // Volta mais longa que o prazo da pergunta: esta máquina dormiu. O resultado pode estar pronto lá, e a rede demora a voltar.
+        if now - turn > 45.0 { heard = heard.max(now - ORIGIN_PATIENCE + WAKE_GRACE); }
+        turn = now;
         let chunk = match answer {
             Ok(chunk) => chunk,
             Err(refusal) if !refusal.lost => break End::Home(Some(FailReason::LostContact), refusal.text),
-            Err(_) if uptime() - heard > ORIGIN_PATIENCE => break End::Home(Some(FailReason::LostContact), format!("sem contato com {machine}")),
+            Err(_) if now - heard > ORIGIN_PATIENCE => break End::Home(Some(FailReason::LostContact), format!("sem contato com {machine}")),
             Err(_) => { tokio::time::sleep(RETRY).await; continue; }
         };
         heard = uptime();
