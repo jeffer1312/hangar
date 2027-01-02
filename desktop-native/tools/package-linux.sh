@@ -28,13 +28,14 @@ printf '[Desktop Entry]\nType=Application\nName=Hangar\nExec=/usr/bin/hangar-nat
 deb="$root/deb"
 cp -a "$pkg" "$deb"
 mkdir -p "$deb/DEBIAN"
-# O libxkbcommon-x11 e o curl (o assistente de instalação o exige) não vêm no Ubuntu recém-instalado; as outras bibliotecas
+# O libxkbcommon-x11, o curl (o assistente de instalação o exige) e o git (sem ele o app abre com o aviso de que não leu as
+# branches) não vêm no Ubuntu recém-instalado; as outras bibliotecas
 # ligadas vêm. O dpkg-shlibdeps gravaria os nomes t64 do runner e exigiria uma árvore debian/ só para isto.
 cat > "$deb/DEBIAN/control" <<EOF
 Package: hangar
 Version: $version
 Architecture: amd64
-Depends: libc6 (>= $max_glibc), libxkbcommon-x11-0, curl
+Depends: libc6 (>= $max_glibc), libxkbcommon-x11-0, curl, git
 Maintainer: Hangar <jeffer1312@users.noreply.github.com>
 Section: devel
 Priority: optional
@@ -54,7 +55,7 @@ Release: 1
 Summary: Hangar desktop app
 License: $licenses
 URL: https://hangar.dev.br
-Requires: curl
+Requires: curl, git
 %description
 Native desktop client for the Hangar server.
 %install

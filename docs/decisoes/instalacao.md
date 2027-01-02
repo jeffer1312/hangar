@@ -427,7 +427,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **O app nativo do Linux compila em `ubuntu-24.04` fixo, e o empacotador recusa binário que peça glibc acima da
   2.39.** O `ubuntu-latest` troca de sistema sozinho, e o binário exige a glibc de onde compila. Subir a imagem é
   mudar também o que o README e a release prometem. O `.deb` e o `.rpm` declaram o que o app e o assistente
-  precisam e um Linux recém-instalado não tem (`libxkbcommon-x11`, `curl`).
+  precisam e um Linux recém-instalado não tem (`libxkbcommon-x11`, `curl`, `git`).
   [Motivo](#o-app-do-linux-não-abria-no-ubuntu-2404-02012027).
 - **O bloco do MCP `hangar` no `config.toml` do Codex é reconhecido pela TABELA, não só pelos
   marcadores.** O app desktop reescreve o arquivo sem comentários; quem só procura `# >>> hangar`
@@ -2421,6 +2421,8 @@ trava em "Antes de começar, resolva" com o botão de instalar apagado. O `ubunt
 
 A imagem do Linux entrou na chave do cache de compilação: com a mesma chave, o 24.04 herdaria os executáveis de build
 feitos no 26.04, que não rodam nele. O `.tar.gz` não tem como declarar dependência: nele o aviso do `curl` continua.
+O `git` entrou nos pacotes pelo mesmo caminho: a instalação pelo pacote não precisa dele, mas o app recém-aberto mostrava
+"Não foi possível ler as branches" a quem nunca usou git.
 Compilar para uma glibc mais velha com o `zigbuild`, como o servidor, ficou de fora: o app liga em bibliotecas do sistema
 (xcb, xkbcommon, alsa), e a promessa publicada já é o 24.04.
 
