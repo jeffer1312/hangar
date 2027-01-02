@@ -63,9 +63,9 @@ export const heavyRoleText = (role: HeavyRole) =>
 export const heavyOutText = (out: HeavyOut) =>
   ({ mac: m.heavy_not_linux_mac, windows: m.heavy_not_linux_windows, offline: m.heavy_offline, outdated: m.heavy_outdated, failed: m.heavy_failed_read })[out]();
 
-/** A frase do topo; vazia quando nenhuma máquina respondeu, porque não se sabe o que está rodando. */
+/** A frase do topo; vazia quando nenhuma máquina disse o que está rodando. */
 export function heavyHeadline(readings: readonly HeavyReading[]): string {
-  if (readings.every((one) => 'out' in one && (one.out === 'offline' || one.out === 'failed'))) return '';
+  if (readings.every((one) => 'out' in one && one.out !== 'mac' && one.out !== 'windows')) return '';
   const n = readings.reduce((sum, one) => sum + ('machine' in one ? one.machine.running.length : 0), 0);
   return n === 0 ? m.heavy_running_none() : n === 1 ? m.heavy_running_one() : m.heavy_running_many({ n });
 }

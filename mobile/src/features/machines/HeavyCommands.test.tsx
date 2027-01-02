@@ -237,6 +237,18 @@ it('só as máquinas do dono, uma vez cada', async () => {
   expect(reads('amigo')).toBe(0);
 });
 
+it('pergunta de novo o nome da máquina que não o disse', async () => {
+  machines = { casa: { view: base }, casavpn: { view: base, ident: '' } };
+  own(server('casa'), server('casavpn'));
+  await open();
+  await tick();
+  expect(cards()).toEqual(['casa', 'casavpn']);
+  machines.casavpn.ident = 'casa';
+  await tick(HEAVY_READ_MS);
+  await tick();
+  expect(cards()).toEqual(['casa']);
+});
+
 it('com o primeiro endereço fora do ar, a máquina segue no cartão e a escolha vai pelo outro', async () => {
   machines = { casa: { view: base }, casavpn: { view: base, ident: 'casa' } };
   own(server('casa'), server('casavpn'));

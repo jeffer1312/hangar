@@ -1523,7 +1523,7 @@ impl Hangar {
                 PageScope::Fleet => Some(div().flex_shrink_0().px(px(6.)).py(px(1.)).rounded_full()
                     .bg(theme::inset()).border_1().border_color(theme::border())
                     .text_size(px(10.5)).text_color(theme::faint()).child(tr("settings_desktop_scope_fleet_short"))),
-                PageScope::Server if !scope.label.is_empty() => Some(div().flex_shrink_0().max_w(px(86.)).flex().items_center().gap(px(4.))
+                PageScope::Server if !scope.label.is_empty() && found.page != Page::HeavyCommands => Some(div().flex_shrink_0().max_w(px(86.)).flex().items_center().gap(px(4.))
                     .px(px(6.)).py(px(1.)).rounded_full().bg(theme::inset()).border_1().border_color(theme::border())
                     .when_some(scope.dot, |el, color| el.child(div().size(px(5.)).flex_shrink_0().rounded_full().bg(color)))
                     .child(div().min_w_0().truncate().text_size(px(10.5)).text_color(theme::muted()).child(scope.label.clone()))),

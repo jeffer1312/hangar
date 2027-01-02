@@ -16,7 +16,7 @@ import { frameAt, HeavyCommandsAnimation } from './HeavyCommandsAnimation';
 
 const proto = HTMLElement.prototype as HTMLElement & { measureInWindow?: unknown };
 let container: HTMLDivElement;
-let unmount: () => void;
+let unmount: (() => void) | undefined;
 async function render() {
   container = document.createElement('div');
   const root = createRoot(container);
@@ -32,7 +32,7 @@ beforeEach(() => {
   // O palco no DOM do teste é uma div: a medida da tela vem daqui, sempre visível.
   proto.measureInWindow = (done: (x: number, y: number, w: number, h: number) => void) => done(0, 0, 340, 300);
 });
-afterEach(() => { unmount(); delete proto.measureInWindow; moving.on = false; vi.useRealTimers(); });
+afterEach(() => { unmount?.(); unmount = undefined; delete proto.measureInWindow; moving.on = false; vi.useRealTimers(); });
 
 it('movimento reduzido para no teste rodando, com o tempo parado', async () => {
   await render();

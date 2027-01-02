@@ -54,7 +54,8 @@ const isLost = (reading: HeavyReading) => 'out' in reading && (reading.out === '
 
 async function read(server: Server, key: string): Promise<void> {
   const turn = turnOf(key);
-  const known = knownMachineId(server) ?? entryOf(key)?.ident;
+  // Vazio é consulta que não respondeu: vale perguntar de novo.
+  const known = knownMachineId(server) || entryOf(key)?.ident || undefined;
   // A espera após falhas pode passar do ritmo da página: a consulta explícita não espera, e a resposta a encerra.
   // A parada (`parkServer`) fica de fora: nada automático sai para ela.
   const parked = isServerParked(server.id);

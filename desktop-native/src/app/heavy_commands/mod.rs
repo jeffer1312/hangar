@@ -152,13 +152,13 @@ pub(crate) fn headline(running: usize) -> String {
     }
 }
 
-/// A frase do topo; vazia quando nenhuma máquina respondeu, porque não se sabe o que está rodando.
+/// A frase do topo; vazia quando nenhuma máquina disse o que está rodando.
 fn top_line<'a>(seen: impl Iterator<Item = &'a Reading>) -> String {
     let (mut known, mut running) = (false, 0);
     for one in seen {
         match one {
             Reading::Ready(report) => (known, running) = (true, running + report.running.len()),
-            Reading::Away(away) => known |= !away.silent(),
+            Reading::Away(away) => known |= matches!(away, Away::Mac | Away::Windows),
         }
     }
     if known { headline(running) } else { String::new() }
@@ -524,6 +524,7 @@ mod tests {
             ["Nada rodando em outra máquina", "1 comando em outra máquina", "2 comandos em outras máquinas"]);
         let (offline, failed, mac) = (Reading::Away(Away::Offline), Reading::Away(Away::Failed), Reading::Away(Away::Mac));
         assert_eq!(top_line([&offline, &failed].into_iter()), "", "ninguém respondeu");
+        assert_eq!(top_line([&offline, &Reading::Away(Away::Outdated)].into_iter()), "", "a versão antiga não diz o que roda");
         assert_eq!(top_line([&offline, &mac].into_iter()), headline(0));
         assert_eq!(top_line([&failed, &ready(HeavyRole::Help)].into_iter()), headline(0));
     }

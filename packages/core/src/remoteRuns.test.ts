@@ -49,7 +49,8 @@ it('diz o que roda, o último e a falta de disco', () => {
   expect(heavyHeadline([{ machine }, { out: 'offline' }])).toBe(m.heavy_running_none());
   expect(heavyHeadline([{ machine: { ...machine, running: [run] } }])).toBe(m.heavy_running_one());
   expect(heavyHeadline([{ machine: { ...machine, running: [run, run] } }])).toBe(m.heavy_running_many({ n: 2 }));
-  expect(heavyHeadline([{ out: 'offline' }, { out: 'failed' }])).toBe('');
+  expect(heavyHeadline([{ out: 'offline' }, { out: 'failed' }, { out: 'outdated' }])).toBe('');
+  expect(heavyHeadline([{ out: 'outdated' }, { out: 'mac' }])).toBe(m.heavy_running_none());
   const now = new Date(2027, 0, 2, 16, 30).getTime() / 1000;
   expect(heavyIdleText(machine, now, time)).toBe(m.heavy_free());
   expect(heavyIdleText({ ...machine, last_at: now - 120 }, now, time)).toBe(m.heavy_free_last({ time: `h${now - 120}` }));

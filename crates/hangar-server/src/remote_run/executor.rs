@@ -44,7 +44,7 @@ pub async fn config(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         if let Some(config) = chosen { role::save(&home, config).map_err(io)?; }
         let server = std::env::current_exe().map_err(io)?;
         let now = SystemTime::now();
-        let seen = runs::activity(&home, now);
+        let seen = runs::activity(&home, now).map_err(io)?;
         // Quem não ajuda só diz o motivo: medir no Windows custa uma espera.
         let host = if cfg!(target_os = "linux") { host(&home) } else { None };
         Ok((StatusCode::OK, json!({
