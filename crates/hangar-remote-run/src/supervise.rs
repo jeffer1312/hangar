@@ -185,6 +185,7 @@ impl Work<'_> {
         let request = self.order.request.clone();
         let tool = eligible::portable(&request.argv).map_err(|stay| Stop(FailReason::Prepare, stay.to_string()))?;
         let home = self.home;
+        let key = command_key(&request, tool);
         let by_files = self.order.source.is_none();
         let copy = self.turn_for(|| copies::take(home, &request, by_files, || hangar_status::host::free_bytes(home)))?;
         self.enter(RunState::Preparing)?;
@@ -195,7 +196,7 @@ impl Work<'_> {
             Some(source) => self.fill(&copy, &source)?,
             None => self.fill_by_files(&copy)?,
         }
-        if let Some(measured) = &mut self.status.measured { measured.cold = copy.cold(); }
+        if let Some(measured) = &mut self.status.measured { measured.cold = copy.cold(&key); }
 
         let folder = fs::canonicalize(&copy.folder)?;
         self.status.copy = folder.to_string_lossy().into_owned();
@@ -213,7 +214,7 @@ impl Work<'_> {
             return Err(Stop(FailReason::NoTool, format!("{path}, desta máquina, muda o resultado")));
         }
 
-        let mut sharing = self.share(&request, tool, script.as_deref(), &folder, copy.cold(), SystemTime::now())?;
+        let mut sharing = self.share(&request, tool, script.as_deref(), &folder, copy.cold(&key), SystemTime::now())?;
         // O script de antes espera a vez por conta própria.
         if sharing.key.is_none() { self.status.measured = None; }
         if eligible::shares_build_folder(&cargo_home, &folder) {
@@ -225,12 +226,12 @@ impl Work<'_> {
         self.turn_for(|| sharing.place.enter(crate::uptime()))?;
         self.enter(RunState::Running)?;
         let code = self.attempts(&copy, &request, tool, &cwd, &path, &sharing)?;
-        if code == 0 && let Err(error) = copy.set_warm() { eprintln!("a cópia continua contando como nova: {error}"); }
+        if code == 0 && let Err(error) = copy.set_warm(&key) { eprintln!("a cópia continua contando como nova para este comando: {error}"); }
         Ok(code)
     }
 
     /// Entra na fila da memória. O `cargo-pinned` que não segue o chamador vai como um comando grande e pega a vez da
-    /// máquina sozinho, com o prazo de `HANGAR_BUILD_WAIT`. Numa cópia nova (`cold`) todo comando é grande.
+    /// máquina sozinho, com o prazo de `HANGAR_BUILD_WAIT`. Numa cópia onde ele nunca terminou bem (`cold`), todo comando é grande.
     fn share(&self, request: &RunRequest, tool: Tool, script: Option<&Path>, folder: &Path, cold: bool, now: SystemTime) -> Result<Sharing, Stop> {
         let machine = turn::machine_lock();
         let place = |need, takes, holds| Place::new(self.home, &request.id, machine.clone(), need, takes, holds, crate::uptime());

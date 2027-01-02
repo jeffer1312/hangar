@@ -105,7 +105,7 @@ pub struct Measured {
     pub copy_wait: f64,
     /// A espera pela memória e pela vez de compilar: fica dentro da execução.
     pub turn_wait: f64,
-    /// Nenhum comando tinha terminado bem nesta cópia.
+    /// Este comando nunca tinha terminado bem nesta cópia.
     pub cold: bool,
 }
 
@@ -205,7 +205,7 @@ impl std::fmt::Display for Refused {
 pub struct Offer {
     /// `None`: aceita.
     pub refused: Option<Refused>,
-    /// A cópia que o comando usaria já tem o projeto compilado.
+    /// O comando já terminou bem na cópia que usaria.
     pub warm: bool,
     pub slot: Slot,
     pub free_memory: u64,
