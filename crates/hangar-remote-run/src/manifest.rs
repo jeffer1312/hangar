@@ -246,7 +246,7 @@ mod tests {
         assert!(tree.repos.len() == 2 && tree.loose.is_empty());
 
         // Não iniciado e vazio, não há o que levar; com arquivos, ninguém saberia quais são.
-        sh(&root, &["submodule", "deinit", "-qf", "vendor/library"]);
+        sh(&root, &["submodule", "--quiet", "deinit", "-f", "vendor/library"]);
         assert_eq!(taken(&root).unwrap().files.len(), 2);
         fs::write(inside.join("lost.rs"), "x").unwrap();
         assert!(taken(&root).is_err());

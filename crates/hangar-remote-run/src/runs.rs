@@ -1,6 +1,6 @@
 //! Um trabalho na executora: a pasta dele é a conversa entre o servidor, que atende as rotas, e o supervisor, que
 //! roda o comando fora do servidor. Reiniciar o servidor não perde nada.
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -94,7 +94,7 @@ impl Run {
     pub fn started(&self) -> bool { self.dir.join("status.json").exists() }
 
     /// A trava do supervisor: dura enquanto ele viver.
-    pub fn supervise(&self) -> io::Result<Option<File>> {
+    pub fn supervise(&self) -> io::Result<Option<crate::Lock>> {
         crate::try_lock(&self.dir.join("alive.lock"))
     }
     fn supervised(&self) -> io::Result<bool> { Ok(self.supervise()?.is_none()) }

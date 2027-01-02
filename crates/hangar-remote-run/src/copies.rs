@@ -53,7 +53,7 @@ pub struct Copy {
     pub folder: PathBuf,
     base: PathBuf,
     name: String,
-    _lock: File,
+    _lock: crate::Lock,
 }
 
 fn base(home: &Path) -> PathBuf { crate::base_dir(home).join("copies") }

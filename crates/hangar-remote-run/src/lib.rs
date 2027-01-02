@@ -71,12 +71,20 @@ pub fn uptime() -> f64 {
 #[cfg(not(target_os = "linux"))]
 pub fn uptime() -> f64 { 0.0 }
 
+/// Uma trava de arquivo, solta quando ela sai.
+pub struct Lock(File);
+
+impl Drop for Lock {
+    /// Só fechar não basta: um processo que está abrindo tem por um instante uma cópia do arquivo, e a trava duraria até lá.
+    fn drop(&mut self) { let _ = self.0.unlock(); }
+}
+
 /// A trava, se ninguém a segura.
-fn try_lock(path: &Path) -> std::io::Result<Option<File>> {
+fn try_lock(path: &Path) -> std::io::Result<Option<Lock>> {
     // `read`: o Windows recusa a trava num arquivo aberto só para acrescentar.
     let file = File::options().read(true).create(true).append(true).open(path)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(Lock(file))),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(error),
     }
