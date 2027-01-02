@@ -330,6 +330,14 @@ export function mainMachineHost(servers: readonly Server[], reads: MainMachineRe
   return { state: choice ? 'missing' : 'choose' };
 }
 
+/** As outras máquinas da pessoa. `null` enquanto alguma não respondeu; a sem identificador fica de fora, porque pode ser outro endereço da
+ *  própria `host`. */
+export function otherMachines(servers: readonly Server[], reads: MainMachineReads, host: Server | null): Server[] | null {
+  const machines = machinesOf(servers, reads);
+  if (machines.length > 1 && machines.some((machine) => !machine.read)) return null;
+  return machines.filter((machine) => machine.server.id !== host?.id && machine.id !== '').map((machine) => machine.server);
+}
+
 // ---- Quando perguntar ----
 
 export type GateStatus = 'reading' | 'on' | 'offline' | 'refused' | 'outdated' | 'unnamed' | 'failed';

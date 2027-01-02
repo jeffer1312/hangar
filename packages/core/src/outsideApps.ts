@@ -1,6 +1,6 @@
 // Apps de fora ligados ao Hangar pelo MCP: o que o servidor diz deles e em que ponto a ligação está.
 // O nativo lê a mesma lista de apps (`outsideApps.json`) e repete as regras em `desktop-native/src/api/outside_apps.rs`.
-import { apiFetchForServer } from './api';
+import { apiFetchForServer, comTeto } from './api';
 import catalog from './outsideApps.json';
 import * as m from './paraglide/messages';
 import type { Server } from './servers';
@@ -25,17 +25,19 @@ export interface OutsideDeed { id: number; at: number; action: OutsideAction; ta
 export interface OutsideHistory { items: OutsideDeed[]; more: boolean }
 export interface OutsideRequest { id: string; code: string; name: string; returns_to: string }
 export interface ConnectedApp {
-  id: string; kind: string; name: string; address: string; connected_at: number; last_seen: number | null;
-  unread: number; notes: OutsideNote[]; opened: OutsideSession[];
+  id: string; kind: string; name: string; address: string; last_seen: number | null;
+  /** Muda a cada ação nova: o histórico só se relê com ela. */
+  last_deed: number | null;
+  notes: OutsideNote[]; opened: OutsideSession[];
 }
 export interface OutsideAppsView {
   rev: number;
   /** O endereço do MCP; `null` com o Hangar Connect desligado. */
   address: string | null;
-  connect_ready: boolean;
   /** O arquivo dos apps não se leu: nada se conecta até ele voltar. */
   fault: boolean;
-  window: { kind: string; stage: OutsideWindowStage; expires_at: number; app_id?: string } | null;
+  /** `id`: sorteado por quem a abriu. A de outro id é de outra tela, talvez noutro aparelho. */
+  window: { id: string; kind: string; stage: OutsideWindowStage; expires_at: number; app_id?: string } | null;
   requests: OutsideRequest[];
   apps: ConnectedApp[];
 }
@@ -43,19 +45,30 @@ export interface OutsideAppsView {
 const ROOT = '/api/outside-apps';
 /** O servidor segura a leitura com `since` por até 8 s. */
 const WATCH_MS = 20_000;
+const ANSWER_MS = 8_000;
 const send = (s: Server, method: string, path: string, body?: unknown) => apiFetchForServer<{ ok: true }>(s, `${ROOT}${path}`, {
   method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
 });
 const id = encodeURIComponent;
 
 export function readOutsideApps(s: Server, since?: number, signal?: AbortSignal): Promise<OutsideAppsView> {
-  return apiFetchForServer(s, since === undefined ? ROOT : `${ROOT}?since=${since}`, signal ? { signal } : undefined, WATCH_MS);
+  return apiFetchForServer(s, since === undefined ? ROOT : `${ROOT}?since=${since}`, { signal: comTeto(signal, WATCH_MS) });
 }
 /** Da mais nova à mais velha; `before` é o `id` da última já mostrada. */
 export const readOutsideHistory = (s: Server, app: string, before?: number, signal?: AbortSignal): Promise<OutsideHistory> =>
-  apiFetchForServer(s, `${ROOT}/${id(app)}/history${before === undefined ? '' : `?before=${before}`}`, signal ? { signal } : undefined);
-export const openOutsideWindow = (s: Server, app: OutsideAppKind) => send(s, 'POST', '/window', { app });
-export const closeOutsideWindow = (s: Server) => send(s, 'DELETE', '/window');
+  apiFetchForServer(s, `${ROOT}/${id(app)}/history${before === undefined ? '' : `?before=${before}`}`, { signal: comTeto(signal, ANSWER_MS) });
+
+export function newOutsideWindow(): string {
+  return globalThis.crypto?.randomUUID?.() ?? 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (slot) => {
+    const digit = Math.floor(Math.random() * 16);
+    return (slot === 'x' ? digit : (digit & 3) | 8).toString(16);
+  });
+}
+/** `window`: o id de `newOutsideWindow`. Fechado, ele não abre mais: o pedido de abrir que chega atrasado é recusado. */
+export const openOutsideWindow = (s: Server, app: OutsideAppKind, window: string) => send(s, 'POST', '/window', { app, id: window });
+/** Só fecha a deste id. Não espera a máquina sair do descanso: a falha que ele conserta pode ter sido a que a pôs lá. */
+export const closeOutsideWindow = (s: Server, window: string): Promise<{ ok: true }> =>
+  apiFetchForServer(s, `${ROOT}/window/${id(window)}`, { method: 'DELETE' }, ANSWER_MS, true);
 export const answerOutsideRequest = (s: Server, request: string, decision: 'allow' | 'decline') => send(s, 'POST', `/requests/${id(request)}`, { decision });
 export const disconnectOutsideApp = (s: Server, app: string) => send(s, 'DELETE', `/${id(app)}`);
 export const leaveOutsideNote = (s: Server, app: string, text: string) => send(s, 'POST', `/${id(app)}/notes`, { text });
@@ -68,18 +81,59 @@ export function outsideAppCopy(app: OutsideAppEntry, address: string): string {
 }
 export const outsideAppLink = (app: OutsideAppEntry, address: string): string => app.link.replace('{url}', encodeURIComponent(address));
 
-/** Onde a ligação está: `steps` até chegar um pedido, `expired` quando o prazo passou sem nenhum. */
+/** Onde a ligação está: `steps` até chegar um pedido, `expired` quando a janela `mine` acabou ou outra tomou o lugar. */
 export type OutsidePhase = 'steps' | 'allow' | 'linking' | 'done' | 'declined' | 'expired';
-export function outsidePhase(view: OutsideAppsView, kind: OutsideAppKind): OutsidePhase {
-  if (view.window?.kind !== kind) return 'expired';
+export function outsidePhase(view: OutsideAppsView, mine: string): OutsidePhase {
+  if (view.window?.id !== mine) return 'expired';
   if (view.window.stage === 'linked') return 'done';
   if (view.window.stage === 'linking') return 'linking';
   if (view.requests.length) return 'allow';
   return view.window.stage === 'declined' ? 'declined' : 'steps';
 }
 
+/** Como o app está, ao lado dele no palco. `phase` nula: ainda na escolha. `sent`: a pessoa já copiou ou abriu; `found`: o app já achou este Hangar. */
+export function outsideStatusText(app: string, phase: OutsidePhase | null, sent: boolean, found: boolean): string {
+  switch (phase) {
+    case 'allow': return m.outside_apps_state_asking();
+    case 'linking': return m.outside_apps_linking_title({ app });
+    case 'done': return m.outside_apps_connected();
+    case 'steps': return found ? m.outside_apps_step_found({ app }) : sent ? m.outside_apps_step_waiting({ app }) : m.outside_apps_state_missing();
+    default: return m.outside_apps_state_missing();
+  }
+}
+
 /** O app ligado deste tipo. `other` pode ter vários: cada um é uma linha própria. */
 export const connectedOf = (view: OutsideAppsView, kind: OutsideAppKind): ConnectedApp[] => view.apps.filter((app) => app.kind === kind);
+
+export const connectedName = (app: ConnectedApp): string => app.name || outsideAppName(outsideApp(app.kind));
+
+export interface AppLine { key: string; entry: OutsideAppEntry; app: ConnectedApp | null; name: string }
+/** Uma linha por app do catálogo. "Outro app" repete uma por conectado e continua oferecendo mais um. */
+export function appLines(view: OutsideAppsView): AppLine[] {
+  return OUTSIDE_APPS.flatMap((entry) => {
+    const connected = connectedOf(view, entry.kind).map((app): AppLine => ({ key: app.id, entry, app, name: connectedName(app) }));
+    return connected.length && entry.kind !== 'other' ? connected : [...connected, { key: entry.kind, entry, app: null, name: outsideAppName(entry) }];
+  });
+}
+
+/** O app do cartão: o escolhido, enquanto existir; senão, o usado por último. */
+export function shownApp(view: OutsideAppsView, picked: string | null): ConnectedApp | null {
+  return view.apps.find((app) => app.id === picked)
+    ?? view.apps.reduce<ConnectedApp | null>((best, app) => (best && (best.last_seen ?? 0) >= (app.last_seen ?? 0) ? best : app), null);
+}
+
+/** A leitura nova na frente do que já estava aberto. Sem mais nada depois dela, o resto já saiu do servidor. */
+export function freshHistory(known: OutsideHistory | null, fresh: OutsideHistory): OutsideHistory {
+  const end = fresh.items.at(-1);
+  const older = fresh.more && known && end ? known.items.filter((deed) => deed.id < end.id) : [];
+  return { items: [...fresh.items, ...older], more: older.length && known ? known.more : fresh.more };
+}
+
+/** Uma página mais antiga no fim do que já estava aberto. */
+export function olderHistory(known: OutsideHistory, page: OutsideHistory): OutsideHistory {
+  const end = known.items.at(-1);
+  return { items: [...known.items, ...page.items.filter((deed) => !end || deed.id < end.id)], more: page.more };
+}
 
 /** Usado há menos de cinco minutos: para quem olha, é agora. */
 export const usedNow = (app: ConnectedApp, nowSeconds: number): boolean => app.last_seen !== null && nowSeconds - app.last_seen < 300;
@@ -118,6 +172,10 @@ export function outsideSessionLine(app: string, session: OutsideSession | undefi
     case 'asking': return m.outside_apps_session_asking();
     case 'done': return session.delivered ? m.outside_apps_session_delivered({ app }) : m.outside_apps_session_done({ app });
     case 'elsewhere': return m.outside_apps_session_elsewhere({ app });
-    default: return m.outside_apps_session_closed({ app });
+    case 'closed': return m.outside_apps_session_closed({ app });
+    default: return m.outside_apps_session_unknown({ app });
   }
 }
+
+/** "Abrir sessão" só com a certeza de que ela existe. */
+export const outsideSessionOpens = (session: OutsideSession): boolean => session.state !== 'closed' && session.state !== 'unknown';

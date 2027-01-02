@@ -17343,6 +17343,7 @@
   "outside_apps_session_done": "Done. {app} has not read the answer yet",
   "outside_apps_session_closed": "Opened by {app}, now closed",
   "outside_apps_session_elsewhere": "Opened by {app} on another computer",
+  "outside_apps_session_unknown": "Opened by {app}",
   "outside_apps_examples_title": "To start, ask in {app}",
   "outside_apps_example_session": "Open a Hangar session with the idea we just had",
   "outside_apps_example_memory": "What does Hangar remember about this project?",
