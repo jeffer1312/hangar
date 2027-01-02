@@ -205,7 +205,7 @@ function AskContent({ onClose }: { onClose: () => void }) {
             <Text style={styles.waitLabel}>{m.estado_aguardando()}</Text>
           </View>
           {android ? (
-            <Pressable onPress={onClose} hitSlop={10} accessibilityRole="button" accessibilityLabel={m.native_close()} style={styles.close}>
+            <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel={m.native_close()} style={styles.close}>
               <Icon name="X" size={20} color={theme.tokens.text.secondary} />
             </Pressable>
           ) : null}
@@ -245,7 +245,7 @@ const styles = StyleSheet.create((theme) => ({
   wait: { flexDirection: 'row', alignItems: 'center', marginLeft: 'auto', gap: theme.base.space[1.5] },
   dot: { width: 7, height: 7, borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.status.warning },
   waitLabel: { ...theme.type.label, color: theme.tokens.status.warning, textTransform: 'capitalize' },
-  close: { minWidth: 28, minHeight: 28, alignItems: 'center', justifyContent: 'center' },
+  close: { width: 44, height: 44, marginVertical: -theme.base.space[2], alignItems: 'flex-end', justifyContent: 'center' },
   night: { marginHorizontal: theme.base.space[4], marginTop: theme.base.space[2] },
   empty: {
     flex: 1,
