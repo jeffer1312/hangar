@@ -57,9 +57,10 @@ jobs:
       actions: write
     with:
       branch: ${{ github.ref_name }}
+      # Linux fixo no 24.04: o binário exige a glibc de onde compila, e o app promete abrir a partir do Ubuntu 24.04.
       sistemas: >-
         [
-          {"os": "ubuntu-latest", "platform": "linux-x86_64", "exe": "", "experimental": false},
+          {"os": "ubuntu-24.04", "platform": "linux-x86_64", "exe": "", "experimental": false},
           {"os": "windows-latest", "platform": "windows-x86_64", "exe": ".exe", "experimental": true}
         ]
 
