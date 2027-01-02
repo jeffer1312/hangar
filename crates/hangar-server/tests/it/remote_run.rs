@@ -67,7 +67,7 @@ impl Machine {
 fn request(from: &str) -> RunRequest {
     RunRequest {
         id: "c".repeat(32), from: from.into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-        argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: "cargo 1".into(), max_wait_secs: None,
+        argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: "cargo 1".into(), max_wait_secs: None, channel: None,
     }
 }
 

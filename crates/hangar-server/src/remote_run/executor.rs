@@ -65,7 +65,7 @@ async fn wanted(request: Request) -> Result<RunRequest, OpenError> {
     if wanted.valid() { Ok(wanted) } else { Err(OpenError::new(422, "remote_run_invalid", "este comando não roda em outra máquina")) }
 }
 
-/// `POST /api/remote-runs/offer`: se o mesmo pedido seria aceito aqui, e quando. Só lê.
+/// `POST /api/remote-runs/offer`: se o mesmo pedido seria aceito aqui, e quando. Nada fica reservado.
 pub async fn offer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
     if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
     let wanted = match wanted(request).await { Ok(wanted) => wanted, Err(error) => return reply(Err(error)) };
@@ -81,11 +81,8 @@ fn look(st: &AppState, wanted: &RunRequest) -> Result<Offer, OpenError> {
     let home = &st.accounts.env.home;
     let next = hangar_remote_run::copies::next(home, wanted, hangar_status::host::free_bytes(home)).map_err(io)?;
     // Procurar o repositório lê todos os desta máquina: com a cópia pronta, ela responde por ele.
-    let root = match next.folder.clone() {
-        Some(folder) => folder,
-        None => match incoming::repo_with_origin(st, &wanted.origin)? { Some(root) => root.into(), None => return Ok(Offer::refusing(Refused::NoRepo)) },
-    };
-    hangar_remote_run::offer::offer(home, wanted, &root, &next, std::time::SystemTime::now()).map_err(io)
+    if !next.exists && incoming::repo_with_origin(st, &wanted.origin)?.is_none() { return Ok(Offer::refusing(Refused::NoRepo)); }
+    hangar_remote_run::offer::offer(home, wanted, &next, std::time::SystemTime::now()).map_err(io)
 }
 #[cfg(not(target_os = "linux"))]
 fn look(_: &AppState, _: &RunRequest) -> Result<Offer, OpenError> { Ok(Offer::refusing(Refused::System)) }

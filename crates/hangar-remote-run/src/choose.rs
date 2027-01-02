@@ -14,13 +14,9 @@ const FIRST_SEND_SECS: f64 = 20.0;
 /// A folga da espera prometida: a oferta é uma previsão.
 const GRACE_SECS: f64 = 15.0;
 
-/// A máquina de quem pede.
+/// O comando de agora: a chave dele e se houve filtro de teste.
 #[derive(Clone, Copy, Debug)]
-pub struct Home {
-    pub slot: Slot,
-    /// O `cargo-pinned` espera a vez da máquina; o cargo puro começa na hora.
-    pub queues: bool,
-}
+pub struct Asked<'a> { pub command: &'a str, pub filtered: bool }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Away {
@@ -77,12 +73,14 @@ fn clean(entry: &Entry) -> bool { green(entry) && entry.waited_secs.is_some() &&
 fn green(entry: &Entry) -> bool { (if entry.machine.is_empty() { entry.here } else { entry.there }) == Some(0) }
 
 /// O que se sabe das últimas duas semanas. Casa é a máquina sem nome.
-struct Past<'a> { recent: Vec<&'a Entry>, command: &'a str }
+struct Past<'a> { recent: Vec<&'a Entry>, asked: Asked<'a> }
 
 impl<'a> Past<'a> {
-    fn new(history: &'a [Entry], command: &'a str, now: f64) -> Self {
-        Self { recent: history.iter().filter(|entry| (0.0..=KEEP_SECS).contains(&(now - entry.at))).collect(), command }
+    fn new(history: &'a [Entry], asked: Asked<'a>, now: f64) -> Self {
+        Self { recent: history.iter().filter(|entry| (0.0..=KEEP_SECS).contains(&(now - entry.at))).collect(), asked }
     }
+
+    fn same(&self, entry: &Entry) -> bool { entry.command == self.asked.command && entry.filtered == self.asked.filtered }
 
     /// A mediana da máquina; sem amostra nela, a das outras. Cópia fria e quente não se misturam enquanto houver escolha.
     fn usual(&self, about: impl Fn(&Entry) -> bool, secs: impl Fn(&Entry) -> f64, machine: &str, cold: bool) -> Option<f64> {
@@ -91,7 +89,7 @@ impl<'a> Past<'a> {
         of(true, true).or_else(|| of(false, true)).or_else(|| of(true, false)).or_else(|| of(false, false))
     }
 
-    fn run(&self, machine: &str, cold: bool) -> Option<f64> { self.usual(|entry| entry.command == self.command, |entry| entry.ran_secs, machine, cold) }
+    fn run(&self, machine: &str, cold: bool) -> Option<f64> { self.usual(|entry| self.same(entry), |entry| entry.ran_secs, machine, cold) }
 
     fn send(&self, machine: &str, cold: bool) -> f64 {
         self.usual(|entry| !entry.machine.is_empty(), |entry| entry.sent_secs, machine, cold).unwrap_or(FIRST_SEND_SECS)
@@ -100,32 +98,32 @@ impl<'a> Past<'a> {
     /// A parte das vezes em que o comando não sai verde na máquina, e por isso se repete em casa. As de casa contam: erro do
     /// código aparece em qualquer uma.
     fn repeats(&self, machine: &str) -> f64 {
-        let ended: Vec<_> = self.recent.iter().filter(|entry| entry.command == self.command && (entry.machine == machine || entry.machine.is_empty())
+        let ended: Vec<_> = self.recent.iter().filter(|entry| self.same(entry) && (entry.machine == machine || entry.machine.is_empty())
             && !matches!(entry.reason, Some(FailReason::Cancelled | FailReason::Busy))).collect();
         if ended.is_empty() { return 0.0; }
         ended.iter().filter(|entry| !green(entry)).count() as f64 / ended.len() as f64
     }
 
     /// Sem saber quanto falta, vale a espera de sempre em casa.
-    fn home_wait(&self, home: &Home) -> f64 {
-        if home.slot.now || !home.queues { return 0.0; }
-        home.slot.left_secs.or_else(|| median(self.recent.iter().filter(|entry| entry.machine.is_empty()).filter_map(|entry| entry.waited_secs).filter(|waited| *waited > 0.0).collect()))
+    fn home_wait(&self, home: &Slot) -> f64 {
+        if home.now { return 0.0; }
+        home.left_secs.or_else(|| median(self.recent.iter().filter(|entry| entry.machine.is_empty()).filter_map(|entry| entry.waited_secs).filter(|waited| *waited > 0.0).collect()))
             .unwrap_or(0.0)
     }
 }
 
-/// O comando que fica sem precisar perguntar a ninguém. `now`: segundos desde 1970.
-pub fn stays(history: &[Entry], command: &str, now: f64, home: &Home) -> Option<Stay> {
-    match Past::new(history, command, now).run("", false) {
-        None if home.slot.now => Some(Stay::Unmeasured),
+/// O comando que fica sem precisar perguntar a ninguém. `now`: segundos desde 1970. `home`: se ele começaria na hora aqui.
+pub fn stays(history: &[Entry], asked: Asked, now: f64, home: &Slot) -> Option<Stay> {
+    match Past::new(history, asked, now).run("", false) {
+        None if home.now => Some(Stay::Unmeasured),
         Some(secs) if secs < SHORT_SECS => Some(Stay::Short),
         _ => None,
     }
 }
 
-pub fn choose(history: &[Entry], command: &str, now: f64, home: &Home, answers: &[Answer]) -> Result<Away, Stay> {
-    if let Some(stay) = stays(history, command, now, home) { return Err(stay); }
-    let past = Past::new(history, command, now);
+pub fn choose(history: &[Entry], asked: Asked, now: f64, home: &Slot, answers: &[Answer]) -> Result<Away, Stay> {
+    if let Some(stay) = stays(history, asked, now, home) { return Err(stay); }
+    let past = Past::new(history, asked, now);
     let able: Vec<(&str, &Offer, f64)> = answers.iter().filter_map(|answer| {
         let offer = answer.offer.as_ref().filter(|offer| offer.refused.is_none())?;
         Some((&*answer.machine, offer, if offer.slot.now { 0.0 } else { offer.slot.left_secs? }))
@@ -161,8 +159,9 @@ mod tests {
     use crate::protocol::Refused;
 
     const NOW: f64 = 1_700_000_000.0;
-    const FREE: Home = Home { slot: Slot { now: true, left_secs: Some(0.0) }, queues: true };
-    const BUSY: Home = Home { slot: Slot { now: false, left_secs: None }, queues: true };
+    const FREE: Slot = Slot { now: true, left_secs: Some(0.0) };
+    const BUSY: Slot = Slot { now: false, left_secs: None };
+    const K: Asked = Asked { command: "k", filtered: false };
 
     /// Uma rodada verde do comando `k`: em casa quando `machine` é vazio.
     fn ran(machine: &str, secs: f64) -> Entry {
@@ -172,9 +171,9 @@ mod tests {
     fn offer(now: bool, left_secs: Option<f64>) -> Offer { Offer { refused: None, warm: true, slot: Slot { now, left_secs }, free_memory: 1 } }
     fn answer(machine: &str, offer: Offer) -> Answer { Answer { machine: machine.into(), offer: Some(offer) } }
     fn free(machine: &str) -> Answer { answer(machine, offer(true, Some(0.0))) }
-    fn pick(history: &[Entry], home: &Home, answers: &[Answer]) -> Result<Away, Stay> { choose(history, "k", NOW, home, answers) }
+    fn pick(history: &[Entry], home: &Slot, answers: &[Answer]) -> Result<Away, Stay> { choose(history, K, NOW, home, answers) }
     /// Os segundos lá e aqui, tenha ido ou ficado.
-    fn sums(history: &[Entry], home: &Home, answers: &[Answer]) -> (f64, f64) {
+    fn sums(history: &[Entry], home: &Slot, answers: &[Answer]) -> (f64, f64) {
         match pick(history, home, answers) {
             Ok(Away { expected: Some(sums), .. }) => sums,
             Err(Stay::Slower { there, here, .. }) => (there, here),
@@ -197,9 +196,9 @@ mod tests {
 
     #[test]
     fn a_short_command_and_a_free_home_without_samples_ask_nobody() {
-        assert_eq!(stays(&[], "k", NOW, &FREE), Some(Stay::Unmeasured));
-        assert_eq!(stays(&[], "k", NOW, &BUSY), None);
-        assert_eq!((stays(&[ran("", 9.9)], "k", NOW, &BUSY), stays(&[ran("", 10.0)], "k", NOW, &FREE)), (Some(Stay::Short), None));
+        assert_eq!(stays(&[], K, NOW, &FREE), Some(Stay::Unmeasured));
+        assert_eq!(stays(&[], K, NOW, &BUSY), None);
+        assert_eq!((stays(&[ran("", 9.9)], K, NOW, &BUSY), stays(&[ran("", 10.0)], K, NOW, &FREE)), (Some(Stay::Short), None));
         assert_eq!(pick(&[ran("", 9.9)], &BUSY, &[free("a")]), Err(Stay::Short));
     }
 
@@ -244,6 +243,15 @@ mod tests {
     }
 
     #[test]
+    fn a_filtered_test_does_not_make_the_whole_suite_look_short() {
+        let some = Entry { filtered: true, ..ran("", 5.0) };
+        let history = [some.clone(), some.clone(), some, ran("", 600.0)];
+        let stays = |filtered: bool| stays(&history, Asked { filtered, ..K }, NOW, &BUSY);
+        assert_eq!((stays(true), stays(false)), (Some(Stay::Short), None));
+        assert_eq!(sums(&history, &FREE, &[free("a")]).1, 600.0);
+    }
+
+    #[test]
     fn a_new_copy_is_compared_with_new_copies() {
         let cold = Entry { cold: true, sent_secs: 30.0, ..ran("a", 300.0) };
         let history = [ran("", 400.0), ran("a", 100.0), cold.clone()];
@@ -271,10 +279,9 @@ mod tests {
     fn the_wait_at_home_is_what_is_left_or_the_usual_one() {
         let waited = Entry { waited_secs: Some(200.0), ..ran("", 100.0) };
         let history = [waited, ran("", 100.0), ran("a", 100.0)];
-        let here = |home: Home| sums(&history, &home, &[free("a")]).1;
+        let here = |home: Slot| sums(&history, &home, &[free("a")]).1;
         assert_eq!((here(FREE), here(BUSY)), (100.0, 300.0));
-        assert_eq!(here(Home { slot: Slot { now: false, left_secs: Some(50.0) }, ..BUSY }), 150.0);
-        assert_eq!(here(Home { queues: false, ..BUSY }), 100.0, "o cargo puro não espera a vez");
+        assert_eq!(here(Slot { left_secs: Some(50.0), ..BUSY }), 150.0);
     }
 
     #[test]

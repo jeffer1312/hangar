@@ -297,17 +297,10 @@ pub fn activity(timeline: &Path, at: f64) -> (&'static str, Option<f64>) {
                 .map(|d| d.as_secs_f64())
         })
         .reduce(f64::max);
-    let mut held = false;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let (Ok(meta), Ok(raw)) = (fs::metadata(&lock), fs::read_to_string("/proc/locks")) {
-            held = raw.lines().any(|l| {
-                let f: Vec<_> = l.split_whitespace().collect();
-                f.len() > 5 && f[1] == "FLOCK" && f[5].ends_with(&format!(":{}", meta.ino()))
-            })
-        }
-    }
+    #[cfg(target_os = "linux")]
+    let held = hangar_core::file_locks::held(&lock).unwrap_or(false);
+    #[cfg(not(target_os = "linux"))]
+    let held = false;
     (
         if held || last.is_some_and(|t| at - t < 120.) {
             "working"

@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use hangar_core::file_locks::held;
 use serde::{Deserialize, Serialize};
 
-use crate::locks;
 use crate::protocol::{Slot, valid_id};
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -94,12 +94,21 @@ fn vacancy_with(home: &Path, machine: &Path, need: Option<u64>, now: f64, memory
     let (running, waiting): (Vec<_>, Vec<_>) = others(home, "")?.into_iter().map(|(_, ticket)| ticket).partition(|ticket| ticket.running);
     let using: Vec<_> = running.iter().map(Ticket::as_running).collect();
     let ahead: Vec<_> = waiting.iter().map(|ticket| Waiting { need: ticket.need, waited: now - ticket.since }).collect();
-    let turn_free = !locks::held(machine)?;
+    let turn_free = !held(machine)?;
     let (total, free) = memory();
     Ok(Slot {
         now: passes(total, free, turn_free, &using, &ahead, need),
         left_secs: if local_build(turn_free, &using) { None } else { time_left(&running, &waiting, now) },
     })
+}
+
+/// A vez para o `cargo-pinned` da própria máquina, que só espera a trava: memória e fila das outras não o seguram.
+pub fn turn_at_home(home: &Path, machine: &Path, now: f64) -> io::Result<Slot> {
+    if !held(machine)? { return Ok(Slot { now: true, left_secs: Some(0.0) }); }
+    let _deciding = deciding(home)?;
+    let holding: Vec<_> = others(home, "")?.into_iter().map(|(_, ticket)| ticket).filter(|ticket| ticket.running && (ticket.turn || ticket.by_script)).collect();
+    // Ninguém da fila: é um build daqui, e não se sabe quando acaba.
+    Ok(Slot { now: false, left_secs: if holding.is_empty() { None } else { time_left(&holding, &[], now) } })
 }
 
 /// A vez de compilar da máquina, a mesma trava do `cargo-pinned`.
@@ -256,7 +265,7 @@ fn in_use(stat: &str, swap: &str) -> Option<u64> {
 struct Peak {
     at: u64,
     bytes: u64,
-    /// Quanto durou a rodada, se acabou bem.
+    /// Quanto durou a rodada, se acabou bem e sem filtro de teste.
     #[serde(default)]
     secs: Option<f64>,
 }
@@ -283,15 +292,15 @@ pub fn needed(home: &Path, key: &str, now: SystemTime) -> io::Result<Option<u64>
     Ok(peaks(home, seconds(now)).get(key).and_then(|peaks| peaks.iter().map(|peak| peak.bytes).max()).map(|most| most.saturating_add(most / 4)))
 }
 
-/// Quanto a última rodada que acabou bem durou, em segundos.
+/// Quanto a última rodada inteira que acabou bem durou, em segundos.
 pub fn usual_secs(home: &Path, key: &str, now: SystemTime) -> io::Result<Option<f64>> {
     let _deciding = deciding(home)?;
     Ok(peaks(home, seconds(now)).get(key).and_then(|peaks| peaks.iter().rev().find_map(|peak| peak.secs)))
 }
 
-/// Guarda o maior uso e a duração de uma rodada. Vermelho só conta quando pediu mais que as outras: o que parou cedo faria o
+/// Guarda o maior uso de uma rodada e, com `secs`, quanto ela durou. Vermelho só conta quando pediu mais que as outras: o que parou cedo faria o
 /// comando parecer leve.
-pub fn learn(home: &Path, key: &str, bytes: u64, secs: f64, green: bool, now: SystemTime) -> io::Result<()> {
+pub fn learn(home: &Path, key: &str, bytes: u64, secs: Option<f64>, green: bool, now: SystemTime) -> io::Result<()> {
     let _deciding = deciding(home)?;
     let at = seconds(now);
     let mut all = peaks(home, at);
@@ -299,7 +308,7 @@ pub fn learn(home: &Path, key: &str, bytes: u64, secs: f64, green: bool, now: Sy
     if bytes == 0 || (!green && known.iter().map(|peak| peak.bytes).max().is_none_or(|most| bytes <= most)) { return Ok(()); }
     // As menores saem: mais velhas que esta, nunca mais seriam a maior.
     known.retain(|peak| peak.bytes > bytes);
-    known.push(Peak { at, bytes, secs: green.then_some(secs) });
+    known.push(Peak { at, bytes, secs: secs.filter(|_| green) });
     let part = folder(home).join("memory.part");
     fs::write(&part, serde_json::to_vec(&all).map_err(io::Error::other)?)?;
     fs::rename(part, peaks_path(home))
@@ -367,7 +376,7 @@ mod tests {
     fn supervised(home: &Path, id: char) -> File {
         let request = RunRequest {
             id: id.to_string().repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None,
+            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None,
         };
         let run = Run::create(home, &Order { request, source: "/h/b".into() }).unwrap().unwrap();
         run.supervise().unwrap().unwrap()
@@ -470,12 +479,32 @@ mod tests {
     }
 
     #[test]
+    fn at_home_only_who_holds_the_turn_is_waited_for() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let machine = home.join("machine.lock");
+        let _alive = ['a', 'b'].map(|id| supervised(home, id));
+        let place = |id: char, need: Option<u64>, takes: f64| Place::new(home, &id.to_string().repeat(32), machine.clone(), need, Some(takes), true, 1.0).unwrap();
+        let look = || turn_at_home(home, &machine, 40.0).unwrap();
+        let large = place('a', None, 100.0);
+        assert!(large.enter_with(10.0, || (TOTAL, TOTAL)).unwrap().is_some());
+        let small = place('b', Some(GIB), 900.0);
+        assert!(small.enter_with(10.0, || (TOTAL, TOTAL)).unwrap().is_some());
+        assert_eq!(look(), Slot { now: false, left_secs: Some(70.0) }, "o pequeno não tem a vez");
+        // Nos testes, os dois continuam na fila, e a memória que reservaram não segura o build daqui.
+        large.release_turn();
+        assert_eq!(look(), Slot { now: true, left_secs: Some(0.0) });
+        let _local = crate::try_lock(&machine).unwrap().unwrap();
+        assert_eq!(look(), Slot { now: false, left_secs: None });
+    }
+
+    #[test]
     fn the_reservation_is_the_largest_of_the_last_week_with_some_room() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
         let day = |day: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + day * 24 * 3600);
         let need = |on: u64| needed(home, "k", day(on)).unwrap();
-        let after = |on: u64, peak: u64, green: bool| { learn(home, "k", peak, peak as f64, green, day(on)).unwrap(); need(on) };
+        let after = |on: u64, peak: u64, green: bool| { learn(home, "k", peak, Some(peak as f64), green, day(on)).unwrap(); need(on) };
         assert_eq!(need(0), None);
         // Sem medida continua desconhecido, e o que falhou cedo não o faz leve.
         assert_eq!((after(0, 0, true), after(0, 100, false)), (None, None));

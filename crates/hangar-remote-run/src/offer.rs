@@ -1,5 +1,5 @@
-//! O que esta máquina responde a quem procura onde rodar um comando. Só lê: não cria cópia, não entra na fila e não reserva
-//! nada.
+//! O que esta máquina responde a quem procura onde rodar um comando. Não cria cópia, não entra na fila, não reserva nada e
+//! não pega a vez nem a trava das cópias.
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -11,17 +11,15 @@ use crate::history::command_key;
 use crate::protocol::{Offer, Refused, RunRequest, Slot};
 use crate::turn;
 
-/// `root`: a cópia do projeto ou o repositório daqui, de onde sai a versão do cargo. `next`: a cópia que o pedido usaria.
-pub fn offer(home: &Path, request: &RunRequest, root: &Path, next: &Next, now: SystemTime) -> io::Result<Offer> {
+/// `next`: a cópia que o pedido usaria.
+pub fn offer(home: &Path, request: &RunRequest, next: &Next, now: SystemTime) -> io::Result<Offer> {
     let tool = eligible::portable(&request.argv).map_err(|stay| io::Error::other(stay.to_string()))?;
     if !next.fits { return Ok(Offer::refusing(Refused::NoDisk)); }
-    // A pasta do comando pode ser nova na origem.
-    let wanted = tool.folder(root, &root.join(&request.cwd_rel));
-    let folder = wanted.ancestors().find(|folder| folder.is_dir()).unwrap_or(root);
-    let version = eligible::cargo_version(&request.argv, folder, &eligible::cargo_path(home), false);
-    if version.ok().as_deref() != Some(&*request.toolchain) { return Ok(Offer::refusing(Refused::Toolchain)); }
     // Uma pasta qualquer entre as cópias: o que importa é o que está acima dela.
     let copy = crate::base_dir(home).join("copies/any");
+    let above = copy.ancestors().find(|folder| folder.is_dir()).unwrap_or(home);
+    let version = eligible::cargo_version(toolchain(request).as_deref(), above, &eligible::cargo_path(home), false);
+    if version.ok().as_deref() != Some(&*request.toolchain) { return Ok(Offer::refusing(Refused::Toolchain)); }
     if eligible::outside_config(&eligible::cargo_home(home), &copy, &copy, |_| false).is_some() { return Ok(Offer::refusing(Refused::Settings)); }
     if on_battery(Path::new("/sys/class/power_supply")) { return Ok(Offer::refusing(Refused::Battery)); }
 
@@ -30,6 +28,11 @@ pub fn offer(home: &Path, request: &RunRequest, root: &Path, next: &Next, now: S
     // Com vaga mas sem cópia livre, quem falta acabar é quem usa a cópia; ainda fora da fila, não se sabe quando.
     let slot = if next.free { slot } else { Slot { now: false, left_secs: slot.left_secs.filter(|left| *left > 0.0) } };
     Ok(Offer { refused: None, warm: next.warm, slot, free_memory: hangar_status::host::placement_load().mem_available })
+}
+
+/// O `+canal` com que o comando rodaria aqui. O arquivo do projeto que está na cópia pode ser o de antes de uma troca de versão.
+fn toolchain(request: &RunRequest) -> Option<String> {
+    eligible::toolchain_arg(&request.argv).map(str::to_owned).or_else(|| request.channel.as_ref().map(|channel| format!("+{channel}")))
 }
 
 /// A de um mouse ou teclado sem fio (`scope` igual a `Device`) não conta.
@@ -59,16 +62,28 @@ mod tests {
         assert!(on_battery(dir.path()));
     }
 
+    fn request() -> RunRequest {
+        RunRequest {
+            id: "a".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
+            argv: vec!["cargo".into(), "check".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: "cargo 0.0.1".into(), max_wait_secs: None, channel: None,
+        }
+    }
+
+    #[test]
+    fn the_version_is_the_one_the_origin_asks_for() {
+        assert_eq!(toolchain(&request()), None);
+        let pinned = RunRequest { channel: Some("1.90.0".into()), ..request() };
+        assert_eq!(toolchain(&pinned).as_deref(), Some("+1.90.0"));
+        let asked = RunRequest { argv: vec!["cargo".into(), "+nightly".into(), "check".into()], ..pinned };
+        assert_eq!(toolchain(&asked).as_deref(), Some("+nightly"));
+    }
+
     #[test]
     fn a_machine_without_disk_or_with_another_cargo_refuses() {
         let home = tempfile::tempdir().unwrap();
-        let request = RunRequest {
-            id: "a".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-            argv: vec!["cargo".into(), "check".into()], cwd_rel: "nova/pasta".into(), env: Vec::new(), toolchain: "cargo 0.0.1".into(), max_wait_secs: None,
-        };
         let refused = |fits: bool| {
-            let next = Next { folder: None, free: true, warm: false, fits };
-            offer(home.path(), &request, home.path(), &next, SystemTime::UNIX_EPOCH).unwrap().refused
+            let next = Next { exists: false, free: true, warm: false, fits };
+            offer(home.path(), &request(), &next, SystemTime::UNIX_EPOCH).unwrap().refused
         };
         assert_eq!((refused(false), refused(true)), (Some(Refused::NoDisk), Some(Refused::Toolchain)));
         assert!(!crate::base_dir(home.path()).exists(), "perguntar não deixa nada na máquina");

@@ -239,8 +239,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Envio por SSH](#envio-por-ssh-na-mudança-de-máquina-30122026).
 - **Comando em outra máquina: na dúvida, roda aqui.** `hangar-server remote-run [--machine <id>] -- cargo …`, regras no crate
   `hangar-remote-run`, rotas em `remote_run/`. Sem `--machine`, vai para quem termina antes (`choose.rs`), e erro na escolha nunca impede
-  o comando. A oferta (`/api/remote-runs/offer`) só lê: não cria, não reserva e não pega trava, nem por um instante. Tempo só entra na
-  conta com a espera separada. Só `check`, `clippy`, `test` e `nextest run`, Linux para Linux, com a mesma versão do
+  o comando. A oferta (`/api/remote-runs/offer`) não cria cópia, não reserva e não pega a vez nem a trava das cópias. Tempo só entra na
+  conta com a espera separada, e rodada com filtro de teste nunca se mistura com a inteira. Só `check`, `clippy`, `test` e `nextest run`, Linux para Linux, com a mesma versão do
   cargo. Verde de lá vale; vermelho e falha de máquina repetem aqui, e nenhuma falha de máquina sai como teste reprovado. Quem roda é um
   supervisor fora do servidor, e o comando morre com ele. Sem contato, lá encerra em `EXECUTOR_PATIENCE` e aqui recomeça em
   `ORIGIN_PATIENCE`, que é maior: mude as duas juntas. Pedido sem resposta só se repete aqui cancelado lá ou vencido o prazo. A máquina só
@@ -2091,19 +2091,25 @@ Do notebook para a máquina mais forte, o mesmo comando caiu de 387 s (notebook 
 forte livre, a viagem perde. Por isso a escolha é uma conta, feita na origem com o histórico dela.
 
 - **Espera + envio + mediana do mesmo comando na máquina em 14 dias, mais a chance de repetir em casa.** O comando é o mesmo pela chave da memória
-  medida: subcomando, pacotes, perfil e features, sem o filtro do teste. Erro do código também conta como chance de repetir: aparece em qualquer
-  máquina, e lá custa as duas rodadas.
+  medida (subcomando, pacotes, alvos, perfil e features), mais se houve filtro de teste: cinco testes de 8 s fariam a suíte de 10 min parecer curta. O
+  histórico guarda só que houve, nunca qual. Erro do código também conta como chance de repetir: aparece em qualquer máquina, e lá custa as duas rodadas.
+  O que foi encerrado de fora e o que o `cargo-pinned` recusou sem rodar não contam.
 - **Sem amostra na máquina, vale a mediana das outras, e casa livre continua em casa.** Uma máquina mais rápida só mostra isso depois da primeira ida, com
   casa ocupada ou com `--machine`.
 - **Cópia fria e quente não se misturam enquanto houver amostra da mesma.** Senão a primeira ida, que compila tudo, condenaria a máquina por duas semanas.
 - **Comando com mediana abaixo de 10 s não pergunta a ninguém.** A máquina desligada custa o prazo inteiro da pergunta, 3 s.
-- **A oferta lê as travas em `/proc/locks`.** Pegar uma só para olhar faria outro comando achar a cópia ocupada e criar a segunda. O rustup não baixa versão
-  do cargo por causa da pergunta.
-- **Quanto falta vem da última rodada verde do mesmo comando naquela máquina.** Build fora desta fila, cópia nova e rodada que passou do previsto deixam o prazo
+- **A oferta lê as travas em `/proc/locks`.** Pegar uma só para olhar faria outro comando achar a cópia ocupada e criar a segunda. Compara também o dispositivo, pela
+  montagem: os tmpfs repetem números de inode baixos, e no btrfs o `stat` diz outro. Só a trava da fila (`decide.lock`) ela segura, por instantes.
+- **A versão do cargo se mede com o canal que a origem manda.** O `rust-toolchain.toml` da cópia só muda quando um comando roda nela: depois de uma troca de versão, a
+  máquina recusaria para sempre. Com `RUSTUP_AUTO_INSTALL=0` o rustup 1.29 responde que falta, sem baixar, também para `cargo +canal`.
+- **Casa tem vaga quando o comando começaria na hora.** O `cargo-pinned` só espera a trava da máquina, e não a memória que a fila das outras reservou; o cargo puro, só
+  outro cargo na mesma pasta `target`. O cargo puro com a pasta livre conta como casa livre mesmo com a máquina compilando outra coisa.
+- **Quanto falta vem da última rodada verde e sem filtro do mesmo comando naquela máquina.** Build fora desta fila, cópia nova e rodada que passou do previsto deixam o prazo
   desconhecido, e a máquina sem vaga e sem prazo fica fora.
 - **Em casa a espera se mede por fora.** Ler a saída do cargo tiraria as cores e o terminal; o kernel diz se ele está parado na trava da pasta ou na vez da
-  máquina. O comando vira filho, com os sinais repassados, e este processo morre do mesmo sinal que ele. O que não pode sair daqui
-  continua no lugar deste processo e sem anotação.
+  máquina. Suspenso com Ctrl+Z, o tempo não serve de medida. O comando vira filho, na primeira rodada e na repetição, e este processo morre do mesmo sinal que
+  ele. O que não pode sair daqui continua no lugar deste processo e sem anotação.
+- **O sinal só se repassa se o comando continuar vivo 1 s depois.** Mandado ao grupo inteiro, ele já chegou ao comando, e o segundo cortaria os testes à força.
 - **A espera prometida vai no pedido, com 15 s de folga, e quem a cobra é a executora.** Ela também espera a cópia antes de o código chegar, quando a origem ainda não
   lê a saída.
 

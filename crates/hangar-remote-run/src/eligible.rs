@@ -19,7 +19,18 @@ impl Tool {
 }
 
 /// O `+toolchain` do comando.
-pub fn toolchain_arg(argv: &[String]) -> Option<&String> { argv.get(1).filter(|arg| arg.starts_with('+')) }
+pub fn toolchain_arg(argv: &[String]) -> Option<&str> { argv.get(1).map(String::as_str).filter(|arg| arg.starts_with('+')) }
+
+/// O canal que o projeto pede no arquivo do rustup, da pasta do comando até a raiz. Na mesma pasta vale o de nome antigo.
+pub fn project_channel(root: &Path, folder: &Path) -> Option<String> {
+    let (name, text) = folder.ancestors().take_while(|folder| folder.starts_with(root)).flat_map(|folder| ["rust-toolchain", "rust-toolchain.toml"].map(|name| (name, folder.join(name))))
+        .find_map(|(name, path)| Some((name, std::fs::read_to_string(path).ok()?)))?;
+    match text.parse::<toml::Table>() {
+        Ok(file) => Some(file.get("toolchain")?.get("channel")?.as_str()?.to_owned()),
+        // O antigo pode ter só o nome.
+        Err(_) => Some(text.trim().to_owned()).filter(|channel| name == "rust-toolchain" && !channel.is_empty() && !channel.contains('\n')),
+    }
+}
 
 /// Por que o comando fica na origem.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,10 +85,10 @@ pub fn portable(argv: &[String]) -> Result<Tool, Stay> {
 
 /// A versão e a arquitetura do cargo que o comando usaria: o `rust-toolchain.toml` da pasta e o `+toolchain` decidem.
 /// `install`: o rustup pode baixar a que falta.
-pub fn cargo_version(argv: &[String], folder: &Path, path: &std::ffi::OsStr, install: bool) -> std::io::Result<String> {
+pub fn cargo_version(toolchain: Option<&str>, folder: &Path, path: &std::ffi::OsStr, install: bool) -> std::io::Result<String> {
     let mut command = std::process::Command::new("cargo");
     if !install { command.env("RUSTUP_AUTO_INSTALL", "0"); }
-    let out = command.args(toolchain_arg(argv)).arg("-vV").current_dir(folder).env("PATH", path).stdin(std::process::Stdio::null()).output()?;
+    let out = command.args(toolchain).arg("-vV").current_dir(folder).env("PATH", path).stdin(std::process::Stdio::null()).output()?;
     if !out.status.success() { return Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_owned())); }
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let host = text.lines().find_map(|line| line.strip_prefix("host: ")).unwrap_or_default();
@@ -184,6 +195,26 @@ mod tests {
             "cargo test --no-run", "cargo check --config=/x", "bash -c x", "/tmp/scripts/cargo-pinned test", "a/../../scripts/cargo-pinned test"] {
             assert!(of(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn the_channel_is_the_one_of_the_nearest_file_of_the_project() {
+        let home = tempfile::tempdir().unwrap();
+        let (root, folder) = (home.path().join("app"), home.path().join("app/crates/a"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let put = |path: &str, text: &str| std::fs::write(home.path().join(path), text).unwrap();
+        let channel = || project_channel(&root, &folder);
+        // De fora do projeto não viaja.
+        put("rust-toolchain", "nightly\n");
+        assert_eq!(channel(), None);
+        put("app/rust-toolchain.toml", "[toolchain]\nchannel = \"1.90.0\"\n");
+        assert_eq!(channel().as_deref(), Some("1.90.0"));
+        put("app/crates/rust-toolchain.toml", "[toolchain]\nchannel = \"1.91.0\"\n");
+        assert_eq!(channel().as_deref(), Some("1.91.0"));
+        put("app/crates/rust-toolchain", "1.92.0\n");
+        assert_eq!(channel().as_deref(), Some("1.92.0"));
+        put("app/crates/a/rust-toolchain.toml", "[toolchain]\ncomponents = [\"clippy\"]\n");
+        assert_eq!(channel(), None);
     }
 
     #[test]

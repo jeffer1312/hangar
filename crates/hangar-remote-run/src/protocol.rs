@@ -23,6 +23,9 @@ pub struct RunRequest {
     pub env: Vec<(String, String)>,
     /// Versão e arquitetura do cargo na origem: outra dá outro resultado.
     pub toolchain: String,
+    /// O canal do rustup que o projeto pede na origem: lá o arquivo dele ainda pode ser o de antes.
+    #[serde(default)]
+    pub channel: Option<String>,
     /// Quanto a origem aceita esperar, pelo que a oferta prometeu. `None`: a pessoa escolheu a máquina.
     #[serde(default)]
     pub max_wait_secs: Option<u32>,
@@ -199,7 +202,7 @@ mod tests {
         RunRequest {
             id: "a".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
             argv: vec!["cargo".into(), "test".into()], cwd_rel: "crates".into(), env: vec![("RUST_BACKTRACE".into(), "1".into())],
-            toolchain: "cargo 1".into(), max_wait_secs: None,
+            toolchain: "cargo 1".into(), max_wait_secs: None, channel: None,
         }
     }
 

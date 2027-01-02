@@ -14,7 +14,7 @@ use hangar_machine_move::git_copy;
 
 use crate::copies::{self, Copy, DISK_TO_GO_ON, DISK_TO_START, Room};
 use crate::eligible::{self, Stay, Tool};
-use crate::history::command_key;
+use crate::history::{command_key, filtered};
 use crate::output::{Channel, Log};
 use crate::packages::{self, Want};
 use crate::paths::replace_root;
@@ -92,7 +92,7 @@ pub fn supervise(home: &Path, run: &Run) -> io::Result<()> {
     let Some(_alive) = run.supervise()? else { return Ok(()) };
     let status = Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: Some(Measured::default()) };
     run.set_status(&status)?;
-    let mut work = Work { home, run, order: run.order()?, status, used: None };
+    let mut work = Work { home, run, order: run.order()?, status, used: None, waited: Duration::ZERO };
     let end = match work.go() {
         Ok(code) => RunState::Exited { code },
         Err(Stop(reason, detail)) => RunState::Failed { reason, detail },
@@ -112,6 +112,8 @@ struct Work<'a> {
     status: Status,
     /// A pasta da cópia que o comando usou.
     used: Option<PathBuf>,
+    /// Toda a espera até aqui, mesmo a que não serve de medida para a origem.
+    waited: Duration,
 }
 
 /// Como o comando divide a máquina com os outros.
@@ -159,9 +161,11 @@ impl Work<'_> {
                 None => (since.elapsed() > limit).then(|| Err(Stop(FailReason::Busy, BUSY.into()))),
             })
         });
+        let waited = since.elapsed();
+        self.waited += waited;
         if let Some(measured) = &mut self.status.measured {
             // Sem a pasta da cópia ainda, a espera foi por ela.
-            *(if self.status.copy.is_empty() { &mut measured.copy_wait } else { &mut measured.turn_wait }) += since.elapsed().as_secs_f64();
+            *(if self.status.copy.is_empty() { &mut measured.copy_wait } else { &mut measured.turn_wait }) += waited.as_secs_f64();
         }
         turn?
     }
@@ -169,8 +173,7 @@ impl Work<'_> {
     /// O que resta do que a origem aceitou esperar: ela escolheu esta máquina contando com isso.
     fn patience(&self) -> Duration {
         let Some(promised) = self.order.request.max_wait_secs else { return WAIT_LIMIT };
-        let waited = self.status.measured.map_or(0.0, |measured| measured.copy_wait + measured.turn_wait);
-        Duration::from_secs(promised.into()).saturating_sub(Duration::from_secs_f64(waited))
+        Duration::from_secs(promised.into()).saturating_sub(self.waited)
     }
 
     fn go(&mut self) -> Result<i32, Stop> {
@@ -193,7 +196,7 @@ impl Work<'_> {
         let script = if tool == Tool::Pinned { Some(fs::canonicalize(cwd.join(&request.argv[0]))?) } else { None };
         if let Some(script) = &script { inside(script)?; }
         let path = eligible::cargo_path(self.home);
-        let here = eligible::cargo_version(&request.argv, &tool.folder(&folder, &cwd), &path, true).map_err(|error| Stop(FailReason::NoTool, error.to_string()))?;
+        let here = eligible::cargo_version(eligible::toolchain_arg(&request.argv), &tool.folder(&folder, &cwd), &path, true).map_err(|error| Stop(FailReason::NoTool, error.to_string()))?;
         if here != request.toolchain { return Err(Stop(FailReason::NoTool, format!("esta máquina tem {here}; a origem, {}", request.toolchain))); }
         // A cópia chega limpa: dentro dela só há a configuração que veio com o código.
         let cargo_home = eligible::cargo_home(self.home);
@@ -363,7 +366,8 @@ impl Work<'_> {
         systemctl(&["reset-failed", &unit]);
         if let (Some(key), Some(peak)) = (&sharing.key, peak) {
             let green = ended.as_ref().is_ok_and(|status| status.success());
-            if let Err(error) = turn::learn(self.home, key, peak, began.elapsed().as_secs_f64(), green, SystemTime::now()) { eprintln!("a memória usada não foi anotada: {error}"); }
+            let whole = (!filtered(&self.order.request.argv)).then(|| began.elapsed().as_secs_f64());
+            if let Err(error) = turn::learn(self.home, key, peak, whole, green, SystemTime::now()) { eprintln!("a memória usada não foi anotada: {error}"); }
         }
         let status = ended?;
         copied?;
@@ -507,21 +511,21 @@ mod tests {
         let home = home.path();
         let request = RunRequest {
             id: "a".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-            argv: vec!["scripts/cargo-pinned".into(), "check".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None,
+            argv: vec!["scripts/cargo-pinned".into(), "check".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None,
         };
         let order = Order { request: request.clone(), source: "/h/b".into() };
         let run = Run::create(home, &order).unwrap().unwrap();
-        let mut work = Work { home, run: &run, order, status: Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None }, used: None };
+        let mut work = Work { home, run: &run, order, status: Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None }, used: None, waited: Duration::ZERO };
         assert_eq!(work.patience(), WAIT_LIMIT);
         work.order.request.max_wait_secs = Some(40);
-        work.status.measured = Some(Measured { copy_wait: 25.0, turn_wait: 5.0, cold: false });
-        assert_eq!(work.patience(), Duration::from_secs(10), "as duas esperas saem do mesmo prazo");
+        work.waited = Duration::from_secs(30);
+        assert_eq!(work.patience(), Duration::from_secs(10), "sem medida para a origem, o prazo conta do mesmo jeito");
         let script = home.join("scripts/cargo-pinned");
         fs::create_dir_all(home.join("scripts")).unwrap();
         fs::write(&script, "HANGAR_BUILD_SCOPED").unwrap();
         fs::write(home.join("scripts/cargo-worktree-rustc"), "").unwrap();
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        for tool in [Tool::Cargo, Tool::Pinned] { turn::learn(home, &command_key(&request, tool), 400, 60.0, true, now).unwrap(); }
+        for tool in [Tool::Cargo, Tool::Pinned] { turn::learn(home, &command_key(&request, tool), 400, Some(60.0), true, now).unwrap(); }
         let share = |tool: Tool, cold: bool| work.share(&request, tool, (tool == Tool::Pinned).then_some(&*script), home, cold, now).ok().unwrap();
         let ticket = || serde_json::from_slice::<serde_json::Value>(&fs::read(crate::base_dir(home).join(format!("turn/{}.json", request.id))).unwrap()).unwrap();
 

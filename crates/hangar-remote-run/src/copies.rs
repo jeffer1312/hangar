@@ -115,8 +115,8 @@ fn may_create(base: &Path, name: &str, only: bool, free: impl Fn() -> Option<u64
 #[cfg(target_os = "linux")]
 #[derive(Debug, PartialEq, Eq)]
 pub struct Next {
-    /// Ela, ou outra do projeto, se já existe.
-    pub folder: Option<PathBuf>,
+    /// Há alguma cópia do projeto.
+    pub exists: bool,
     /// Há uma livre, ou dá para criar.
     pub free: bool,
     pub warm: bool,
@@ -132,20 +132,21 @@ pub fn next(home: &Path, request: &RunRequest, free: Option<u64>) -> io::Result<
 
 #[cfg(target_os = "linux")]
 fn next_in(base: &Path, first: &str, owner: &str, free: Option<u64>) -> io::Result<Next> {
+    use hangar_core::file_locks::held;
     let (ready, missing) = in_order(base, first, owner);
     let has = |needed: u64| free.is_none_or(|free| free >= needed);
     for name in &ready {
-        if !crate::locks::held(&note(base, name, "lock"))? {
-            return Ok(Next { folder: Some(base.join(name)), free: true, warm: !note(base, name, "cold").exists(), fits: has(DISK_TO_REUSE) });
+        if !held(&note(base, name, "lock"))? {
+            return Ok(Next { exists: true, free: true, warm: !note(base, name, "cold").exists(), fits: has(DISK_TO_REUSE) });
         }
     }
-    let folder = ready.first().map(|name| base.join(name));
+    let exists = !ready.is_empty();
     for (at, name) in missing.iter().enumerate() {
-        if may_create(base, name, ready.is_empty() && at == 0, || free) && !crate::locks::held(&note(base, name, "lock"))? {
-            return Ok(Next { folder, free: true, warm: false, fits: has(DISK_TO_START) });
+        if may_create(base, name, !exists && at == 0, || free) && !held(&note(base, name, "lock"))? {
+            return Ok(Next { exists, free: true, warm: false, fits: has(DISK_TO_START + largest(base, name)) });
         }
     }
-    Ok(Next { folder, free: false, warm: ready.iter().any(|name| !note(base, name, "cold").exists()), fits: has(DISK_TO_REUSE) })
+    Ok(Next { exists, free: false, warm: ready.iter().any(|name| !note(base, name, "cold").exists()), fits: has(DISK_TO_REUSE) })
 }
 
 fn take_named(base: &Path, name: &str) -> io::Result<Option<Copy>> {
@@ -259,7 +260,7 @@ mod tests {
     fn request(origin: &str, checkout: &str) -> RunRequest {
         RunRequest {
             id: "a".repeat(32), from: "nb".into(), origin: origin.into(), checkout: checkout.into(),
-            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None,
+            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None,
         }
     }
 
@@ -317,17 +318,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("copies");
         let next = |free: u64| next_in(&base, "app", "x", Some(free)).unwrap();
-        let of = |folder: Option<&str>, free: bool, warm: bool, fits: bool| Next { folder: folder.map(|name| base.join(name)), free, warm, fits };
-        assert_eq!((next(LOTS), next(0)), (of(None, true, false, true), of(None, true, false, false)));
+        let of = |exists: bool, free: bool, warm: bool, fits: bool| Next { exists, free, warm, fits };
+        assert_eq!((next(LOTS), next(0)), (of(false, true, false, true), of(false, true, false, false)));
         assert!(!base.exists());
         ready(&base, "app", "/h/um", 100);
-        assert_eq!((next(DISK_TO_REUSE), next(DISK_TO_REUSE - 1)), (of(Some("app"), true, true, true), of(Some("app"), true, true, false)));
+        assert_eq!((next(DISK_TO_REUSE), next(DISK_TO_REUSE - 1)), (of(true, true, true, true), of(true, true, true, false)));
         let held = take_named(&base, "app").unwrap().unwrap();
-        assert_eq!(next(LOTS), of(Some("app"), true, false, true), "criaria a segunda");
-        assert_eq!(next(DISK_TO_REUSE), of(Some("app"), false, true, true), "espera a que existe");
+        assert_eq!(next(LOTS), of(true, true, false, true), "criaria a segunda");
+        assert_eq!(next(DISK_TO_REUSE), of(true, false, true, true), "espera a que existe");
         held.set_cold().unwrap();
         drop(held);
-        assert_eq!(next(LOTS), of(Some("app"), true, false, true));
+        assert_eq!(next(LOTS), of(true, true, false, true));
+        // Saiu do disco e deixou o tamanho: a nova vai crescer até ele, e caber só com menos apagaria as dos outros projetos.
+        fs::remove_dir(base.join("app")).unwrap();
+        fs::write(note(&base, "app", "size"), "1000").unwrap();
+        assert_eq!((next(DISK_TO_START + 999), next(DISK_TO_START + 1000)), (of(false, true, false, false), of(false, true, false, true)));
     }
 
     #[test]

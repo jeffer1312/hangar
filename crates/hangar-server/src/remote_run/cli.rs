@@ -6,12 +6,12 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use hangar_machine_move::git;
-use hangar_remote_run::choose::{self, Away};
+use hangar_remote_run::choose::{self, Asked, Away};
 use hangar_remote_run::eligible::{self, Tool};
 use hangar_remote_run::history::{self, Entry};
 use hangar_remote_run::output::{self, Channel};
 use hangar_remote_run::paths::replace_root;
-use hangar_remote_run::protocol::{Answer, CHUNK_BYTES, Chunk, FailReason, Outgoing, RunRequest, RunState};
+use hangar_remote_run::protocol::{Answer, CHUNK_BYTES, Chunk, FailReason, Outgoing, RunRequest, RunState, Slot};
 use hangar_remote_run::{ORIGIN_PATIENCE, carried, packages, uptime};
 use serde_json::Value;
 
@@ -23,6 +23,11 @@ const RETRY: Duration = Duration::from_secs(2);
 const ASK_LIMIT: Duration = Duration::from_secs(6);
 /// De quanto em quanto se confere se o comando daqui está na fila.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// Um sinal que o comando também recebeu o encerra antes disto; repassado logo, seria o segundo, que corta os testes à força.
+const SIGNAL_GRACE: Duration = Duration::from_secs(1);
+/// Como o `cargo-pinned` sai quando recusa o comando sem rodá-lo e quando a vez não chega.
+const PINNED_REFUSED: i32 = 2;
+const PINNED_BUSY: i32 = 75;
 /// Segundos para a rede voltar depois que esta máquina dorme.
 const WAKE_GRACE: f64 = 30.0;
 
@@ -34,8 +39,8 @@ pub fn cli(args: &[String]) -> ExitCode {
     };
     // Eles já chegaram trocados: nem lá nem aqui rodaria o comando pedido.
     if std::env::args_os().any(|arg| arg.to_str().is_none()) { eprintln!("hangar: remote-run só aceita argumentos em UTF-8"); return 2.into(); }
-    let request = match prepare(argv) {
-        Ok(request) => request,
+    let (request, targets) = match prepare(argv) {
+        Ok(ready) => ready,
         Err(why) => { eprintln!("hangar: {why}; rodando aqui"); return here(argv); }
     };
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
@@ -46,14 +51,14 @@ pub fn cli(args: &[String]) -> ExitCode {
         match (machine, Server::local()) {
             (Some(machine), Ok(server)) => run(&Outgoing { machine: machine.clone(), request }, &server).await,
             (Some(_), Err(why)) => { eprintln!("hangar: {why}; rodando aqui"); here(argv) }
-            (None, server) => fastest(request, server).await,
+            (None, server) => fastest(request, &targets, server).await,
         }
     })
 }
 
 /// Sem máquina pedida, vai para quem termina antes. Erro na escolha nunca impede o comando: ele fica aqui.
-async fn fastest(request: RunRequest, server: Result<Server, String>) -> ExitCode {
-    match decide(&request, server).await {
+async fn fastest(request: RunRequest, targets: &[PathBuf], server: Result<Server, String>) -> ExitCode {
+    match decide(&request, targets, server).await {
         Ok((away, server)) => {
             eprintln!("hangar: {away}; rodando em {}", away.machine);
             run(&Outgoing { request: RunRequest { max_wait_secs: Some(away.max_wait_secs), ..request }, machine: away.machine }, &server).await
@@ -62,27 +67,31 @@ async fn fastest(request: RunRequest, server: Result<Server, String>) -> ExitCod
     }
 }
 
-async fn decide(request: &RunRequest, server: Result<Server, String>) -> Result<(Away, Server), String> {
+async fn decide(request: &RunRequest, targets: &[PathBuf], server: Result<Server, String>) -> Result<(Away, Server), String> {
     let home = std::env::home_dir().unwrap_or_default();
     let command = command_of(request);
+    let asked = Asked { command: &command, filtered: history::filtered(&request.argv) };
     let history = history::read(&home).map_err(|error| format!("o histórico dos comandos não se lê ({error})"))?;
-    let this = this_machine(&home, tool_of(request)).map_err(|error| format!("a fila desta máquina não se lê ({error})"))?;
+    let here = slot_here(&home, tool_of(request), targets).map_err(|error| format!("a fila desta máquina não se lê ({error})"))?;
     let now = hangar_machine_move::now();
-    if let Some(stay) = choose::stays(&history, &command, now, &this) { return Err(stay.to_string()); }
+    if let Some(stay) = choose::stays(&history, asked, now, &here) { return Err(stay.to_string()); }
     let server = server?;
     let body = serde_json::to_string(request).map_err(|error| error.to_string())?;
     let answers = server.call(reqwest::Method::POST, &["offers"], None, Some(body), ASK_LIMIT).await.map_err(|refusal| refusal.text)?;
     let answers: Vec<Answer> = serde_json::from_value(answers).map_err(|error| error.to_string())?;
-    choose::choose(&history, &command, now, &this, &answers).map(|away| (away, server)).map_err(|stay| stay.to_string())
+    choose::choose(&history, asked, now, &here, &answers).map(|away| (away, server)).map_err(|stay| stay.to_string())
 }
 
+/// O que seguraria o comando aqui: o `cargo-pinned` espera a vez da máquina; o cargo puro, só outro cargo na mesma `target`.
 #[cfg(target_os = "linux")]
-fn this_machine(home: &Path, tool: Tool) -> std::io::Result<choose::Home> {
-    use hangar_remote_run::turn;
-    Ok(choose::Home { slot: turn::vacancy(home, &turn::machine_lock(), None, uptime())?, queues: tool == Tool::Pinned })
+fn slot_here(home: &Path, tool: Tool, targets: &[PathBuf]) -> std::io::Result<Slot> {
+    use hangar_remote_run::{locks, turn};
+    if tool == Tool::Pinned { return turn::turn_at_home(home, &turn::machine_lock(), uptime()); }
+    for target in targets { if locks::compiling(target)? { return Ok(Slot { now: false, left_secs: None }); } }
+    Ok(Slot { now: true, left_secs: Some(0.0) })
 }
 #[cfg(not(target_os = "linux"))]
-fn this_machine(_: &Path, _: Tool) -> std::io::Result<choose::Home> { Err(std::io::ErrorKind::Unsupported.into()) }
+fn slot_here(_: &Path, _: Tool, _: &[PathBuf]) -> std::io::Result<Slot> { Err(std::io::ErrorKind::Unsupported.into()) }
 
 /// `prepare` já recusou o que não é nenhum dos dois.
 fn tool_of(request: &RunRequest) -> Tool { eligible::portable(&request.argv).unwrap_or(Tool::Cargo) }
@@ -111,8 +120,8 @@ pub fn allow_packages() -> ExitCode {
     }
 }
 
-/// O pedido, ou por que o comando fica aqui.
-fn prepare(argv: &[String]) -> Result<RunRequest, String> {
+/// O pedido e as pastas em que o cargo compilaria aqui, ou por que o comando fica.
+fn prepare(argv: &[String]) -> Result<(RunRequest, Vec<PathBuf>), String> {
     if !cfg!(target_os = "linux") { return Err("por enquanto só o Linux manda comandos para outra máquina".into()); }
     let tool = eligible::portable(argv).map_err(|stay| stay.to_string())?;
     if std::fs::metadata("/dev/stdin").is_ok_and(|input| input.is_file()) { return Err("o comando lê um arquivo pela entrada, que não vai para outra máquina".into()); }
@@ -135,7 +144,8 @@ fn prepare(argv: &[String]) -> Result<RunRequest, String> {
     if lock.exists() && git::ignored(&root, &lock).unwrap_or(true) { return Err("o Cargo.lock é ignorado pelo git e não vai para outra máquina".into()); }
     let path = std::env::var_os("PATH").unwrap_or_default();
     let text = |path: &Path| path.to_str().map(str::to_owned).ok_or("o caminho do projeto não é texto");
-    Ok(RunRequest {
+    let targets = ["target_directory", "build_directory"].iter().filter_map(|name| metadata[*name].as_str()).map(PathBuf::from).collect();
+    let request = RunRequest {
         id: hangar_core::ids::random_hex(16),
         from: String::new(),
         origin: git::origin_url(&root).map_err(|error| error.detail)?,
@@ -143,9 +153,11 @@ fn prepare(argv: &[String]) -> Result<RunRequest, String> {
         cwd_rel: text(cwd.strip_prefix(&root).map_err(|error| error.to_string())?)?,
         argv: argv.to_vec(),
         env: carried::select(vars.into_iter()),
-        toolchain: eligible::cargo_version(argv, &folder, &path, true).map_err(|error| error.to_string())?,
+        toolchain: eligible::cargo_version(eligible::toolchain_arg(argv), &folder, &path, true).map_err(|error| error.to_string())?,
+        channel: eligible::project_channel(&root, &folder),
         max_wait_secs: None,
-    })
+    };
+    Ok((request, targets))
 }
 
 /// Os ambientes com que nasceram o primeiro processo acima e os shells até o agente ou o terminal, que é o primeiro
@@ -157,12 +169,10 @@ fn shells_above() -> Vec<Vec<(String, String)>> {
     let (mut pid, mut found) = (std::os::unix::process::parent_id(), Vec::new());
     let (mut inside_shell, mut from_script) = (false, false);
     while pid > 0 {
-        let (Ok(raw), Ok(stat)) = (std::fs::read(format!("/proc/{pid}/environ")), std::fs::read_to_string(format!("/proc/{pid}/stat"))) else { break };
-        // `pid (nome) estado pai …`, e o nome pode ter espaço e parêntese.
-        let Some((name, rest)) = stat.split_once('(').and_then(|(_, rest)| rest.rsplit_once(')')) else { break };
+        let (Ok(raw), Some((name, parent))) = (std::fs::read(format!("/proc/{pid}/environ")), hangar_remote_run::locks::process(pid)) else { break };
         // Um script leva o nome do arquivo dele, e o executável trocado com a sessão aberta ganha um sufixo: vale qualquer um dos dois.
         let program = std::fs::read_link(format!("/proc/{pid}/exe")).ok().and_then(|exe| Some(exe.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
-        let is_one_of = |list: &[&str]| list.contains(&name) || list.contains(&program.trim_end_matches(" (deleted)"));
+        let is_one_of = |list: &[&str]| list.contains(&&*name) || list.contains(&program.trim_end_matches(" (deleted)"));
         let shell = is_one_of(&SHELLS);
         let last = inside_shell && !shell && !is_one_of(&PASSES);
         // `bash -c 'X=1 ./script'` vira o próprio script: o ambiente de antes da variável só está no programa acima dele.
@@ -176,7 +186,7 @@ fn shells_above() -> Vec<Vec<(String, String)>> {
             let mut args = command.split(|byte| *byte == 0).skip(1).filter(|arg| !arg.is_empty());
             from_script = args.find(|arg| !arg.starts_with(b"-") || (!arg.starts_with(b"--") && arg.contains(&b'c'))).is_some_and(|arg| !arg.starts_with(b"-"));
         }
-        pid = rest.split_whitespace().nth(1).and_then(|pid| pid.parse().ok()).unwrap_or(0);
+        pid = parent;
     }
     if found.is_empty() { found.push(Vec::new()); }
     found
@@ -264,6 +274,7 @@ async fn run(outgoing: &Outgoing, server: &Server) -> ExitCode {
         at: hangar_machine_move::now(),
         machine: outgoing.machine.clone(),
         command: command_of(request),
+        filtered: history::filtered(&request.argv),
         ..Entry::default()
     };
     let root = PathBuf::from(&request.checkout);
@@ -272,22 +283,22 @@ async fn run(outgoing: &Outgoing, server: &Server) -> ExitCode {
         end = remote(outgoing, server, &mut entry) => end,
         signal = signals.next() => End::Stopped(signal),
     };
-    let code = match ended {
+    let (code, status) = match ended {
         End::Stopped(signal) => {
             let _ = server.cancel(outgoing).await;
             entry.reason = Some(FailReason::Cancelled);
-            128 + signal
+            (128 + signal, None)
         }
         End::Code(0) => {
             entry.there = Some(0);
             entry.changed = before != fingerprint(&root);
             if entry.changed { eprintln!("hangar: o código mudou enquanto o comando rodava; o resultado vale para a versão enviada"); }
-            0
+            (0, None)
         }
         End::Code(code) => {
             entry.there = Some(code);
             eprintln!("hangar: falhou em {} (código {code}); repetindo aqui para confirmar", outgoing.machine);
-            repeat(&request.argv, &mut signals, &mut entry).await
+            repeat(&request.argv, &mut entry).await
         }
         End::Home(reason, text) => {
             // A resposta pode ter se perdido com o pedido chegando: lá o contato se renova e o comando seguiria junto com o daqui.
@@ -295,13 +306,14 @@ async fn run(outgoing: &Outgoing, server: &Server) -> ExitCode {
             let stopped = if reason == Some(FailReason::LostContact) {
                 tokio::select! { _ = server.cancel(outgoing) => None, signal = signals.next() => Some(signal) }
             } else { None };
-            if let Some(signal) = stopped { 128 + signal } else {
+            if let Some(signal) = stopped { (128 + signal, None) } else {
                 eprintln!("hangar: {text}; rodando aqui");
-                repeat(&request.argv, &mut signals, &mut entry).await
+                repeat(&request.argv, &mut entry).await
             }
         }
     };
     note(&entry);
+    if let Some(status) = status { die_alike(status); }
     exit(code)
 }
 
@@ -430,43 +442,82 @@ fn here(argv: &[String]) -> ExitCode {
     }
 }
 
-/// O comando aqui como filho, para anotar quanto ele leva. Entrada, saída e terminal são os deste processo, que acaba como ele.
-async fn stay(request: &RunRequest) -> ExitCode {
-    let argv = &request.argv;
-    let (at, began) = (hangar_machine_move::now(), Instant::now());
+/// Como acabou o comando que rodou aqui.
+struct Ended {
+    status: std::process::ExitStatus,
+    /// O comando inteiro, com a espera dentro.
+    secs: f64,
+    /// `None`: não deu para separar.
+    waited: Option<f64>,
+}
+
+/// O comando aqui como filho, com a entrada, a saída e o terminal deste processo. `None`: ele não abriu.
+async fn child(argv: &[String]) -> Option<Ended> {
+    let began = Instant::now();
+    let mut signals = Signals::every();
     let mut command = tokio::process::Command::new(&argv[0]);
     command.args(&argv[1..]);
     dies_with_us(&mut command);
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => { eprintln!("hangar: {}: {error}", argv[0]); return 127.into(); }
-    };
-    // Só agora: instalado antes, o tratador tiraria do filho o sinal que o shell mandou ignorar (`nohup`, `&`).
-    let mut signals = Signals::every();
-    let (mut waited, mut looked, mut look) = (Some(0.0), Instant::now(), tokio::time::interval(LOOK_EVERY));
+    let failed = |error: std::io::Error| eprintln!("hangar: {}: {error}", argv[0]);
+    let mut child = command.spawn().map_err(failed).ok()?;
+    let mut look = tokio::time::interval(LOOK_EVERY);
+    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let (mut waited, mut looked) = (Some(0.0), Instant::now());
+    let mut late: Option<(i32, tokio::time::Instant)> = None;
     let status = loop {
         tokio::select! {
-            status = child.wait() => break status,
-            signal = signals.next() => forward(&child, signal),
+            status = child.wait() => break status.map_err(failed).ok()?,
+            signal = signals.next() => if !from_terminal(signal) {
+                // Dois seguidos são de propósito: o primeiro não espera mais.
+                if let Some((first, _)) = late.replace((signal, tokio::time::Instant::now() + SIGNAL_GRACE)) { forward(&child, first); }
+            },
+            () = tokio::time::sleep_until(late.map_or_else(tokio::time::Instant::now, |(_, at)| at)), if late.is_some() => {
+                if let Some((signal, _)) = late.take() { forward(&child, signal); }
+            }
             _ = look.tick() => {
-                let since = std::mem::replace(&mut looked, Instant::now()).elapsed().as_secs_f64();
-                waited = waited.zip(queued(&child)).map(|(secs, queued)| if queued { secs + since } else { secs });
+                let since = std::mem::replace(&mut looked, Instant::now()).elapsed();
+                waited = add_wait(waited, since, queued(&child));
             }
         }
     };
-    let code = match &status { Ok(status) => hangar_remote_run::exit_code(*status), Err(error) => { eprintln!("hangar: {error}"); 1 } };
-    note(&Entry {
-        at,
-        command: command_of(request),
-        waited_secs: waited,
-        ran_secs: (began.elapsed().as_secs_f64() - waited.unwrap_or(0.0)).max(0.0),
-        here: Some(code),
-        // Encerrado de fora (HUP, INT ou TERM): não é falha do comando.
-        reason: matches!(code, 129 | 130 | 143).then_some(FailReason::Cancelled),
-        ..Entry::default()
-    });
-    if let Ok(status) = status { die_alike(status); }
+    Some(Ended { status, secs: began.elapsed().as_secs_f64(), waited: add_wait(waited, looked.elapsed(), Some(false)) })
+}
+
+/// Volta muito atrasada é o comando suspenso com Ctrl+Z: o tempo parado não é de compilação nem de fila.
+fn add_wait(waited: Option<f64>, since: Duration, queued: Option<bool>) -> Option<f64> {
+    if since > LOOK_EVERY * 10 { return None; }
+    waited.zip(queued).map(|(secs, queued)| if queued { secs + since.as_secs_f64() } else { secs })
+}
+
+/// O comando que fica em casa, anotado como os que saem; este processo acaba como ele.
+async fn stay(request: &RunRequest) -> ExitCode {
+    let at = hangar_machine_move::now();
+    let Some(Ended { status, secs, waited }) = child(&request.argv).await else { return 127.into() };
+    let code = hangar_remote_run::exit_code(status);
+    let tool = tool_of(request);
+    if tool != Tool::Pinned || code != PINNED_REFUSED {
+        note(&Entry {
+            at,
+            command: command_of(request),
+            filtered: history::filtered(&request.argv),
+            waited_secs: waited,
+            ran_secs: (secs - waited.unwrap_or(0.0)).max(0.0),
+            here: Some(code),
+            reason: not_its_fault(tool, code),
+            ..Entry::default()
+        });
+    }
+    die_alike(status);
     exit(code)
+}
+
+/// Encerrado de fora (HUP, INT, QUIT, KILL ou TERM) ou sem a vez: o código não diz nada do comando.
+fn not_its_fault(tool: Tool, code: i32) -> Option<FailReason> {
+    match code {
+        129 | 130 | 131 | 137 | 143 => Some(FailReason::Cancelled),
+        PINNED_BUSY if tool == Tool::Pinned => Some(FailReason::Busy),
+        _ => None,
+    }
 }
 
 /// Está parado na fila. `None`: não deu para ver, e o tempo dele não serve de medida.
@@ -496,30 +547,26 @@ fn die_alike(status: std::process::ExitStatus) {
 #[cfg(not(unix))]
 fn die_alike(_: std::process::ExitStatus) {}
 
-/// O comando aqui depois de ter ido a outra máquina: este processo fica para anotar o resultado.
-async fn repeat(argv: &[String], signals: &mut Signals, entry: &mut Entry) -> i32 {
-    let mut child = match tokio::process::Command::new(&argv[0]).args(&argv[1..]).spawn() {
-        Ok(child) => child,
-        Err(error) => { eprintln!("hangar: {}: {error}", argv[0]); return 127; }
-    };
-    let status = loop {
-        tokio::select! {
-            status = child.wait() => break status,
-            signal = signals.next() => forward(&child, signal),
-        }
-    };
-    let code = match status { Ok(status) => hangar_remote_run::exit_code(status), Err(error) => { eprintln!("hangar: {error}"); 1 } };
+/// O comando aqui depois de ter ido a outra máquina.
+async fn repeat(argv: &[String], entry: &mut Entry) -> (i32, Option<std::process::ExitStatus>) {
+    let Some(ended) = child(argv).await else { return (127, None) };
+    let code = hangar_remote_run::exit_code(ended.status);
     entry.here = Some(code);
-    code
+    (code, Some(ended.status))
 }
+
+/// O Ctrl+C e o Ctrl+\ do terminal já chegam ao filho, que está no mesmo grupo.
+#[cfg(unix)]
+fn from_terminal(signal: i32) -> bool {
+    // SAFETY: as duas só consultam o grupo de processos.
+    let in_front = |tty: std::fs::File| unsafe { libc::tcgetpgrp(std::os::fd::AsRawFd::as_raw_fd(&tty)) == libc::getpgrp() };
+    matches!(signal, libc::SIGINT | libc::SIGQUIT) && std::fs::File::open("/dev/tty").is_ok_and(in_front)
+}
+#[cfg(not(unix))]
+fn from_terminal(_: i32) -> bool { true }
 
 #[cfg(unix)]
 fn forward(child: &tokio::process::Child, signal: i32) {
-    // O Ctrl+C e o Ctrl+\ do terminal já chegam ao filho, que está no mesmo grupo: dois encerram os testes à força.
-    let terminal = std::fs::File::open("/dev/tty").ok();
-    // SAFETY: as duas só consultam o grupo de processos.
-    let in_front = terminal.is_some_and(|tty| unsafe { libc::tcgetpgrp(std::os::fd::AsRawFd::as_raw_fd(&tty)) == libc::getpgrp() });
-    if matches!(signal, libc::SIGINT | libc::SIGQUIT) && in_front { return; }
     let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) else { return };
     // SAFETY: só envia um sinal; o filho ainda não foi recolhido, e o pid é dele.
     unsafe { libc::kill(pid, signal) };
@@ -531,16 +578,26 @@ fn forward(_: &tokio::process::Child, _: i32) {}
 struct Signals(Vec<(i32, tokio::signal::unix::Signal)>);
 #[cfg(unix)]
 impl Signals {
-    fn listen(kind: i32) -> std::io::Result<(i32, tokio::signal::unix::Signal)> {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(kind)).map(|signal| (kind, signal))
+    /// Menos os que o shell mandou ignorar (`nohup`, `&`): com um tratador aqui, o comando daqui deixaria de ignorá-los.
+    fn of(kinds: &[i32]) -> impl Iterator<Item = std::io::Result<(i32, tokio::signal::unix::Signal)>> {
+        use tokio::signal::unix::{SignalKind, signal};
+        kinds.iter().filter(|kind| !ignored(**kind)).map(|kind| signal(SignalKind::from_raw(*kind)).map(|signal| (*kind, signal)))
     }
-    fn new() -> std::io::Result<Self> { [libc::SIGINT, libc::SIGTERM].into_iter().map(Self::listen).collect::<std::io::Result<_>>().map(Self) }
+    fn new() -> std::io::Result<Self> { Self::of(&[libc::SIGINT, libc::SIGTERM]).collect::<std::io::Result<_>>().map(Self) }
     /// Também os que encerrariam este processo com o comando ainda rodando.
-    fn every() -> Self { Self([libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM].into_iter().filter_map(|kind| Self::listen(kind).ok()).collect()) }
+    fn every() -> Self { Self(Self::of(&[libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM]).filter_map(Result::ok).collect()) }
     async fn next(&mut self) -> i32 {
         std::future::poll_fn(|cx| {
             self.0.iter_mut().find_map(|(kind, signal)| signal.poll_recv(cx).is_ready().then_some(*kind)).map_or(std::task::Poll::Pending, std::task::Poll::Ready)
         }).await
+    }
+}
+#[cfg(unix)]
+fn ignored(signal: i32) -> bool {
+    // SAFETY: sem tratador novo, só lê o atual; a estrutura zerada é válida.
+    unsafe {
+        let mut current: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(signal, std::ptr::null(), &mut current) == 0 && current.sa_sigaction == libc::SIG_IGN
     }
 }
 #[cfg(not(unix))]
@@ -560,6 +617,22 @@ mod tests {
     fn every_failure_says_which_machine_and_why() {
         assert_eq!(explain("nb", FailReason::Memory, ""), "nb ficou sem memória");
         assert_eq!(explain("nb", FailReason::NoTool, "esta máquina tem cargo 1"), "nb não tem o que o projeto pede (esta máquina tem cargo 1)");
+    }
+
+    #[test]
+    fn a_suspended_command_is_no_measure() {
+        assert_eq!(add_wait(Some(1.0), LOOK_EVERY, Some(true)), Some(1.5));
+        assert_eq!(add_wait(Some(1.0), LOOK_EVERY, Some(false)), Some(1.0));
+        assert_eq!(add_wait(Some(1.0), LOOK_EVERY, None), None);
+        assert_eq!(add_wait(Some(1.0), Duration::from_secs(600), Some(false)), None);
+        assert_eq!(add_wait(None, LOOK_EVERY, Some(true)), None, "não volta a servir");
+    }
+
+    #[test]
+    fn a_run_ended_from_outside_is_not_a_failure_of_the_command() {
+        for code in [129, 130, 131, 137, 143] { assert_eq!(not_its_fault(Tool::Cargo, code), Some(FailReason::Cancelled), "{code}"); }
+        assert_eq!((not_its_fault(Tool::Cargo, 101), not_its_fault(Tool::Cargo, PINNED_BUSY)), (None, None));
+        assert_eq!(not_its_fault(Tool::Pinned, PINNED_BUSY), Some(FailReason::Busy));
     }
 
     #[test]
