@@ -73,9 +73,11 @@ pub fn portable(argv: &[String]) -> Result<Tool, Stay> {
 }
 
 /// A versão e a arquitetura do cargo que o comando usaria: o `rust-toolchain.toml` da pasta e o `+toolchain` decidem.
-pub fn cargo_version(argv: &[String], folder: &Path, path: &std::ffi::OsStr) -> std::io::Result<String> {
-    let out = std::process::Command::new("cargo").args(toolchain_arg(argv)).arg("-vV")
-        .current_dir(folder).env("PATH", path).stdin(std::process::Stdio::null()).output()?;
+/// `install`: o rustup pode baixar a que falta.
+pub fn cargo_version(argv: &[String], folder: &Path, path: &std::ffi::OsStr, install: bool) -> std::io::Result<String> {
+    let mut command = std::process::Command::new("cargo");
+    if !install { command.env("RUSTUP_AUTO_INSTALL", "0"); }
+    let out = command.args(toolchain_arg(argv)).arg("-vV").current_dir(folder).env("PATH", path).stdin(std::process::Stdio::null()).output()?;
     if !out.status.success() { return Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_owned())); }
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let host = text.lines().find_map(|line| line.strip_prefix("host: ")).unwrap_or_default();

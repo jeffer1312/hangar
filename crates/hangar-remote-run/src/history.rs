@@ -1,27 +1,36 @@
 //! O que aconteceu com cada comando, na origem: é daqui que sai quem termina antes. Sem os argumentos em texto.
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::FailReason;
+use crate::eligible::{self, Tool};
+use crate::protocol::{FailReason, RunRequest};
 
 /// Acima disto o arquivo perde a metade mais velha.
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+// Linha de uma versão anterior não tem os campos novos.
+#[serde(default)]
 pub struct Entry {
     /// Segundos desde 1970.
     pub at: f64,
+    /// Vazio: o comando ficou em casa.
     pub machine: String,
     /// Resumo do projeto e do comando: o mesmo comando dá o mesmo valor.
     pub command: String,
+    /// A espera por uma cópia, pela memória ou pela vez, fora dos dois tempos seguintes. `None`: não deu para separar.
+    pub waited_secs: Option<f64>,
     /// Do pedido até o pacote chegar.
     pub sent_secs: f64,
-    /// Do pacote ao resultado.
+    /// Do pacote ao resultado; em casa, o comando inteiro.
     pub ran_secs: f64,
+    /// A cópia de lá não tinha nada compilado.
+    pub cold: bool,
     pub there: Option<i32>,
-    /// Quando o comando se repetiu aqui.
+    /// Quando o comando ficou em casa ou se repetiu aqui.
     pub here: Option<i32>,
     pub reason: Option<FailReason>,
     /// O que a máquina instalou para o comando rodar.
@@ -30,13 +39,50 @@ pub struct Entry {
     pub changed: bool,
 }
 
-pub fn command_key(origin: &str, cwd_rel: &str, argv: &[String]) -> String {
-    let text = serde_json::to_string(&(origin, cwd_rel, argv)).unwrap_or_default();
+/// O mesmo valor para os comandos que pedem a mesma memória e o mesmo tempo: projeto, pasta, subcomando, pacotes, perfil,
+/// features e alvos. O filtro de teste e o que vem depois do `--` não contam.
+pub fn command_key(request: &RunRequest, tool: Tool) -> String {
+    let skip = 1 + usize::from(eligible::toolchain_arg(&request.argv).is_some());
+    let mut args = request.argv.iter().skip(skip).map(String::as_str).take_while(|arg| *arg != "--");
+    let command = match args.next().unwrap_or_default() { "c" => "check", "t" => "test", other => other };
+    let mut parts = BTreeSet::new();
+    while let Some(arg) = args.next() {
+        let (name, value) = arg.split_once('=').map_or((arg, None), |(name, value)| (name, Some(value)));
+        let part = match name {
+            "-p" | "--package" => "-p",
+            "-F" | "--features" => "--features",
+            "--exclude" | "--manifest-path" | "--test" => name,
+            "--profile" | "--cargo-profile" => "--profile",
+            "-r" | "--release" => { parts.insert(("--profile", "release")); continue; }
+            "--workspace" | "--all" => { parts.insert(("--workspace", "")); continue; }
+            // Mudam o que se compila do pacote.
+            "--lib" | "--tests" | "--all-targets" | "--all-features" | "--no-default-features" => { parts.insert((name, "")); continue; }
+            _ => {
+                if let Some(package) = arg.strip_prefix("-p") { parts.insert(("-p", package)); }
+                if let Some(features) = arg.strip_prefix("-F") { parts.insert(("--features", features)); }
+                continue;
+            }
+        };
+        parts.insert((part, value.or_else(|| args.next()).unwrap_or_default()));
+    }
+    let folder = tool.folder(Path::new(""), Path::new(&request.cwd_rel));
+    let text = serde_json::to_string(&(crate::copies::name_of(&request.origin), folder, command, parts)).unwrap_or_default();
     hangar_core::ids::sha256_hex(text.as_bytes())[..16].to_owned()
 }
 
+/// As linhas que se leem; sem arquivo, nenhuma.
+pub fn read(home: &Path) -> io::Result<Vec<Entry>> {
+    match std::fs::read_to_string(path(home)) {
+        Ok(text) => Ok(text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+fn path(home: &Path) -> std::path::PathBuf { crate::base_dir(home).join("history.jsonl") }
+
 pub fn append(home: &Path, entry: &Entry) -> io::Result<()> {
-    let path = crate::base_dir(home).join("history.jsonl");
+    let path = path(home);
     let _lock = hangar_core::fs::lock_file_with_parent(&path.with_extension("lock"))?;
     if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_BYTES) {
         let text = std::fs::read_to_string(&path)?;
@@ -53,16 +99,48 @@ pub fn append(home: &Path, entry: &Entry) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    fn key(argv: &str, cwd_rel: &str) -> String {
+        let request = RunRequest {
+            id: "a".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
+            argv: argv.split(' ').map(str::to_owned).collect(), cwd_rel: cwd_rel.into(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None,
+        };
+        command_key(&request, if argv.starts_with("cargo") { Tool::Cargo } else { Tool::Pinned })
+    }
+
     #[test]
-    fn the_same_command_has_the_same_key_and_no_argument_is_written() {
-        let argv = |name: &str| vec!["cargo".to_owned(), "test".into(), name.into()];
-        assert_eq!(command_key("o", "", &argv("segredo")), command_key("o", "", &argv("segredo")));
-        assert_ne!(command_key("o", "", &argv("a")), command_key("o", "", &argv("b")));
+    fn what_is_written_has_no_argument_and_is_read_back() {
         let home = tempfile::tempdir().unwrap();
-        let entry = Entry { machine: "b".into(), command: command_key("o", "", &argv("segredo")), there: Some(0), ..Entry::default() };
+        assert!(read(home.path()).unwrap().is_empty());
+        let entry = Entry { machine: "b".into(), command: key("cargo test segredo", ""), there: Some(0), waited_secs: Some(1.0), ..Entry::default() };
         for _ in 0..2 { append(home.path(), &entry).unwrap(); }
-        let text = std::fs::read_to_string(crate::base_dir(home.path()).join("history.jsonl")).unwrap();
-        assert!(!text.contains("segredo"));
-        assert_eq!(text.lines().map(|line| serde_json::from_str::<Entry>(line).unwrap()).collect::<Vec<_>>(), [entry.clone(), entry]);
+        assert!(!std::fs::read_to_string(path(home.path())).unwrap().contains("segredo"));
+        assert_eq!(read(home.path()).unwrap(), [entry.clone(), entry]);
+    }
+
+    #[test]
+    fn a_line_of_the_previous_version_is_still_read_and_a_broken_one_is_skipped() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(crate::base_dir(home.path())).unwrap();
+        let old = r#"{"at":1700000000.5,"machine":"b","command":"0011","sent_secs":3.0,"ran_secs":9.0,"there":101,"here":0,"reason":null,"installed":[],"changed":false}"#;
+        std::fs::write(path(home.path()), format!("{old}\n{{\"at\":\n")).unwrap();
+        let wanted = Entry { at: 1_700_000_000.5, machine: "b".into(), command: "0011".into(), sent_secs: 3.0, ran_secs: 9.0, there: Some(101), here: Some(0), ..Entry::default() };
+        assert_eq!(read(home.path()).unwrap(), [wanted]);
+    }
+
+    #[test]
+    fn the_same_work_has_the_same_key_whatever_the_test_filter() {
+        let base = key("cargo test -p a", "crates");
+        for same in ["cargo +stable test -p a um::teste", "cargo t --package=a -- --exact x -p z", "cargo test -pa --no-fail-fast"] {
+            assert_eq!(key(same, "crates"), base, "{same}");
+        }
+        for other in ["cargo check -p a", "cargo test -p b", "cargo test -p a -p b", "cargo test", "cargo test -p a --release", "cargo test -p a --manifest-path x/Cargo.toml",
+            "cargo test -p a --lib", "cargo test -p a --test it", "cargo test -p a --features x", "cargo test -p a --all-features"] {
+            assert_ne!(key(other, "crates"), base, "{other}");
+        }
+        assert_ne!(key("cargo test", "a"), key("cargo test", "b"));
+        assert_ne!(key("cargo test --test um", ""), key("cargo test --test dois", ""));
+        for same in ["cargo test -F x", "cargo test -Fx", "cargo test --features=x"] { assert_eq!(key(same, ""), key("cargo test --features x", ""), "{same}"); }
+        assert_eq!(key("cargo check -r --all", ""), key("cargo c --profile release --workspace", ""));
+        assert_eq!(key("scripts/cargo-pinned check -p a", ""), key("../scripts/cargo-pinned check -p a", "crates"));
     }
 }

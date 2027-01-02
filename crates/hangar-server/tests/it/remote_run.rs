@@ -67,7 +67,7 @@ impl Machine {
 fn request(from: &str) -> RunRequest {
     RunRequest {
         id: "c".repeat(32), from: from.into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-        argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: "cargo 1".into(),
+        argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: "cargo 1".into(), max_wait_secs: None,
     }
 }
 
@@ -98,12 +98,37 @@ async fn only_a_machine_of_the_owner_and_only_where_the_person_allowed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offer_says_why_not_and_leaves_nothing_behind() {
+    let machine = Machine::start().await;
+    let offer = async |token: &str, request: &RunRequest| machine.call(token, reqwest::Method::POST, "/offer", serde_json::to_vec(request).unwrap()).await;
+    assert_eq!(offer("errado", &request("nb")).await.0, 401);
+    let (status, body) = offer(OWNER, &request("celular")).await;
+    assert_eq!((status, code(&body)), (403, "remote_run_stranger"));
+    let (status, body) = offer(OWNER, &RunRequest { argv: vec!["cargo".into(), "build".into()], ..request("nb") }).await;
+    assert_eq!((status, code(&body)), (422, "remote_run_invalid"));
+    let (status, body) = offer(OWNER, &request("nb")).await;
+    assert_eq!((status, body["refused"].as_str()), (200, Some("off")));
+
+    machine.call(OWNER, reqwest::Method::PUT, "/config", br#"{"role":"help"}"#.to_vec()).await;
+    let (status, body) = offer(OWNER, &request("nb")).await;
+    assert_eq!((status, body["refused"].as_str()), (200, Some(if cfg!(target_os = "linux") { "no_repo" } else { "system" })));
+    assert!(!hangar_remote_run::base_dir(&machine.home).exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_that_does_not_answer_is_told_apart() {
+    let machine = Machine::start().await;
+    let (status, body) = machine.call(OWNER, reqwest::Method::POST, "/outgoing/offers", serde_json::to_vec(&request("")).unwrap()).await;
+    assert_eq!((status, body), (200, json!([{"machine": "nb", "offer": null}])));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_output_continues_from_where_it_stopped_and_ends_with_the_code() {
     let machine = Machine::start().await;
     let run = accepted(&machine);
     let id = request("nb").id;
     let _alive = run.supervise().unwrap().unwrap();
-    let status = |state: RunState| Status { state, copy: "/c/b".into(), installed: Vec::new() };
+    let status = |state: RunState| Status { state, copy: "/c/b".into(), installed: Vec::new(), measured: None };
     run.set_status(&status(RunState::Running)).unwrap();
     let log = Log::create(&run.output()).unwrap();
     log.write(Channel::Out, b"um\n").unwrap();

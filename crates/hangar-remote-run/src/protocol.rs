@@ -23,6 +23,9 @@ pub struct RunRequest {
     pub env: Vec<(String, String)>,
     /// Versão e arquitetura do cargo na origem: outra dá outro resultado.
     pub toolchain: String,
+    /// Quanto a origem aceita esperar, pelo que a oferta prometeu. `None`: a pessoa escolheu a máquina.
+    #[serde(default)]
+    pub max_wait_secs: Option<u32>,
 }
 
 impl RunRequest {
@@ -73,7 +76,18 @@ impl RunState {
     pub fn finished(&self) -> bool { matches!(self, Self::Exited { .. } | Self::Failed { .. }) }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// O que a executora mediu e a origem não vê.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Measured {
+    /// A espera por uma cópia livre, em segundos: fica dentro do envio.
+    pub copy_wait: f64,
+    /// A espera pela memória e pela vez de compilar: fica dentro da execução.
+    pub turn_wait: f64,
+    /// Nenhum comando tinha terminado bem nesta cópia.
+    pub cold: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub state: RunState,
     /// A pasta da cópia lá, para trocar os caminhos da saída.
@@ -82,6 +96,9 @@ pub struct Status {
     /// O que foi instalado para o comando rodar.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub installed: Vec<String>,
+    /// `None`: não deu para separar a espera.
+    #[serde(default)]
+    pub measured: Option<Measured>,
 }
 
 /// O estado e a saída a partir de onde a origem parou.
@@ -125,6 +142,55 @@ pub struct Outgoing {
     pub request: RunRequest,
 }
 
+/// Se há vaga para mais um comando.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Slot {
+    pub now: bool,
+    /// Quanto falta para os de agora acabarem. `None`: não se sabe.
+    pub left_secs: Option<f64>,
+}
+
+/// Por que uma máquina não roda o comando.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refused { Off, System, NoRepo, NoDisk, Toolchain, Settings, Battery }
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Off => "não roda comandos das outras",
+            Self::System => "não é Linux",
+            Self::NoRepo => "não tem o repositório",
+            Self::NoDisk => "está com pouco espaço em disco",
+            Self::Toolchain => "tem outra versão do cargo",
+            Self::Settings => "tem uma configuração do cargo que muda o resultado",
+            Self::Battery => "está na bateria",
+        })
+    }
+}
+
+/// O que uma máquina responde a quem procura onde rodar. Nada fica reservado.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Offer {
+    /// `None`: aceita.
+    pub refused: Option<Refused>,
+    /// A cópia que o comando usaria já tem o projeto compilado.
+    pub warm: bool,
+    pub slot: Slot,
+    pub free_memory: u64,
+}
+
+impl Offer {
+    pub fn refusing(why: Refused) -> Self { Self { refused: Some(why), ..Self::default() } }
+}
+
+/// A resposta de uma máquina. `offer` vazio: ela não respondeu a tempo, ou a versão dela não conhece a pergunta.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Answer {
+    pub machine: String,
+    pub offer: Option<Offer>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,7 +199,7 @@ mod tests {
         RunRequest {
             id: "a".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
             argv: vec!["cargo".into(), "test".into()], cwd_rel: "crates".into(), env: vec![("RUST_BACKTRACE".into(), "1".into())],
-            toolchain: "cargo 1".into(),
+            toolchain: "cargo 1".into(), max_wait_secs: None,
         }
     }
 
@@ -153,10 +219,14 @@ mod tests {
 
     #[test]
     fn state_and_output_survive_the_trip() {
-        let status = Status { state: RunState::Exited { code: 101 }, copy: "/c".into(), installed: Vec::new() };
+        let measured = Some(Measured { copy_wait: 1.5, turn_wait: 0.0, cold: true });
+        let status = Status { state: RunState::Exited { code: 101 }, copy: "/c".into(), installed: Vec::new(), measured };
         let text = serde_json::to_string(&Chunk::new(status.clone(), 7, b"\x01ok\xff")).unwrap();
         let back: Chunk = serde_json::from_str(&text).unwrap();
         assert_eq!((back.raw().unwrap().as_slice(), back.next), (&b"\x01ok\xff"[..], 7));
         assert_eq!(back.status, status);
+        // A máquina com a versão anterior não mede.
+        let old: Status = serde_json::from_str(r#"{"state":"running","copy":"/c"}"#).unwrap();
+        assert_eq!((old.state, old.measured), (RunState::Running, None));
     }
 }
