@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Keyboard, Platform, ScrollView, Text, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Platform, ScrollView, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
@@ -485,10 +485,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
 
   // abrir a folha quando o store pedir
   useEffect(() => {
-    if (!askOpen || ofBench) return;
-    // No Android a pergunta é um painel, e só a folha nativa tirava o foco da caixa: o texto digitado iria para trás dela.
-    if (Platform.OS === 'android') Keyboard.dismiss();
-    router.push(`/s/${serverId}/${name}/ask` as never);
+    if (askOpen && !ofBench) router.push(`/s/${serverId}/${name}/ask` as never);
   }, [askOpen, ofBench, serverId, name, router]);
 
   // Pi/Kimi: pergunta vem como tool_use, não como SSE ask_question

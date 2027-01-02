@@ -76,6 +76,19 @@ describe('PairInviteSheet', () => {
     }
   });
 
+  it('o nível não muda enquanto o link é criado', async () => {
+    let resolve!: (v: unknown) => void;
+    api.createPairInvite.mockReturnValue(new Promise((r) => { resolve = r; }));
+    const el = await montar();
+    await clicar(el, 'pair_level_full');
+    await clicar(el, 'native_par_convidar');
+    await clicar(el, 'pair_level_view');
+    await act(async () => { resolve({ id: 'i', link: 'https://a.ts.net:8443/par/X', expires_at: 1 }); });
+    expect(el.textContent).toContain('https://a.ts.net:8443/par/X');
+    expect(el.textContent).toContain('pair_level_full');
+    expect(el.textContent).not.toContain('pair_level_view');
+  });
+
   it('falha ao compartilhar o convite mostra o motivo no aviso de erro', async () => {
     api.createPairInvite.mockResolvedValue({ id: 'i', link: 'https://a.ts.net:8443/par/X', expires_at: 1 });
     share.mockRejectedValueOnce(new Error('compartilhamento indisponível'));

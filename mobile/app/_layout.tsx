@@ -1,8 +1,8 @@
 import 'react-native-url-polyfill/auto';
 import '../src/theme/unistyles';
-import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { AppState, Dimensions, Platform, View, type AppStateStatus } from 'react-native';
-import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useGlobalSearchParams, usePathname, useRouter, useSegments } from 'expo-router';
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider, router, useGlobalSearchParams, usePathname, useRouter, useSegments } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 // Sem o KeyboardProvider, KeyboardStickyView/KeyboardChatScrollView lançam em runtime
@@ -26,6 +26,7 @@ import { installNotificationHandler, pushRegistrationKey, registerExpoPush, retr
 import { reportPushError } from '../src/features/push/reportPushError';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 import { autoReportUnanswered, ownUpdatableServers, registrarDiag, telemetryUnanswered } from '@hangar/core';
+import { OverlayPanel } from '../src/ui/OverlayPanel';
 import { askAutoReport, askTelemetry } from '../src/features/machines/startupQuestions';
 import { askMainMachine, retryMainMachine, useMainMachine } from '../src/features/mainMachine/store';
 import { dropLegacyPendingNews, loadArrivedNews, whatsNewHref } from '../src/features/updates/pending';
@@ -72,6 +73,11 @@ function TabletTextScaleSync() {
   return null;
 }
 
+/** Toda rota em `transparentModal` é uma folha do Android. */
+const sheetLayout: ComponentProps<typeof Stack>['screenLayout'] = ({ options, navigation, children }) => (
+  options.presentation === 'transparentModal' ? <OverlayPanel onClose={() => { if (navigation.canGoBack()) navigation.goBack(); else router.replace('/'); }}>{children}</OverlayPanel> : <>{children}</>
+);
+
 export default function Layout() {
   const router = useRouter();
   const segments = useSegments();
@@ -90,13 +96,13 @@ export default function Layout() {
     const base = dark ? DarkTheme : DefaultTheme;
     return { ...base, colors: { ...base.colors, background: tablet ? 'transparent' : windowColor, card: windowColor } };
   }, [dark, tablet, windowColor]);
-  const sheetOptions = {
-    presentation: 'formSheet' as const, headerShown: false, sheetAllowedDetents: [0.92], sheetGrabberVisible: true,
-    contentStyle: { backgroundColor: windowColor },
-  };
-  const overlayOptions = Platform.OS === 'android'
+  // No Android a folha é o `OverlayPanel` (`sheetLayout`), sobre uma tela transparente.
+  const sheetOptions = Platform.OS === 'android'
     ? { presentation: 'transparentModal' as const, animation: 'slide_from_bottom' as const, headerShown: false }
-    : sheetOptions;
+    : {
+      presentation: 'formSheet' as const, headerShown: false, sheetAllowedDetents: [0.92], sheetGrabberVisible: true,
+      contentStyle: { backgroundColor: windowColor },
+    };
   const serverId = Array.isArray(params.server) ? params.server[0] : params.server;
   const name = Array.isArray(params.name) ? params.name[0] : params.name;
   const selected = pathname.startsWith('/s/') && serverId && name ? { serverId, name } : undefined;
@@ -329,9 +335,8 @@ export default function Layout() {
         <View collapsable={false} style={{ flex: 1 }} accessibilityElementsHidden={covered} importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
         <TabletShell active={tablet && !withoutServer} selected={selected}>
         <ThemeProvider value={windowTheme}>
-        <Stack screenOptions={{ headerShown: false }} screenListeners={{ beforeRemove: screenRemoved }}>
-          {/* Android: o formSheet sobe a folha com o teclado (o KeyboardAvoidingView compensava de novo)
-              e retém os eventos de animação do teclado, e aí a folha de Opções nunca abria. */}
+        <Stack screenOptions={{ headerShown: false }} screenLayout={sheetLayout} screenListeners={{ beforeRemove: screenRemoved }}>
+          {/* Android: página inteira, com o teclado e a folha de Opções do formulário sobre ela. */}
           <Stack.Screen
             name="create"
             options={Platform.OS === 'android'
@@ -345,9 +350,8 @@ export default function Layout() {
           <Stack.Screen name="s/[server]/[name]/index" options={tablet ? { animation: 'none' } : {}} />
           {/* Página inteira, como a do T3: voltar pelo cabeçalho e pelo gesto. */}
           <Stack.Screen name="s/[server]/[name]/page" options={{ headerShown: false }} />
-          {/* No Android, a folha nativa captura o arrasto: fecharia a pergunta ou a conversa do subagente ao voltar ao começo. */}
-          <Stack.Screen name="s/[server]/[name]/ask" options={overlayOptions} />
-          <Stack.Screen name="s/[server]/[name]/activity" options={overlayOptions} />
+          <Stack.Screen name="s/[server]/[name]/ask" options={sheetOptions} />
+          <Stack.Screen name="s/[server]/[name]/activity" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/orchestration" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/loop" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/pair" options={sheetOptions} />

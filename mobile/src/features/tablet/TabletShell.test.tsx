@@ -363,16 +363,16 @@ it('só o chat no tablet deitado desliga a animação de navegação', async () 
   const chatOptions = () => JSON.parse(host.querySelector('[data-screen="s/[server]/[name]/index"]')!.getAttribute('data-options') ?? '{}');
   expect(chatOptions().animation).toBe('none');
   expect(host.querySelector('[data-navigation-background]')?.getAttribute('data-navigation-background')).toBe('transparent');
-  expect(JSON.parse(host.querySelector('[data-screen="s/[server]/[name]/files"]')!.getAttribute('data-options')!).presentation).toBe('formSheet');
-  // A folha usa o fundo da janela do app (bg.base do tema), nunca o cinza claro padrão da navegação.
-  expect(JSON.parse(host.querySelector('[data-screen="s/[server]/[name]/files"]')!.getAttribute('data-options')!).contentStyle.backgroundColor).toBe('#fff');
+  const sheet = JSON.parse(host.querySelector('[data-screen="s/[server]/[name]/files"]')!.getAttribute('data-options')!);
+  expect(sheet.presentation).toBe('transparentModal');
+  // Um fundo na rota taparia a tela de baixo; quem pinta é o painel.
+  expect(sheet.contentStyle).toBeUndefined();
   h.size = { ...h.size, width: 820, height: 1180 };
   await act(async () => root.render(createElement(Layout)));
   expect(chatOptions().animation).toBeUndefined();
   expect(host.querySelector('nav')).toBeNull();
   expect(host.querySelector('[data-stack]')).toBe(stack);
   expect(host.querySelector('[data-navigation-background]')?.getAttribute('data-navigation-background')).toBe('#fff');
-  expect(JSON.parse(host.querySelector('[data-screen="s/[server]/[name]/files"]')!.getAttribute('data-options')!).contentStyle.backgroundColor).toBe('#fff');
 });
 
 it('o painel real mantém a estrutura ao trocar de sessão e volta a Contexto', async () => {

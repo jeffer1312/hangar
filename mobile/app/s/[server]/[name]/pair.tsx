@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { fetchSessionsForServer, formataErro, fullPairsByAlias, getPairContract, grantFull, pairExternals, pairHeaderLabel, pairSession, pairTargets, unpairSession } from '@hangar/core';
@@ -259,7 +259,6 @@ export default function PairSheet() {
   if (!ready) {
     return (
       <>
-        <Stack.Screen options={sheetOptions} />
         <View style={[styles.center, { backgroundColor: theme.tokens.bg.base }]}>
           <ActivityIndicator color={theme.tokens.text.muted} />
           <Text style={[styles.muted, { color: theme.tokens.text.muted }]}>{m.comum_carregando()}</Text>
@@ -271,7 +270,6 @@ export default function PairSheet() {
   if (!routeServer) {
     return (
       <>
-        <Stack.Screen options={sheetOptions} />
         <View style={[styles.center, { backgroundColor: theme.tokens.bg.base }]}>
           <Text style={[styles.error, { color: theme.tokens.status.error }]} accessibilityRole="alert">{m.compare_servidor_nao_encontrado()}</Text>
           <Pressable onPress={() => router.back()} accessibilityRole="button">
@@ -284,8 +282,7 @@ export default function PairSheet() {
 
   return (
     <>
-      <Stack.Screen options={sheetOptions} />
-      <KeyboardAvoidingView behavior="padding" style={[styles.root, { backgroundColor: theme.tokens.bg.base }]}>
+      <KeyboardAvoidingView behavior="padding" automaticOffset style={[styles.root, { backgroundColor: theme.tokens.bg.base }]}>
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
           keyboardShouldPersistTaps="handled"
@@ -352,14 +349,6 @@ export default function PairSheet() {
     </>
   );
 }
-
-const sheetOptions = {
-  headerShown: false,
-  headerTransparent: true,
-  sheetAllowedDetents: [0.92],
-  sheetGrabberVisible: true,
-  contentStyle: { backgroundColor: 'transparent' },
-};
 
 const styles = StyleSheet.create((theme) => ({
   root: { flex: 1 },

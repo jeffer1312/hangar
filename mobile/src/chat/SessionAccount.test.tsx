@@ -158,7 +158,6 @@ describe('Folha da conta no iOS', () => {
   it('usa título e fechar locais, sem republicar cabeçalho nativo ao renderizar', async () => {
     const pending = Promise.withResolvers<Response>(); listReply = () => pending.promise;
     const { container, root } = await mount();
-    expect(boundary.options.mock.calls.at(-1)?.[0]).toMatchObject({ headerShown: false, contentStyle: { backgroundColor: '#fff' } });
     expect((container.firstElementChild as HTMLElement).style.backgroundColor).toBe('');
     expect(container.querySelector('[role="header"]')?.textContent).toBe(m.accounts_switch_title());
     expect(container.querySelector('[role="header"]')?.parentElement?.dataset.collapsable).toBe('false');
@@ -167,7 +166,7 @@ describe('Folha da conta no iOS', () => {
     expect(scroll.style.flex).toBe('1 1 0%');
     expect(container.textContent).toContain(m.comum_carregando());
     await rerender(root);
-    expect(boundary.options).toHaveBeenCalledTimes(1);
+    expect(boundary.options).not.toHaveBeenCalled();
     expect(button(container, m.native_close())).not.toBeNull();
     await click(container, m.native_close());
     expect(boundary.replace).toHaveBeenCalledWith('/s/own/same-conversation');

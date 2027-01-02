@@ -3,7 +3,6 @@ import { BackHandler, Platform } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { ActivityPanel } from '../../../../src/features/activity/ActivityPanel';
-import { OverlayPanel } from '../../../../src/ui/OverlayPanel';
 
 export default function ActivitySheet() {
   const { theme } = useUnistyles();
@@ -40,7 +39,7 @@ export default function ActivitySheet() {
 
   const panel = <ActivityPanel serverId={serverId} name={name} openAgent={params.agent} openTitle={params.title} focused={focused} onBackRequest={registerBack} onClose={close} />;
 
-  if (Platform.OS === 'android') return <OverlayPanel onClose={close}>{panel}</OverlayPanel>;
+  if (Platform.OS === 'android') return panel;
 
   return (
     <>
