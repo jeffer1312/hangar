@@ -273,6 +273,19 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_in_the_place_of_a_submodule_is_in_no_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, library) = (dir.path().join("app"), dir.path().join("library"));
+        repository(&library, &[("lib.rs", "um")]);
+        repository(&root, &[("main.rs", "um")]);
+        sh(&root, &["submodule", "add", "-q", &library.to_string_lossy(), "site.key"]);
+        sh(&root, &["commit", "-qm", "com submodulo"]);
+        fs::remove_dir_all(root.join("site.key")).unwrap();
+        fs::write(root.join("site.key"), "segredo").unwrap();
+        assert_eq!(taken(&root).unwrap().left, ["site.key"]);
+    }
+
+    #[test]
     fn another_worktree_inside_the_project_stays() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("app");

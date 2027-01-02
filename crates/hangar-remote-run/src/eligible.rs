@@ -133,8 +133,11 @@ pub fn reads_git(repos: &[PathBuf], metadata: &Value) -> bool {
         let name = name.replace('_', "-");
         READERS.iter().any(|known| name.starts_with(known)) || name.split('-').any(|part| ["git", "gix", "libgit2"].iter().any(|known| part.starts_with(known)))
     };
+    let cites = |word: &str, files: &[&str]| repos.iter().any(|repo| git::mentions(repo, word, files).unwrap_or(true));
+    // Os exemplos de um `.md` que o código inclui na documentação rodam como teste.
+    let not_run = if cites("md", &["*.rs"]) { &NOT_RUN[1..] } else { &NOT_RUN[..] };
     local_packages(metadata).filter_map(|package| package["dependencies"].as_array()).flatten().filter_map(|used| used["name"].as_str()).any(reader)
-        || repos.iter().any(|repo| ["git", "Git"].iter().any(|word| git::mentions(repo, word, &NOT_RUN).unwrap_or(true)))
+        || ["git", "Git"].iter().any(|word| cites(word, not_run))
 }
 
 /// A pasta do cargo desta máquina.
@@ -320,6 +323,9 @@ mod tests {
             assert!(reads("serde"), "{path}");
             put(path, "");
         }
+        put("main.rs", "#![doc = include_str!(\"../README.md\")]");
+        assert!(reads("serde"), "o exemplo do README roda");
+        put("main.rs", "");
         put("version.py", "from git import Git");
         assert!(reads("serde"));
     }

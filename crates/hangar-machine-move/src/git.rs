@@ -268,17 +268,18 @@ impl Walk<'_> {
         if !self.known.insert(repository_of(&repo)?) && loose { return Ok(()); }
         if loose { self.tree.loose.push(inside.to_owned()); }
         let committed = match resolve(&repo, "HEAD^{commit}")? {
-            Some(head) => git_ok(&repo, &["ls-tree", "-r", "--name-only", "-z", &head])?,
+            Some(head) => git_ok(&repo, &["ls-tree", "-r", "-z", &head])?,
             None => String::new(),
         };
-        let committed: HashSet<&str> = committed.split('\0').collect();
+        // `true`: o commit anota um submódulo, e não o conteúdo de um arquivo com esse nome.
+        let committed: HashMap<&str, bool> = committed.split('\0').filter_map(|entry| entry.split_once('\t')).map(|(kind, name)| (name, kind.starts_with("160000 "))).collect();
         let mut nested = Vec::new();
         let staged = git_ok(&repo, &["ls-files", "--stage", "-z"])?;
         for (kind, name) in staged.split('\0').filter_map(|entry| entry.split_once('\t')) {
             let path = format!("{inside}{name}");
             if self.beyond_link(&path) { continue; }
             let folder = fs::symlink_metadata(self.root.join(&path)).is_ok_and(|meta| meta.is_dir());
-            let new = loose || !committed.contains(name);
+            let new = loose || committed.get(name) != Some(&folder);
             if folder && kind.starts_with("160000 ") { nested.push((path, new)); } else { self.tree.files.insert(path, new); }
         }
         for name in untracked(&repo)? {

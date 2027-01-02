@@ -99,9 +99,11 @@ pub fn supervise(home: &Path, run: &Run) -> io::Result<()> {
         Ok(code) => RunState::Exited { code },
         Err(Stop(reason, detail)) => RunState::Failed { reason, detail },
     };
+    // O fim antes da limpeza: a parte que chegasse entre os dois ficaria no disco.
+    let ended = work.enter(end);
     let _ = fs::remove_file(run.bundle());
     for folder in [run.parts(), run.arrived()] { let _ = hangar_core::fs::remove_tree(&folder); }
-    work.enter(end)?;
+    ended?;
     // Depois do resultado: medir e apagar um `target` demora, e a origem não espera por isso.
     if let Some(Err(error)) = work.used.as_deref().map(copies::note_size) { eprintln!("o tamanho da cópia não foi anotado: {error}"); }
     copies::sweep(home, SystemTime::now());

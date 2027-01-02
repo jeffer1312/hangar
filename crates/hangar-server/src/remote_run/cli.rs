@@ -141,8 +141,9 @@ fn prepare(argv: &[String]) -> Result<(RunRequest, Vec<PathBuf>), String> {
     let tree = if only_files { Some(git::tree(&root).map_err(|error| error.detail)?) } else { None };
     let repos = tree.as_ref().map_or_else(|| vec![root.clone()], |tree| tree.repos.clone());
     // Com submódulo, quem sabe do arquivo pode ser outro repositório: vale a lista do que vai.
+    let listed = |tree: &git::Tree, path: &Path| path.strip_prefix(&root).ok().and_then(Path::to_str).is_some_and(|path| tree.files.contains_key(path));
     let stays_here = |path: &Path| match &tree {
-        Some(tree) => !path.strip_prefix(&root).ok().and_then(Path::to_str).is_some_and(|path| tree.files.contains_key(path)),
+        Some(tree) => !listed(tree, path),
         None => git::ignored(&root, path).unwrap_or(true),
     };
     let cited = |name: &str| repos.iter().any(|repo| git::mentions(repo, name, &["*.rs", "*.toml"]).unwrap_or(true));
@@ -154,7 +155,9 @@ fn prepare(argv: &[String]) -> Result<(RunRequest, Vec<PathBuf>), String> {
     if let Some(stay) = eligible::outside_package(&metadata, &root) { return Err(stay.to_string()); }
     // Sem o `Cargo.lock` daqui, lá o cargo escolheria outras versões das dependências.
     let lock = Path::new(metadata["workspace_root"].as_str().unwrap_or_default()).join("Cargo.lock");
-    if lock.exists() && stays_here(&lock) { return Err("o Cargo.lock é ignorado pelo git e não vai para outra máquina".into()); }
+    // O `cargo metadata` pode tê-lo criado agora, depois da lista.
+    let made_now = || only_files && git::tree(&root).is_ok_and(|tree| listed(&tree, &lock));
+    if lock.exists() && stays_here(&lock) && !made_now() { return Err("o Cargo.lock é ignorado pelo git e não vai para outra máquina".into()); }
     let origin = git::origin_url(&root);
     let by_files = !eligible::reads_git(&repos, &metadata);
     if only_files && !by_files { return Err("o projeto pode ler o próprio repositório, que não vai inteiro para outra máquina".into()); }
