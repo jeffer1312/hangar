@@ -276,7 +276,7 @@ async fn wait_state<T>(st: &AppState, machine: &str, id: &str, ready: impl Fn(Ru
 }
 
 /// Arquivo novo que não sai desta máquina, mesmo fora do `.gitignore`. Código não é segredo por causa da pasta.
-fn secret_file(path: &str) -> bool {
+pub(super) fn secret_file(path: &str) -> bool {
     ![".rs", "example", "sample", "template"].iter().any(|end| path.ends_with(end)) && crate::remote_fs::sensitive_path(Path::new(path))
 }
 

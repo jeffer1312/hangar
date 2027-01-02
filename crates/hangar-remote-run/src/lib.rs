@@ -23,11 +23,14 @@ pub mod paths;
 pub mod protocol;
 pub mod role;
 pub mod runs;
+pub mod sending;
 #[cfg(target_os = "linux")]
 pub mod supervise;
 #[cfg(target_os = "linux")]
 pub mod turn;
 pub mod verdict;
+#[cfg(target_os = "linux")]
+mod written;
 
 /// `~/.hangar/remote-runs`: cópias, trabalhos em andamento, a fila da memória e o histórico.
 pub fn base_dir(home: &Path) -> PathBuf { home.join(".hangar").join("remote-runs") }

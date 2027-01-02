@@ -23,6 +23,9 @@ pub fn select(vars: impl Iterator<Item = (String, String)>) -> Vec<(String, Stri
     chosen
 }
 
+/// Liga o modo automático do `remote-run`. É dele, e não do comando: não viaja, não o segura e sai do ambiente dele.
+pub const AUTO: &str = "HANGAR_REMOTE_RUN_AUTO";
+
 /// O próprio shell muda.
 const SHELL: [&str; 8] = ["PATH", "PWD", "OLDPWD", "SHLVL", "_", "TERM", "COLUMNS", "LINES"];
 /// Mudam o resultado mesmo que o projeto não as cite: quem as lê é o compilador ou uma dependência.
@@ -39,7 +42,7 @@ pub fn left_behind(mine: &[(String, String)], bases: &[Vec<(String, String)>], r
         let name = name.as_str();
         let sent = travels(name) && !with_userinfo(value);
         let known = changes_build(name) || ALWAYS_READ.contains(&name) || ALWAYS_READ_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
-        !sent && !HERE.contains(&name) && !SHELL.contains(&name) && (known || read(name))
+        !sent && name != AUTO && !HERE.contains(&name) && !SHELL.contains(&name) && (known || read(name))
     }).map(|(name, _)| name.clone())
 }
 
@@ -59,7 +62,7 @@ mod tests {
         let bases = [base.clone()];
         let with = |name: &str, value: &str| [base.clone(), vars(&[(name, value)])].concat();
         let read = |name: &str| name != "FNM_DIR";
-        for (name, value) in [("RUST_LOG", "debug"), ("PWD", "/h/app"), ("TZ", "UTC"), ("CARGO_BUILD_JOBS", "2"), ("FNM_DIR", "/h/fnm")] {
+        for (name, value) in [("RUST_LOG", "debug"), ("PWD", "/h/app"), ("TZ", "UTC"), ("CARGO_BUILD_JOBS", "2"), ("FNM_DIR", "/h/fnm"), (AUTO, "1")] {
             assert_eq!(left_behind(&with(name, value), &bases, read), None, "{name}");
         }
         for (name, value) in [("RUN_DB_TESTS", "1"), ("HANGAR_CANO_BIN", "/x"), ("DB", "b"), ("HOME", "/vazia"), ("CARGO_REGISTRY_TOKEN", "x"), ("CARGO_HTTP_PROXY", "http://a:b@p")] {
@@ -73,6 +76,7 @@ mod tests {
         for (name, value) in [("RUSTFLAGS", "--cfg x=\"https://a:b@c\""), ("CARGO_REGISTRIES_X_INDEX", "https://tok@host/index")] {
             assert_eq!(left_behind(&with(name, value), &bases, |_| false).as_deref(), Some(name));
         }
+        assert!(!travels(AUTO));
         // Um script no meio já nasceu com ela; o shell de antes, não.
         let mine = with("RUN_DB_TESTS", "1");
         assert!(left_behind(&mine, &[mine.clone(), base.clone()], read).is_some());

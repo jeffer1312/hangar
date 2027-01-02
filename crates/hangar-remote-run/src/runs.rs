@@ -85,7 +85,7 @@ impl Run {
 
     fn saved_status(&self) -> io::Result<Status> {
         match self.get("status.json") {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None, wrote: None }),
             read => read,
         }
     }
@@ -210,7 +210,7 @@ mod tests {
         }
     }
 
-    fn running() -> Status { Status { state: RunState::Running, copy: "/c".into(), installed: Vec::new(), measured: None } }
+    fn running() -> Status { Status { state: RunState::Running, copy: "/c".into(), installed: Vec::new(), measured: None, wrote: None } }
 
     #[test]
     fn a_dead_supervisor_is_a_failure_and_a_repeated_request_is_the_same_run() {

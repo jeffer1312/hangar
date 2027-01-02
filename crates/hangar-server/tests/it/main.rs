@@ -86,6 +86,7 @@ mod remote_browser {
     mod url_cases;
 }
 mod remote_run;
+mod remote_run_cli;
 mod runtime_boot;
 mod runtime_cano;
 #[cfg(target_os = "linux")]

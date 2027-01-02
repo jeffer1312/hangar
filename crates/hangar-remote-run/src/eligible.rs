@@ -1,4 +1,5 @@
 //! Quais comandos podem rodar em outra máquina. Na dúvida, fica na origem.
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use hangar_machine_move::git;
@@ -125,6 +126,127 @@ pub fn outside_package(metadata: &Value, root: &Path) -> Option<Stay> {
     local_packages(metadata).filter_map(|package| package["manifest_path"].as_str())
         .find(|manifest| !Path::new(manifest).starts_with(root)).map(|manifest| Stay::OutsidePath(manifest.to_owned()))
 }
+
+/// O `cargo metadata` do mesmo projeto que o comando compila, com o cargo rodando em `folder`.
+pub fn metadata_command(argv: &[String], folder: &Path) -> std::process::Command {
+    let own = || argv.iter().take_while(|arg| *arg != "--");
+    let manifest = own().skip_while(|arg| *arg != "--manifest-path").nth(1).map(String::as_str)
+        .or_else(|| own().find_map(|arg| arg.strip_prefix("--manifest-path=")));
+    let mut command = std::process::Command::new("cargo");
+    command.args(toolchain_arg(argv)).args(["metadata", "--format-version", "1"])
+        // Sem elas, o metadata atualizaria o Cargo.lock que o comando exige intacto.
+        .args(own().filter(|arg| matches!(arg.as_str(), "--locked" | "--frozen" | "--offline"))).current_dir(folder).stdin(std::process::Stdio::null());
+    if let Some(manifest) = manifest { command.args(["--manifest-path", manifest]); }
+    command
+}
+
+/// O que o `metadata_command` responde.
+pub fn read_metadata(mut command: std::process::Command) -> std::io::Result<Value> {
+    let out = command.output().map_err(|error| std::io::Error::other(format!("cargo metadata: {error}")))?;
+    if !out.status.success() { return Err(std::io::Error::other("o cargo metadata falhou")); }
+    serde_json::from_slice(&out.stdout).map_err(|error| std::io::Error::other(format!("cargo metadata: {error}")))
+}
+
+/// As pastas em que o cargo compila.
+pub fn build_folders(metadata: &Value) -> Vec<PathBuf> {
+    ["target_directory", "build_directory"].iter().filter_map(|name| metadata[*name].as_str()).map(PathBuf::from).collect()
+}
+
+/// Os executáveis do projeto que o comando refaria aqui: só o teste de integração os compila. Sem conferir se existem.
+pub fn programs(metadata: &Value, argv: &[String]) -> Vec<PathBuf> {
+    let args: Vec<&str> = argv.iter().map(String::as_str).take_while(|arg| *arg != "--").collect();
+    let has = |names: &[&str]| args.iter().any(|arg| names.contains(&arg.split('=').next().unwrap_or_default()));
+    let without = ["--lib", "--doc", "--bin", "--bins", "--example", "--examples", "--bench", "--benches"];
+    let tests = matches!(&*label(argv), "cargo test" | "cargo nextest") && (has(&["--test", "--tests", "--all-targets"]) || !has(&without));
+    let Some(target) = metadata["target_directory"].as_str().filter(|_| tests) else { return Vec::new() };
+    let profile = option_values(&args, "--profile", "").into_iter().chain(option_values(&args, "--cargo-profile", "")).last();
+    let profile = match profile {
+        _ if has(&["-r", "--release"]) => "release",
+        None | Some("dev" | "test") => "debug",
+        Some("bench") => "release",
+        Some(other) => other,
+    };
+    let folder = Path::new(target).join(option_values(&args, "--target", "").first().copied().unwrap_or_default()).join(profile);
+    let (packages, whole, root) = (option_values(&args, "--package", "-p"), has(&["--workspace", "--all"]), metadata["resolve"]["root"].as_str());
+    let excluded = option_values(&args, "--exclude", "");
+    let among = |names: &[&str], package: &Value| names.iter().any(|name| package["name"].as_str() == name.split('@').next());
+    let asked = |package: &Value| match packages.is_empty() {
+        true => (whole || root.is_none() || package["id"].as_str() == root) && !among(&excluded, package),
+        false => among(&packages, package),
+    };
+    let of_kind = |package: &Value, kind: &str| -> Vec<String> {
+        package["targets"].as_array().into_iter().flatten().filter(|target| target["kind"].as_array().is_some_and(|kinds| kinds.iter().any(|known| known == kind)))
+            .filter_map(|target| target["name"].as_str()).map(str::to_owned).collect()
+    };
+    local_packages(metadata).filter(|&package| asked(package) && !of_kind(package, "test").is_empty())
+        .flat_map(|package| of_kind(package, "bin")).map(|name| folder.join(name)).collect()
+}
+
+/// Os valores de uma opção, separados, com `=` ou colados na forma curta. `short` vazio: ela não tem.
+fn option_values<'a>(args: &[&'a str], long: &str, short: &str) -> Vec<&'a str> {
+    args.iter().enumerate().filter_map(|(at, arg)| {
+        let arg: &'a str = arg;
+        if arg == long || (arg == short && !short.is_empty()) { return args.get(at + 1).copied(); }
+        arg.strip_prefix(long).and_then(|rest| rest.strip_prefix('=')).or_else(|| arg.strip_prefix(short).filter(|_| !short.is_empty()))
+    }).collect()
+}
+
+/// O código cita um arquivo que existe aqui e não vai: um que o git ignora ou um de `left`, relativo ao primeiro de `repos`. Sem
+/// ele, o teste poderia passar lá sem testar nada.
+pub fn cites_what_stays(repos: &[PathBuf], left: &[String], metadata: &Value) -> Result<bool, git::GitError> {
+    /// Um programa refaz a pasta inteira, e nenhum teste depende do que já estava nela.
+    const REMADE: [&str; 3] = ["node_modules", "target", "__pycache__"];
+    let builds = build_folders(metadata);
+    let packages: Vec<&Path> = local_packages(metadata).filter_map(|package| Path::new(package["manifest_path"].as_str()?).parent()).collect();
+    let remade = |folder: &Path| builds.iter().any(|build| build == folder) || folder.file_name().is_some_and(|name| REMADE.iter().any(|known| name == *known))
+        || folder.join("CACHEDIR.TAG").exists();
+    let mut stays: Vec<(&PathBuf, String)> = repos.iter().take(1).flat_map(|root| left.iter().map(move |path| (root, path.clone()))).collect();
+    let mut sent = std::collections::HashSet::new();
+    for repo in repos {
+        sent.extend(git::listed(repo)?.iter().filter_map(|path| path.rsplit('/').next()).map(str::to_owned));
+        // Registro só se escreve.
+        stays.extend(git::all_ignored(repo)?.into_iter().filter(|path| !path.ends_with(".log")
+            && !repo.join(path).ancestors().take_while(|folder| folder != repo).any(remade)).map(|path| (repo, path)));
+    }
+    // O que procurar em cada pacote; sem pacote, no projeto todo.
+    let mut wanted: BTreeMap<Option<&Path>, BTreeSet<String>> = BTreeMap::new();
+    for (repo, path) in &stays {
+        let whole = path.trim_end_matches('/');
+        let (above, name) = whole.rsplit_once('/').unwrap_or(("", whole));
+        let up = above.rsplit('/').next().unwrap_or_default();
+        let under = |name: &str| if up.is_empty() { name.to_owned() } else { format!("{up}/{name}") };
+        let here = repo.join(whole);
+        let package = packages.iter().copied().filter(|folder| here != *folder && here.starts_with(folder)).max_by_key(|folder| folder.components().count());
+        // Uma pasta, ou um nome que outro arquivo do projeto também tem, só se reconhece com a pasta de cima. O pacote, que roda
+        // na pasta dele, chama o que é seu sem ela.
+        let mut names = if path.ends_with('/') {
+            vec![(None, under(name)), (package, if package.is_some() { name.to_owned() } else { under(name) })]
+        } else if sent.contains(name) {
+            let own = package.and_then(|package| here.strip_prefix(package).ok()?.to_str());
+            vec![(None, under(name)), (package, own.map_or_else(|| under(name), str::to_owned))]
+        } else { vec![(None, name.to_owned())] };
+        // Quem lê configuração completa a extensão sozinho.
+        if let Some((stem, "json" | "toml" | "yaml" | "yml")) = name.rsplit_once('.') {
+            if !up.is_empty() { names.push((None, under(stem))); }
+            if up.is_empty() || package == here.parent() { names.push((package, stem.to_owned())); }
+        }
+        for (package, name) in names { wanted.entry(package).or_default().insert(literal(&name)); }
+    }
+    // O pacote lê o `.env` sem que o projeto diga o nome.
+    let by_package = if stays.iter().any(|(_, path)| path.rsplit('/').next().is_some_and(|name| name.starts_with(".env"))) { "|dotenv" } else { "" };
+    for (package, names) in &wanted {
+        // Uma expressão só: o git percorre tudo de novo para cada uma.
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>().join("|");
+        // Antes, também o `:` de `sqlite:dev.db`; depois, o começo das opções de um endereço.
+        let expression = format!("[\"'/:]({names})[\"'/?#]{by_package}");
+        let folders = package.map_or_else(|| repos.to_vec(), |folder| vec![folder.to_owned()]);
+        for folder in folders { if git::matches(&folder, &expression, &["*.rs", "*.toml"])? { return Ok(true); } }
+    }
+    Ok(false)
+}
+
+/// O texto como expressão que só casa com ele.
+fn literal(text: &str) -> String { text.chars().flat_map(|c| r"\.+*?()|[]{}^$".contains(c).then_some('\\').into_iter().chain([c])).collect() }
 
 /// Os pacotes desta máquina, de dentro e de fora do checkout.
 fn local_packages(metadata: &Value) -> impl Iterator<Item = &Value> {
@@ -338,6 +460,96 @@ mod tests {
         put("main.rs", "");
         put("version.py", "from git import Git");
         assert!(reads("serde"));
+    }
+
+    #[test]
+    fn an_ignored_file_that_the_code_names_keeps_the_command_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        let put = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(&root).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        put(".gitignore", ".env\nout\nnode_modules\nlocal\n*.log\n/cache\n");
+        put("README.md", "leia");
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        let metadata = serde_json::json!({"target_directory": root.join("out"), "packages": []});
+        let stays = |left: &[&str]| cites_what_stays(&[root.clone()], &left.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>(), &metadata).unwrap();
+        for path in [".env", "out/debug/x", "node_modules/a/b.js", "local/data.json", "run.log", "cache/CACHEDIR.TAG"] { put(path, "x"); }
+        // O método com o mesmo nome não é o arquivo.
+        put("a.rs", "Command::new(\"x\")\n    .env(\"A\", \"1\")\n    .arg(\"out/debug\").arg(\"node_modules\").arg(\"run.log\").arg(\"cache/x\");");
+        assert!(!stays(&[]) && !stays(&["certs/site.key"]));
+        for text in ["read(\".env\")", "format!(\"{dir}/.env\")", "dotenvy::dotenv()", "root.join(\"local\").join(name)", "\"../local/data.json\""] {
+            put("b.rs", text);
+            assert!(stays(&[]), "{text}");
+        }
+        put("b.rs", "include_str!(\"site.key\")");
+        assert!(stays(&["certs/site.key"]) && !stays(&["certs/siteXkey"]) && !stays(&[]));
+        // O projeto tem outro `README.md`, e é dele que o código fala.
+        put("b.rs", "include_str!(\"../README.md\")");
+        assert!(!stays(&["notes/README.md"]));
+        put("b.rs", "include_str!(\"../notes/README.md\")");
+        assert!(stays(&["notes/README.md"]));
+    }
+
+    #[test]
+    fn a_package_names_what_is_its_own_without_the_folder_above() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        let put = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(&root).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        put(".gitignore", "testdata\n/crates/api/tests/config.json\n/config/local.toml\n/crates/api/own.yaml\ndev.db\n");
+        put("web/config.json", "{}");
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        for path in ["crates/api/testdata/big.bin", "crates/api/tests/config.json", "config/local.toml", "crates/api/own.yaml", "dev.db"] { put(path, "x"); }
+        let package = |name: &str| serde_json::json!({"source": null, "manifest_path": root.join("crates").join(name).join("Cargo.toml")});
+        let metadata = serde_json::json!({"target_directory": root.join("target"), "packages": [package("api"), package("web")]});
+        for (text, in_api, in_web) in [
+            ("Path::new(\"testdata/big.bin\")", true, false),
+            ("Path::new(\"testdata\")", true, false),
+            ("root.join(\"crates/api/testdata\")", true, true),
+            ("File::open(\"tests/config.json\")", true, true),
+            ("File::open(\"config.json\")", false, false),
+            ("File::with_name(\"own\")", true, false),
+            ("File::with_name(\"config/local\")", true, true),
+            ("File::with_name(\"local\")", false, false),
+            ("connect(\"sqlite:dev.db?mode=rwc\")", true, true),
+            ("connect(\"sqlite:dev.dbx\")", false, false),
+        ] {
+            for (name, wanted) in [("api", in_api), ("web", in_web)] {
+                let path = format!("crates/{name}/src/lib.rs");
+                put(&path, text);
+                assert_eq!(cites_what_stays(&[root.clone()], &[], &metadata).unwrap(), wanted, "{name}: {text}");
+                put(&path, "");
+            }
+        }
+    }
+
+    #[test]
+    fn only_an_integration_test_remakes_the_programs_of_its_package() {
+        let package = |name: &str, kinds: &[&str]| serde_json::json!({"source": null, "id": name, "name": name,
+            "targets": kinds.iter().map(|kind| serde_json::json!({"kind": [kind], "name": format!("{name}-{kind}")})).collect::<Vec<_>>()});
+        let metadata = serde_json::json!({"target_directory": "/t", "packages": [package("a", &["bin", "test"]), package("b", &["bin"]), package("c", &["bin", "test"])]});
+        let of = |text: &str| programs(&metadata, &text.split(' ').map(str::to_owned).collect::<Vec<_>>()).iter().map(|path| path.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(of("cargo test"), ["/t/debug/a-bin", "/t/debug/c-bin"]);
+        assert_eq!(of("cargo test --workspace --exclude a"), ["/t/debug/c-bin"]);
+        for text in ["cargo test -p a", "cargo nextest run --package=a@1.0.0", "cargo t -pa --test it", "cargo test --profile dev -p a -- -p c"] { assert_eq!(of(text), ["/t/debug/a-bin"], "{text}"); }
+        assert_eq!((of("cargo test -p a -r"), of("cargo test -p a --profile=ci --target x")), (vec!["/t/release/a-bin".to_owned()], vec!["/t/x/ci/a-bin".to_owned()]));
+        for text in ["cargo check -p a", "cargo test -p b", "cargo test -p a --lib"] { assert!(of(text).is_empty(), "{text}"); }
     }
 
     #[test]

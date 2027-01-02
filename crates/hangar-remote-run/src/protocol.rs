@@ -73,6 +73,8 @@ pub enum FailReason {
     Busy,
     /// Sem o systemd do usuário, reiniciar o servidor mataria o comando.
     NoScope,
+    /// O comando gravou arquivos do projeto, que não voltam. Quem diz é a origem, e a executora nunca o manda.
+    WroteFiles,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +126,9 @@ pub struct Status {
     /// `None`: não deu para separar a espera.
     #[serde(default)]
     pub measured: Option<Measured>,
+    /// Os primeiros arquivos do projeto que o comando verde gravou, mudou ou apagou na cópia. `None`: não se sabe.
+    #[serde(default)]
+    pub wrote: Option<Vec<String>>,
 }
 
 /// O estado e a saída a partir de onde a origem parou.
@@ -215,6 +220,9 @@ pub struct Offer {
     pub empty: bool,
     pub slot: Slot,
     pub free_memory: u64,
+    /// Ela diz o que o comando gravou.
+    #[serde(default)]
+    pub reports_writes: bool,
 }
 
 impl Offer {
@@ -266,13 +274,15 @@ mod tests {
     #[test]
     fn state_and_output_survive_the_trip() {
         let measured = Some(Measured { copy_wait: 1.5, turn_wait: 0.0, cold: true, empty: true });
-        let status = Status { state: RunState::Exited { code: 101 }, copy: "/c".into(), installed: Vec::new(), measured };
+        let status = Status { state: RunState::Exited { code: 101 }, copy: "/c".into(), installed: Vec::new(), measured, wrote: Some(vec!["a.rs".into()]) };
         let text = serde_json::to_string(&Chunk::new(status.clone(), 7, b"\x01ok\xff")).unwrap();
         let back: Chunk = serde_json::from_str(&text).unwrap();
         assert_eq!((back.raw().unwrap().as_slice(), back.next), (&b"\x01ok\xff"[..], 7));
         assert_eq!(back.status, status);
-        // A máquina com a versão anterior não mede.
+        // A máquina com a versão anterior não mede nem diz o que foi gravado.
         let old: Status = serde_json::from_str(r#"{"state":"running","copy":"/c"}"#).unwrap();
-        assert_eq!((old.state, old.measured), (RunState::Running, None));
+        assert_eq!((old.state, old.measured, old.wrote), (RunState::Running, None, None));
+        let old: Offer = serde_json::from_str(r#"{"refused":null,"warm":true,"slot":{"now":true,"left_secs":0.0},"free_memory":1}"#).unwrap();
+        assert!(!old.reports_writes);
     }
 }

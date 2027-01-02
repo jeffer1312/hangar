@@ -722,6 +722,18 @@ fn effect_hook_runs_before_each_effect_and_its_failure_aborts() {
     assert_eq!(repo_state(&c), before, "a branch não nasce e a ref privada sai");
 }
 
+#[test]
+fn only_what_no_commit_has_is_new_in_the_stage() {
+    isolate();
+    let dir = tempfile::tempdir().unwrap();
+    sh(dir.path(), &["init", "-q"]);
+    configure(dir.path());
+    commit(dir.path(), "a.rs", "um", "um");
+    for (file, content) in [("a.rs", "dois"), (".env.local", "A=1"), ("loose.rs", "")] { write(&dir.path().join(file), content); }
+    sh(dir.path(), &["add", "--", "a.rs", ".env.local"]);
+    assert_eq!(git::staged_new(dir.path()).unwrap(), [".env.local"]);
+}
+
 fn import_with(b: &Path, export: &Export, dest: &Path, hook: git::OnEffect) -> Result<git::Imported, git::GitError> {
     git::import(b, &export.bundle, &export.manifest, dest, hook)
 }
