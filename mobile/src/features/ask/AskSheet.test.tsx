@@ -43,7 +43,7 @@ vi.mock('expo-router', () => ({
   useRouter: () => ({ canGoBack: () => true, ...mocks }),
 }));
 vi.mock('react-native-keyboard-controller', () => ({
-  KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
+  KeyboardAwareScrollView: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
 }));
 vi.mock('react-native', async (original) => {
   const actual = await original<typeof import('react-native')>();
@@ -54,11 +54,11 @@ vi.mock('react-native', async (original) => {
       if (props.accessibilityViewIsModal) focusNavigation.escape = props.onAccessibilityEscape;
       return React.createElement(actual.View, props);
     },
-    TextInput: ({ secureTextEntry, value, onChangeText }: {
-      secureTextEntry?: boolean; value: string; onChangeText: (value: string) => void;
-    }) => React.createElement('input', {
-      type: secureTextEntry ? 'password' : 'text', value,
-      onInput: (event: React.FormEvent<HTMLInputElement>) => onChangeText(event.currentTarget.value),
+    TextInput: ({ multiline, secureTextEntry, value, onChangeText }: {
+      multiline?: boolean; secureTextEntry?: boolean; value: string; onChangeText: (value: string) => void;
+    }) => React.createElement(multiline ? 'textarea' : 'input', {
+      type: multiline ? undefined : secureTextEntry ? 'password' : 'text', value,
+      onInput: (event: React.FormEvent<HTMLInputElement | HTMLTextAreaElement>) => onChangeText(event.currentTarget.value),
     }),
   };
 });
@@ -71,6 +71,7 @@ import AskSheet from '../../../app/s/[server]/[name]/ask';
 import { AskStepper } from './AskStepper';
 import { _resetAskDraftsForTests } from './askDraft';
 import { semEmoji } from '../../ui/semEmoji';
+import { setFieldValue } from '../../tests/dom';
 
 let root: Root;
 let container: HTMLDivElement;
@@ -578,7 +579,7 @@ test('Antigravity segue o contrato do desktop: respeita isOther, omite conversar
     scope: 'srv/sess', payload: { ...agyBase, interaction_id: 'agy-4', questions: [{ ...agyBase.questions[0], options: [] }] },
     onSubmit,
   })));
-  expect(container.querySelector('input')).not.toBeNull();
+  expect(container.querySelector('textarea')).not.toBeNull();
 });
 
 test('OpenCode: texto livre com isOther também na múltipla escolha, sem "Conversar sobre isso"', async () => {
@@ -628,12 +629,24 @@ test('a resposta livre em digitação volta com a folha reaberta', async () => {
   await reopen();
   await click(semEmoji(m.askq_digitar_resposta()));
   await act(async () => {
-    const input = container.querySelector('input')!;
+    const input = container.querySelector('textarea')!;
     input.value = 'Roxo';
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await reopen();
-  expect(container.querySelector('input')?.value).toBe('Roxo');
+  expect(container.querySelector('textarea')?.value).toBe('Roxo');
+});
+
+test('texto colado com quebra de linha segue numa linha só', async () => {
+  const onSubmit = vi.fn(async () => {});
+  await act(async () => root.render(React.createElement(AskStepper, {
+    scope: 'srv/sess', payload: { interaction_id: 'paste-1', questions: [{ id: 'q1', header: '', question: 'Cor?', multiSelect: false, options: [] }] }, onSubmit,
+  })));
+  await click(semEmoji(m.askq_digitar_resposta()));
+  await act(async () => setFieldValue(container.querySelector('textarea')!, 'Azul\n  e verde'));
+  await click(m.comum_confirmar());
+  await click(m.lista_enviar());
+  expect(onSubmit).toHaveBeenCalledWith([expect.objectContaining({ kind: 'text', value: 'Azul e verde' })], expect.anything());
 });
 
 test('o rascunho só sai quando a resposta foi entregue', async () => {
