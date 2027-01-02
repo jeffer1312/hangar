@@ -534,6 +534,10 @@ pub fn parse_agent_claude(f: &Path, tail: usize) -> Option<Map<String, Value>> {
     if let Some(description) = meta.as_ref().and_then(|m| m.get("description")).and_then(Value::as_str) {
         m.insert("description".into(), json!(description));
     }
+    // Lançado por outro subagente: a conversa do pai nunca traz a chamada dele.
+    if let Some(parent) = meta.as_ref().and_then(|m| m.get("parentAgentId")).and_then(Value::as_str) {
+        m.insert("parentAgentId".into(), json!(parent));
+    }
     // Só a falha: quem diz que terminou é o tool_result no transcript do pai.
     m.insert("failed".into(), Value::Bool(failed));
     // Interrompido não manda aviso ao pai: sem isto o agente ficaria "rodando" para sempre.

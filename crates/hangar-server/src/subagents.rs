@@ -820,6 +820,8 @@ mod tests {
         assert_eq!(a["tools"], json!([{"name": "Bash", "count": 2}, {"name": "Read", "count": 1}]));
         assert_eq!(a["recent"][1], json!({"name": "Read", "target": "/a"}));
         assert_eq!((a["startedAt"].clone(), a["updatedAt"].clone()), (json!("2026-10-13T10:00:00Z"), json!("2026-10-13T10:00:05Z")));
+        std::fs::write(dir.path().join("c/subagents/agent-a1.meta.json"), r#"{"agentType":"Explore","parentAgentId":"a0"}"#).unwrap();
+        assert_eq!(list_subagents("claude", &own)[0]["parentAgentId"], json!("a0"));
         let d = get_subagent("claude", &own, "a1", 200).unwrap();
         assert_eq!(d["events"].as_array().unwrap().len(), 5, "{:?}", d["events"]);
         assert!(get_subagent("claude", &own, "../x", 0).is_none() && get_subagent("claude", &own, "nada", 0).is_none());
