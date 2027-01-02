@@ -51,12 +51,12 @@ pub fn command_key(request: &RunRequest, tool: Tool) -> String {
         let part = match name {
             "-p" | "--package" => "-p",
             "-F" | "--features" => "--features",
-            "--exclude" | "--manifest-path" | "--test" => name,
+            "--exclude" | "--manifest-path" | "--test" | "--bin" | "--example" | "--bench" | "--target" => name,
             "--profile" | "--cargo-profile" => "--profile",
             "-r" | "--release" => { parts.insert(("--profile", "release")); continue; }
             "--workspace" | "--all" => { parts.insert(("--workspace", "")); continue; }
             // Mudam o que se compila do pacote.
-            "--lib" | "--tests" | "--all-targets" | "--all-features" | "--no-default-features" => { parts.insert((name, "")); continue; }
+            "--lib" | "--bins" | "--examples" | "--benches" | "--tests" | "--all-targets" | "--all-features" | "--no-default-features" => { parts.insert((name, "")); continue; }
             _ => {
                 if let Some(package) = arg.strip_prefix("-p") { parts.insert(("-p", package)); }
                 if let Some(features) = arg.strip_prefix("-F") { parts.insert(("--features", features)); }
@@ -134,7 +134,8 @@ mod tests {
             assert_eq!(key(same, "crates"), base, "{same}");
         }
         for other in ["cargo check -p a", "cargo test -p b", "cargo test -p a -p b", "cargo test", "cargo test -p a --release", "cargo test -p a --manifest-path x/Cargo.toml",
-            "cargo test -p a --lib", "cargo test -p a --test it", "cargo test -p a --features x", "cargo test -p a --all-features"] {
+            "cargo test -p a --lib", "cargo test -p a --test it", "cargo test -p a --features x", "cargo test -p a --all-features",
+            "cargo test -p a --bins", "cargo test -p a --bin x", "cargo test -p a --example x", "cargo test -p a --bench x", "cargo test -p a --target x"] {
             assert_ne!(key(other, "crates"), base, "{other}");
         }
         assert_ne!(key("cargo test", "a"), key("cargo test", "b"));
