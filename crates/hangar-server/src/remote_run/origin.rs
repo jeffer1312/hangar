@@ -1,7 +1,7 @@
 //! A máquina que pede: o comando fala com o servidor daqui, que conhece as outras, monta o pacote e repassa a saída.
 //! Nada fica em memória: reiniciar este servidor só atrasa a próxima leitura.
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,16 +9,19 @@ use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use futures_util::future::join_all;
+use hangar_machine_move::archive::{self, Packed};
 use hangar_machine_move::git;
 use hangar_machine_move::incoming::blocking;
+use hangar_machine_move::intake::{MAX_WHOLE_BYTES, PART_BYTES};
 use hangar_machine_move::outgoing::Remote;
-use hangar_remote_run::protocol::{Answer, Chunk, MAX_PACKAGE_BYTES, Outgoing, Package, RunRequest, RunState};
+use hangar_remote_run::manifest::{self, Content, Files, Seen, Snapshot};
+use hangar_remote_run::protocol::{Answer, Chunk, MAX_PACKAGE_BYTES, Offer, Outgoing, Package, Refused, RunRequest, RunState};
 use hangar_remote_run::{EXECUTOR_PATIENCE, ORIGIN_PATIENCE, uptime};
 use serde_json::{Value, json};
 
 use super::{body, io};
 use crate::groups::peers::PeerError;
-use crate::machine_move::{outgoing::send_again, reply, ssh};
+use crate::machine_move::{outgoing::{send_again, send_parts}, reply, ssh};
 use crate::mcp::{identity, shared_guard};
 use crate::routes::{AppState, owner_gate};
 use crate::session_open::OpenError;
@@ -26,6 +29,7 @@ use crate::session_open::OpenError;
 /// Sem contato por este tempo durante o envio, a origem desiste; com o prazo em que o comando morre lá, dá `ORIGIN_PATIENCE`.
 const SEND_PATIENCE: f64 = ORIGIN_PATIENCE - EXECUTOR_PATIENCE;
 const RETRY: Duration = Duration::from_secs(2);
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
 /// Quanto cada máquina tem para dizer se roda o comando: ele está parado esperando.
 const OFFER_WAIT: Duration = Duration::from_secs(3);
 
@@ -41,6 +45,11 @@ fn refused(machine: &str, error: PeerError) -> OpenError {
         PeerError::Unknown => OpenError::new(404, "remote_run_unknown_machine", format!("{machine} não está entre as suas máquinas")),
         other => OpenError::new(502, "remote_run_unreachable", other.text(machine)),
     }
+}
+
+/// A máquina só conhece o pacote do git: ela recusa por inválido o pedido sem `origin`, que aqui já passou pela conferência.
+fn only_takes_git(request: &RunRequest, error: &PeerError) -> bool {
+    request.origin.is_empty() && matches!(error, PeerError::Refused { status: 422, .. })
 }
 
 async fn call(st: &AppState, machine: &str, method: reqwest::Method, path: &str) -> Result<Value, OpenError> {
@@ -65,10 +74,13 @@ async fn ask(st: &Arc<AppState>, request: Request) -> Result<(StatusCode, Value)
     let machines = blocking(move || Ok(peers.enabled_ids())).await?;
     let question = json!(wanted);
     let answers = join_all(machines.into_iter().filter(|machine| *machine != wanted.from).map(|machine| {
-        let question = &question;
+        let (question, wanted) = (&question, &wanted);
         async move {
             let asked = tokio::time::timeout(OFFER_WAIT, st.peers.call(&machine, reqwest::Method::POST, "/api/remote-runs/offer", Some(question))).await;
-            let offer = asked.ok().and_then(Result::ok).flatten().and_then(|offer| serde_json::from_value(offer).ok());
+            let offer = match asked {
+                Ok(Err(error)) if only_takes_git(wanted, &error) => Some(Offer::refusing(Refused::Outdated)),
+                asked => asked.ok().and_then(Result::ok).flatten().and_then(|offer| serde_json::from_value(offer).ok()),
+            };
             Answer { machine, offer }
         }
     })).await;
@@ -87,7 +99,9 @@ async fn begin(st: &Arc<AppState>, request: Request) -> Result<(StatusCode, Valu
     wanted.request.from = st.current_server_id();
     if !wanted.request.valid() { return Err(OpenError::new(422, "remote_run_invalid", "este comando não roda em outra máquina")); }
     st.peers.call_opening(&wanted.machine, reqwest::Method::POST, "/api/remote-runs", Some(&json!(wanted.request))).await
-        .map_err(|error| refused(&wanted.machine, error))?;
+        .map_err(|error| if only_takes_git(&wanted.request, &error) {
+            OpenError::new(409, "remote_run_outdated", format!("{} {}", wanted.machine, Refused::Outdated))
+        } else { refused(&wanted.machine, error) })?;
     deliver(st, &wanted).await.map(|left| (StatusCode::CREATED, json!({ "left": left })))
 }
 
@@ -108,17 +122,30 @@ async fn unseen(st: &Arc<AppState>, headers: &axum::http::HeaderMap) -> Result<(
 async fn deliver(st: &Arc<AppState>, wanted: &Outgoing) -> Result<Vec<String>, OpenError> {
     let (machine, id) = (wanted.machine.as_str(), wanted.request.id.clone());
     // O trabalho já acabou lá: quem pediu lê o motivo na saída, como o de qualquer outro.
-    let have = match copy_ready(st, machine, &id).await {
+    let ready = wait_state(st, machine, &id, |state| match state {
+        RunState::AwaitingPackage { have } => Some(Some(have)),
+        RunState::AwaitingList => Some(None),
+        _ => None,
+    }).await;
+    let have = match ready {
         Ok(Some(have)) => have,
         Ok(None) => return Ok(Vec::new()),
         Err(error) => { let _ = call(st, machine, reqwest::Method::POST, &there(&id, "cancel")).await; return Err(error); }
     };
     let sent = tokio::select! {
-        sent = send(st, wanted, have) => sent,
+        sent = async { match have { Some(have) => send(st, wanted, have).await, None => send_files(st, wanted).await } } => sent,
         () = keep_alive(st, machine, &id) => Err(OpenError::new(502, "remote_run_unreachable", format!("{machine} parou de responder durante o envio"))),
     };
-    if sent.is_err() { stop_there(st, machine, &id).await; }
+    if sent.is_ok() { return sent; }
+    // Ele acabou no meio do envio, e a recusa do que chegou depois não diz por quê.
+    if over(st, machine, &id).await { return Ok(Vec::new()); }
+    stop_there(st, machine, &id).await;
     sent
+}
+
+async fn over(st: &AppState, machine: &str, id: &str) -> bool {
+    let answer = call(st, machine, reqwest::Method::GET, &there(id, "output?from=0")).await.ok();
+    answer.and_then(|answer| serde_json::from_value::<Chunk>(answer).ok()).is_some_and(|chunk| chunk.status.state.finished())
 }
 
 /// O pacote pode ter chegado e o comando ter começado: só devolve com o cancelamento respondido ou com o prazo em que ele
@@ -155,25 +182,89 @@ async fn send(st: &Arc<AppState>, wanted: &Outgoing, have: Vec<String>) -> Resul
     }).await;
     let (bundle, package, left) = packed?;
     let path = format!("{}?package={}", there(&id, "package"), package.to_param().map_err(|error| io(error.into()))?);
-    send_again(&ssh::sender(st, machine).await, machine, reqwest::Method::PUT, &path, &bundle, "application/octet-stream").await.map(|()| left).map_err(|error| match error {
-        Remote::Refused { status, detail, .. } => OpenError::new(status, "remote_run_refused", format!("{machine}: {detail}")),
-        Remote::Unreachable(text) => OpenError::new(502, "remote_run_unreachable", text),
-    })
+    send_again(&ssh::sender(st, machine).await, machine, reqwest::Method::PUT, &path, &bundle, "application/octet-stream").await.map(|()| left).map_err(|error| unsent(machine, error))
 }
 
-/// Espera a cópia de lá e devolve os commits que ela tem. `None`: o trabalho acabou antes disso.
-async fn copy_ready(st: &AppState, machine: &str, id: &str) -> Result<Option<Vec<String>>, OpenError> {
+fn unsent(machine: &str, error: Remote) -> OpenError {
+    match error {
+        Remote::Refused { status, detail, .. } => OpenError::new(status, "remote_run_refused", format!("{machine}: {detail}")),
+        Remote::Unreachable(text) => OpenError::new(502, "remote_run_unreachable", text),
+    }
+}
+
+/// O código por lista de arquivos: vai a lista, a máquina diz o que falta, e só isso viaja.
+async fn send_files(st: &Arc<AppState>, wanted: &Outgoing) -> Result<Vec<String>, OpenError> {
+    let (machine, id) = (wanted.machine.as_str(), wanted.request.id.as_str());
+    let (home, root) = (st.accounts.env.home.clone(), PathBuf::from(&wanted.request.checkout));
+    let (Snapshot { files, left }, list) = blocking({
+        let (home, root) = (home.clone(), root.clone());
+        move || listed(&home, &root)
+    }).await?;
+    let peers = ssh::sender(st, machine).await;
+    let path = format!("{}?sha256={}", there(id, "list"), hangar_core::ids::sha256_hex(&list));
+    send_again(&peers, machine, reqwest::Method::PUT, &path, &list, "application/json").await.map_err(|error| unsent(machine, error))?;
+    // Nada a mandar: ela já segue para a fila.
+    let missing = wait_state(st, machine, id, |state| match state {
+        RunState::AwaitingFiles { missing } => Some(missing),
+        RunState::Waiting | RunState::Running => Some(Vec::new()),
+        _ => None,
+    }).await?.unwrap_or_default();
+    if missing.is_empty() { return Ok(left); }
+    let folder = Folder(hangar_remote_run::base_dir(&home).join("outgoing").join(id));
+    let (folder, packed) = blocking(move || pack_files(&root, &folder.0, &files, &missing).map(|packed| (folder, packed))).await?;
+    send_parts(&peers, machine, &there(id, "files"), &folder.tar(), &packed, PART_BYTES, |_| ()).await.map_err(|error| unsent(machine, error))?;
+    Ok(left)
+}
+
+/// A pasta de um envio sai do disco com ele, mesmo interrompido.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn tar(&self) -> PathBuf { tar_in(&self.0) }
+}
+
+impl Drop for Folder { fn drop(&mut self) { let _ = hangar_core::fs::remove_tree(&self.0); } }
+
+fn tar_in(folder: &Path) -> PathBuf { folder.join("files.tar.zst") }
+
+/// O que o checkout tem agora, e a lista como viaja.
+fn listed(home: &Path, root: &Path) -> Result<(Snapshot, Vec<u8>), OpenError> {
+    let now = std::time::SystemTime::now();
+    let note = manifest::seen_path(home, root);
+    let mut seen = Seen::load(&note);
+    let snapshot = manifest::snapshot(root, &mut seen, now, secret_file).map_err(failed)?;
+    // Sem eles, a próxima vez só relê tudo.
+    if let Err(error) = seen.save(&note) { tracing::warn!(%error, "os resumos dos arquivos do projeto não foram guardados"); }
+    hangar_remote_run::sweep_origin(home, now);
+    let list = serde_json::to_vec(&snapshot.files).map_err(|error| io(error.into()))?;
+    if list.len() as u64 > PART_BYTES { return Err(OpenError::new(409, "remote_run_files", "a lista de arquivos do projeto é grande demais")); }
+    Ok((snapshot, list))
+}
+
+fn pack_files(root: &Path, folder: &Path, files: &Files, missing: &[u32]) -> Result<Packed, OpenError> {
+    hangar_remote_run::private_dir(folder).map_err(io)?;
+    // O destino de um link já foi na lista.
+    let wanted: Vec<(String, PathBuf)> = manifest::at(files, missing).into_iter().filter(|(_, _, content)| !matches!(content, Content::Link(_)))
+        .map(|(at, path, _)| (at.to_string(), root.join(path))).collect();
+    let bytes: u64 = wanted.iter().filter_map(|(_, path)| std::fs::symlink_metadata(path).ok()).map(|meta| meta.len()).sum();
+    if bytes > MAX_WHOLE_BYTES { return Err(OpenError::new(409, "remote_run_too_big", "o código passa do que a outra máquina recebe")); }
+    let entries: Vec<(&str, &Path)> = wanted.iter().map(|(name, path)| (name.as_str(), path.as_path())).collect();
+    archive::pack_compressed(&tar_in(folder), &entries).map_err(|error| OpenError::new(409, "remote_run_files", format!("o código não foi lido para o envio: {error}")))
+}
+
+/// Espera o trabalho chegar a um estado que `ready` reconheça. `None`: ele acabou antes disso.
+async fn wait_state<T>(st: &AppState, machine: &str, id: &str, ready: impl Fn(RunState) -> Option<T>) -> Result<Option<T>, OpenError> {
     let mut heard = std::time::Instant::now();
     loop {
         match call(st, machine, reqwest::Method::GET, &there(id, "output?from=0")).await {
             Ok(answer) => {
                 heard = std::time::Instant::now();
                 let chunk: Chunk = serde_json::from_value(answer).map_err(|error| io(error.into()))?;
-                match chunk.status.state {
-                    RunState::AwaitingPackage { have } => return Ok(Some(have)),
-                    state if state.finished() => return Ok(None),
-                    _ => {}
-                }
+                let (finished, awaits) = (chunk.status.state.finished(), chunk.status.state.awaits());
+                if finished { return Ok(None); }
+                if let Some(found) = ready(chunk.status.state) { return Ok(Some(found)); }
+                // Ela ainda não viu o que chegou, e responde a este estado na hora.
+                if awaits { tokio::time::sleep(LOOK_AGAIN).await; }
             }
             // Falha de rede curta não desperdiça a cópia que já está sendo feita.
             Err(error) if error.status == 502 && heard.elapsed().as_secs_f64() < EXECUTOR_PATIENCE => {
@@ -189,17 +280,11 @@ fn secret_file(path: &str) -> bool {
     ![".rs", "example", "sample", "template"].iter().any(|end| path.ends_with(end)) && crate::remote_fs::sensitive_path(Path::new(path))
 }
 
-/// A leitura do git troca `\r` por quebra de linha e o que não é texto por `U+FFFD`: o nome lido não é o do arquivo, e a
-/// exclusão por ele não pegaria.
-fn readable(paths: &[String]) -> Result<(), OpenError> {
-    match paths.iter().find(|path| path.contains(['\n', '\u{FFFD}'])) {
-        Some(path) => Err(OpenError::new(409, "remote_run_name", format!("o nome de um arquivo novo não é texto comum: {path:?}"))),
-        None => Ok(()),
-    }
-}
+fn failed(error: git::GitError) -> OpenError { OpenError::new(409, error.code, error.detail) }
+
+fn readable(paths: &[String]) -> Result<(), OpenError> { paths.iter().try_for_each(|path| manifest::exact_name(path)).map_err(failed) }
 
 fn pack(root: &Path, id: &str, folder: &Path, have: &[String]) -> Result<(Vec<u8>, Package, Vec<String>), OpenError> {
-    let failed = |error: git::GitError| OpenError::new(409, error.code, error.detail);
     hangar_remote_run::private_dir(folder).map_err(io)?;
     let mut leave = git::untracked(root).map_err(failed)?;
     readable(&leave)?;
@@ -234,7 +319,32 @@ async fn relay(st: &AppState, machine: &str, id: &str, method: reqwest::Method, 
 
 #[cfg(test)]
 mod tests {
-    use super::{readable, secret_file};
+    use super::*;
+
+    #[test]
+    fn a_machine_that_only_takes_the_git_package_is_told_apart() {
+        let request = |origin: &str| RunRequest {
+            id: "a".repeat(32), from: "nb".into(), origin: origin.into(), checkout: "/h/b".into(), argv: vec!["cargo".into(), "test".into()],
+            cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None, project: Some("/h/b".into()),
+        };
+        let error = |status: u16| PeerError::Refused { status, detail: json!({"code": "remote_run_invalid"}) };
+        assert!(only_takes_git(&request(""), &error(422)));
+        assert!(!only_takes_git(&request("https://example.com/a/b"), &error(422)) && !only_takes_git(&request(""), &error(409)));
+    }
+
+    #[test]
+    fn what_was_packed_leaves_the_disk_with_the_sending() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "a").unwrap();
+        let file = Content::File(hangar_core::ids::sha256_hex(b"a"));
+        let files = Files::from([("a.rs".into(), file.clone()), ("gone.rs".into(), file), ("link".into(), Content::Link("a.rs".into()))]);
+        let folder = Folder(dir.path().join("out"));
+        let packed = pack_files(dir.path(), &folder.0, &files, &[0, 2]).unwrap();
+        assert_eq!(std::fs::metadata(folder.tar()).unwrap().len(), packed.bytes);
+        assert_eq!(pack_files(dir.path(), &folder.0, &files, &[1]).unwrap_err().code, Some("remote_run_files"));
+        drop(folder);
+        assert!(!dir.path().join("out").exists());
+    }
 
     #[test]
     fn a_new_file_whose_name_is_not_read_exactly_stops_the_package() {

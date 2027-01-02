@@ -152,7 +152,7 @@ pub struct Place {
     state: Mutex<State>,
 }
 
-struct State { ticket: Ticket, large: bool, turn: Option<File> }
+struct State { ticket: Ticket, large: bool, turn: Option<crate::Lock> }
 
 impl Place {
     /// Entra na fila. `takes`: quanto ele costuma levar. `holds`: o supervisor segura a vez, e não o script. `now`: segundos
@@ -374,12 +374,12 @@ mod tests {
     }
 
     /// Um trabalho com o supervisor vivo enquanto o arquivo existir.
-    fn supervised(home: &Path, id: char) -> File {
+    fn supervised(home: &Path, id: char) -> crate::Lock {
         let request = RunRequest {
             id: id.to_string().repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None,
+            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None, project: None,
         };
-        let run = Run::create(home, &Order { request, source: "/h/b".into() }).unwrap().unwrap();
+        let run = Run::create(home, &Order { request, source: Some("/h/b".into()) }).unwrap().unwrap();
         run.supervise().unwrap().unwrap()
     }
 

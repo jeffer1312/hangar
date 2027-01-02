@@ -1,6 +1,7 @@
 //! Quais comandos podem rodar em outra máquina. Na dúvida, fica na origem.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use hangar_machine_move::git;
 use serde_json::Value;
 
 /// Como o comando chama o cargo.
@@ -111,9 +112,32 @@ pub fn outside_path(argv: &[String], root: &Path) -> Option<Stay> {
 
 /// Pacote local de fora do checkout no `cargo metadata`: lá ele não existe.
 pub fn outside_package(metadata: &Value, root: &Path) -> Option<Stay> {
-    metadata["packages"].as_array()?.iter().filter(|package| package["source"].is_null())
-        .filter_map(|package| package["manifest_path"].as_str())
+    local_packages(metadata).filter_map(|package| package["manifest_path"].as_str())
         .find(|manifest| !Path::new(manifest).starts_with(root)).map(|manifest| Stay::OutsidePath(manifest.to_owned()))
+}
+
+/// Os pacotes desta máquina, de dentro e de fora do checkout.
+fn local_packages(metadata: &Value) -> impl Iterator<Item = &Value> {
+    metadata["packages"].as_array().into_iter().flatten().filter(|package| package["source"].is_null())
+}
+
+/// O projeto pode consultar o `.git`, que não vai na lista de arquivos: sem ele, o comando daria outro resultado sem acusar
+/// erro. Na dúvida, sim.
+pub fn reads_git(repos: &[PathBuf], metadata: &Value) -> bool {
+    /// Gravam no programa o commit ou a versão. Os que têm `git` no nome entram pelo nome.
+    const READERS: [&str; 6] = ["build-data", "build-info", "built", "rustc-tools-util", "shadow-rs", "vergen"];
+    /// O que nenhum programa do projeto executa. Um `package.json` ou `Makefile.toml` tem comandos, e um script se chama de muitos jeitos.
+    const NOT_RUN: [&str; 8] = [":(exclude)*.md", ":(exclude)*.lock", ":(exclude,glob)**/Cargo.toml", ":(exclude,glob)**/.gitignore",
+        ":(exclude,glob)**/.gitattributes", ":(exclude,glob)**/.gitmodules", ":(exclude,glob)**/.github/**/*.yml", ":(exclude,glob)**/.github/**/*.yaml"];
+    let reader = |name: &str| {
+        let name = name.replace('_', "-");
+        READERS.iter().any(|known| name.starts_with(known)) || name.split('-').any(|part| ["git", "gix", "libgit2"].iter().any(|known| part.starts_with(known)))
+    };
+    let cites = |word: &str, files: &[&str]| repos.iter().any(|repo| git::mentions(repo, word, files).unwrap_or(true));
+    // Os exemplos de um `.md` que o código inclui na documentação rodam como teste.
+    let not_run = if cites("md", &["*.rs"]) { &NOT_RUN[1..] } else { &NOT_RUN[..] };
+    local_packages(metadata).filter_map(|package| package["dependencies"].as_array()).flatten().filter_map(|used| used["name"].as_str()).any(reader)
+        || ["git", "Git"].iter().any(|word| cites(word, not_run))
 }
 
 /// A pasta do cargo desta máquina.
@@ -274,6 +298,36 @@ mod tests {
         std::fs::write(&script, "HANGAR_BUILD_SCOPED").unwrap();
         std::fs::write(old.path().join("scripts/cargo-worktree-rustc"), "HANGAR_BUILD_LOCK").unwrap();
         assert!(!follows_caller(&script, old.path()));
+    }
+
+    #[test]
+    fn a_project_that_may_read_its_repository_is_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new("git").arg("-C").arg(dir.path()).args(["init", "-q"]).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        assert!(out.status.success());
+        let put = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let meta = |used: &str| serde_json::json!({"packages": [
+            {"source": null, "dependencies": [{"name": used}]}, {"source": "registry", "dependencies": [{"name": "git2"}]}]});
+        let reads = |used: &str| reads_git(&[dir.path().to_owned()], &meta(used));
+        put("main.rs", "fn main() {}");
+        for path in ["README.md", "docs/a.md", "Cargo.lock", "Cargo.toml", "crates/a/Cargo.toml", ".gitignore", "crates/a/.gitignore", ".gitmodules", ".github/workflows/ci.yml"] { put(path, "git clone"); }
+        assert!(!reads("serde") && !reads("digest"));
+        for name in ["git2", "git-version", "vergen-gitcl", "shadow-rs", "rustc_tools_util"] { assert!(reads(name), "{name}"); }
+        // Quem o chama pode ser qualquer um: basta existir.
+        for path in ["version", "main.rs", "package.json", "crates/a/Makefile.toml", ".github/scripts/version", "ci.yml"] {
+            put(path, "git describe || echo unknown");
+            assert!(reads("serde"), "{path}");
+            put(path, "");
+        }
+        put("main.rs", "#![doc = include_str!(\"../README.md\")]");
+        assert!(reads("serde"), "o exemplo do README roda");
+        put("main.rs", "");
+        put("version.py", "from git import Git");
+        assert!(reads("serde"));
     }
 
     #[test]
