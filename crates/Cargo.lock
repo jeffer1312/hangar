@@ -2815,6 +2815,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-remote-run"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "hangar-core",
+ "hangar-machine-move",
+ "hangar-status",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "hangar-resource-catalog"
 version = "0.1.0"
 dependencies = [
@@ -3139,6 +3154,7 @@ dependencies = [
  "hangar-quota-history",
  "hangar-quota-priority",
  "hangar-registration",
+ "hangar-remote-run",
  "hangar-resource-catalog",
  "hangar-restart-intent",
  "hangar-reviews",

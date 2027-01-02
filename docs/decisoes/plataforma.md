@@ -3,7 +3,6 @@
 Decisões medidas, com data e número. As regras vigentes ficam na seção abaixo (o `AGENTS.md` traz só as
 que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo assunto.
 
-
 ## Regras vigentes
 
 ### Sessões: abrir, listar, estado, escrita e fila
@@ -238,6 +237,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Conversa grande](#conversa-grande-na-mudança-de-máquina-30122026) ·
   [Grupo e arquivos](#grupo-e-arquivos-escolhidos-na-mudança-de-máquina-30122026) ·
   [Envio por SSH](#envio-por-ssh-na-mudança-de-máquina-30122026).
+- **Comando em outra máquina: na dúvida, roda aqui.** `hangar-server remote-run --machine <id> -- cargo …`, regras no crate
+  `hangar-remote-run`, rotas em `remote_run/`. Só `check`, `clippy`, `test` e `nextest run`, Linux para Linux, com a mesma versão do
+  cargo. Verde de lá vale; vermelho e falha de máquina repetem aqui, e nenhuma falha de máquina sai como teste reprovado. Quem roda é um
+  supervisor fora do servidor, e o comando morre com ele. Sem contato, lá encerra em `EXECUTOR_PATIENCE` e aqui recomeça em
+  `ORIGIN_PATIENCE`, que é maior: mude as duas juntas. Pedido sem resposta só se repete aqui cancelado lá ou vencido o prazo. A máquina só
+  ajuda depois que a pessoa escolhe (`role.rs`), e só `sandbox` instala programa; nada é deduzido. Só aceita pedido de máquina cadastrada, sessão vista de fora não manda, e variável ou arquivo novo com cara
+  de senha não viaja. Variável posta para o comando (diferente
+  da que o shell acima recebeu) que não viaja e que o projeto lê o mantém aqui, como a configuração
+  do cargo que muda o resultado e não vai com o código (de fora do checkout ou ignorada pelo git): o teste que depende dela passaria lá
+  sem testar. A executora recusa a dela pelo mesmo critério. [Decisão](#comando-em-outra-máquina-01012027).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
@@ -2070,6 +2079,36 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Comando em outra máquina (01/01/2027)
+
+O dono abre várias tarefas na mesma máquina, e elas esperam umas pelas outras para compilar. Mudar a sessão de máquina não resolve: a
+conversa ocupa pouco, quem pesa é o comando. Aqui só o comando viaja.
+
+- **Medição (notebook, 30 dias, comandos de 30 s ou mais esperados na hora).** 34 h de espera: 22,4 h de cargo, 3,5 h de checagem de tipos,
+  3,4 h de testes JS, 2,4 h de `dotnet` e 1,1 h de pytest. Por isso a primeira fase é só cargo.
+- **Uma cópia por projeto, com o índice igual aos arquivos.** Worktree nova recompilaria tudo. O git só regrava o que mudou de conteúdo, e o
+  cargo decide pela data do arquivo. O pacote parte dos commits que a cópia tem, e não do que o origin publicou.
+- **Cada comando apaga os ignorados da cópia, menos o `target`.** Um arquivo que um teste anterior gerou lá faria passar o que aqui falha.
+  Limite aceito: o `build.rs` que grava código ignorado fora do `OUT_DIR` não roda de novo, e o comando sai vermelho lá e se repete aqui.
+- **As duas máquinas comparam o que está no disco, e não o que o git diz.** Filtro (`filter=`), quebra de linha e `$Id$` são convertidos pela
+  configuração de cada máquina, e o git desfaz a conversão antes de comparar; o arquivo marcado com `assume-unchanged` ele nem olha. Reler
+  9 mil arquivos custa cerca de 0,5 s de cada lado, e recusar caso a caso deixava passar uns e barrava repositório comum.
+  O bit de execução e o destino dos links entram na conta pelo mesmo motivo.
+- **A entrada do comando não viaja.** Arquivo na entrada (`< dados.txt`) faz o comando rodar aqui. Limite aceito: dados vindos por um cano
+  (`gera | cargo test`) não são percebidos, porque o agente costuma abrir os comandos com um cano vazio, e recusar todos desligaria o recurso.
+- **Arquivo com cara de senha se confere no pacote pronto.** O stage pode mudar durante a montagem.
+- **Supervisor em escopo próprio do systemd.** No processo do servidor, uma atualização mataria o comando. Sem o systemd da pessoa a máquina
+  recusa. O escopo do comando é outro, preso ao dele, para o teto de memória não derrubar quem dá a notícia.
+- **Vermelho se repete na origem.** Diferença de máquina (fuso, porta, memória, biblioteca) também sai vermelha, e um falso reprovado faria o
+  agente corrigir o que está certo.
+- **90 s lá e 150 s aqui, no relógio que conta a suspensão.** Com prazos iguais, o mesmo teste rodaria nas duas ao voltar a rede.
+- **O token do dono não diz quem pede.** Ele também está nos aparelhos; por isso a executora confere o nome contra as máquinas cadastradas.
+  O nome vem no pedido, então isso evita engano, e não ataque de quem já tem o token.
+- **A escolha de cada máquina muda à distância.** O celular mostra todas as máquinas e fala com cada uma pelo token do dono, então a rota não
+  exige conexão local. Por isso marcar "só para executar" não basta para instalar pacote: o `sudo` é liberado na própria máquina.
+- **Instalar pacote passa por um programa do root que só instala.** Liberar o `apt-get` no sudo seria liberar tudo, porque ele aceita opção
+  que roda comando. O nome do pacote vem da busca pelo arquivo que faltou, nunca da mensagem do compilador.
 
 ## O personagem da pessoa (01/01/2027)
 
@@ -4520,7 +4559,6 @@ mídia, e deixa o dono editar o texto antes de enviar. Contrato C7 em `docs/api.
 - **Foto e recentes são de terceiro.** Foto só JPEG (os clientes recusam outro formato); nome de documento e
   legenda passam pela marca de invisíveis e nunca vão à tool.
 
-
 ## WhatsApp atualiza sozinho (26/11/2026)
 
 Com o WhatsApp instalado, a release nova do `hangar-whatsapp` chega sem o dono abrir Configurações >
@@ -5332,7 +5370,6 @@ texto, mas o backend a enviaria para o endpoint padrão do LLM.
   navegador.
 
 ## Grupo: o protocolo é do HOOK, a saída é de UMA esteira, e o anti-loop é do backend
-
 
   (`app/pair_texto.py` + `hooks/pair_hook.py` + `api._avisar_saida` + `registry._varrer_pares_mortos`,
   02/09/2026). Os nomes Python abaixo são a origem das regras: desde 20/10/2026 o texto mora em
@@ -7828,7 +7865,6 @@ porque quem o fecha espera a mesma barreira. O diário de falha do runtime leva 
 fora, porque algumas carregam saída do modelo; o ponto do `raise` já diz qual frase foi. O campo
 não se chama `origem` porque o `diag.registrar` grava o dele por cima.
 
-
 ## Escritas do Claude no hangar-server
 
 (07/10/2026, parte 5-0, branch `hangar-server-parte5-claude`, contrato 37.) As rotas de
@@ -8517,7 +8553,6 @@ Python fica com Pi, omp, Kimi e o modo `python`.
   cache; Chromium ausente, fila cheia ou prazo é 503, fora do cache, e o cliente oferece "Tentar de
   novo".
 
-
 ## Abertura de sessão única no Rust
 
 (16/10/2026, pedido do usuário: "independente de onde eu abrir, é uma sessão do Hangar".) Antes,
@@ -8673,7 +8708,6 @@ virando em 3 dias; a regra antiga escolhia B.
   valendo para ele. Convidado da 8766 continua decidido pelo porteiro, sem Origin, como antes.
 - Removidos por ficarem sem chamador: `crates/hangar-server/src/term/origin.rs` e a rota interna
   `POST /internal/term/origin`; contrato interno 74 → 75.
-
 
 ## Feed do condutor no Rust, watchdog compartilhado no Python
 
@@ -12101,7 +12135,6 @@ desenhar as miniaturas.
   no lugar até ele chegar. O app do computador ainda pede o original para a miniatura dele.
 - **Versões misturadas.** Servidor antigo ignora `w` e manda o original; app antigo não manda `w`.
 - **Sem prova ainda.** Memória, rede e tempo não foram medidos num aparelho.
-
 
 ## Comparação em HTML (11/12/2026)
 

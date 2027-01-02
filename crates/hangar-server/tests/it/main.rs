@@ -85,6 +85,7 @@ mod remote_browser {
     mod transport_gaps_cases;
     mod url_cases;
 }
+mod remote_run;
 mod runtime_boot;
 mod runtime_cano;
 #[cfg(target_os = "linux")]

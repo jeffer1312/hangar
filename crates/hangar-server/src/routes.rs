@@ -1344,6 +1344,15 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/sessions/{name}/move/preview", get(crate::machine_move::preview::route))
         .route("/api/machine-moves/{id}", get(crate::machine_move::outgoing::state_route))
         .route("/api/machine-moves/{id}/back", axum::routing::post(crate::machine_move::outgoing::back_route))
+        // Comando de uma sessão em outra máquina do dono: só o dono, nunca na 8766 nem repassada.
+        .route("/api/remote-runs", axum::routing::post(crate::remote_run::executor::start))
+        .route("/api/remote-runs/config", get(crate::remote_run::executor::config).put(crate::remote_run::executor::config))
+        .route("/api/remote-runs/{id}/package", axum::routing::put(crate::remote_run::executor::package))
+        .route("/api/remote-runs/{id}/output", get(crate::remote_run::executor::output))
+        .route("/api/remote-runs/{id}/cancel", axum::routing::post(crate::remote_run::executor::cancel))
+        .route("/api/remote-runs/outgoing", axum::routing::post(crate::remote_run::origin::start))
+        .route("/api/remote-runs/outgoing/{machine}/{id}/output", get(crate::remote_run::origin::output))
+        .route("/api/remote-runs/outgoing/{machine}/{id}/cancel", axum::routing::post(crate::remote_run::origin::cancel))
         // O que já foi visto do tour do nativo: só o dono, nunca repassado (o Python não tem a rota).
         .merge(crate::scheduled_tasks::router())
         .route("/api/tour-progress", axum::routing::get(crate::tour_progress::handle).put(crate::tour_progress::handle))

@@ -99,6 +99,7 @@ members = [
     "hangar-quota-history",
     "hangar-quota-priority",
     "hangar-registration",
+    "hangar-remote-run",
     "hangar-resource-catalog",
     "hangar-restart-intent",
     "hangar-reviews",
@@ -250,6 +251,7 @@ hangar-auto-continue = { path = "hangar-auto-continue" }
 hangar-claude-statusline = { path = "hangar-claude-statusline" }
 hangar-limit-switch = { path = "hangar-limit-switch" }
 hangar-machine-move = { path = "hangar-machine-move" }
+hangar-remote-run = { path = "hangar-remote-run" }
 hangar-ext-channel = { path = "hangar-ext-channel" }
 hangar-themes = { path = "hangar-themes" }
 hangar-pages = { path = "hangar-pages" }
