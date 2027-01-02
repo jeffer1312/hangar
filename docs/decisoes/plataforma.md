@@ -2094,6 +2094,7 @@ conversa ocupa pouco, quem pesa é o comando. Aqui só o comando viaja.
 - **As duas máquinas comparam os bytes no disco, e não o que o git diz.** Filtro (`filter=`), quebra de linha e `$Id$` são convertidos pela
   configuração de cada máquina, e o git desfaz a conversão antes de comparar; o arquivo marcado com `assume-unchanged` ele nem olha. Reler
   9 mil arquivos custa cerca de 0,5 s de cada lado, e recusar caso a caso deixava passar uns e barrava repositório comum.
+  Limite aceito: com `core.fileMode=false`, o bit de execução do disco não entra na comparação.
 - **Arquivo com cara de senha se confere no pacote pronto.** O stage pode mudar durante a montagem.
 - **Supervisor em escopo próprio do systemd.** No processo do servidor, uma atualização mataria o comando. Sem o systemd da pessoa a máquina
   recusa. O escopo do comando é outro, preso ao dele, para o teto de memória não derrubar quem dá a notícia.
