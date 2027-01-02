@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { OutsideAppsView } from '@hangar/core';
+import { disconnectOutsideApp, type OutsideAppsView } from '@hangar/core';
 import { keptGet, keptKey, serverScope } from '../config/keptState';
 import { fakeHangar, MUSE, SERVER } from './fakeHangar.nativeSetup';
-import { readNow, RETRY_MS, watchOutsideApps } from './store';
+import { closeWindow, readNow, RETRY_MS, watchOutsideApps } from './store';
 
 const k = (field: string) => keptKey('outside_apps', serverScope(SERVER), field);
 const view = () => keptGet<OutsideAppsView | null>(k('view'), null);
@@ -106,4 +106,27 @@ it('a espera descartada por uma leitura mais nova continua do que está na tela'
   await pass();
   expect(view()?.rev).toBe(4);
   expect(pending[2].url).toBe('?since=4');
+});
+
+describe('o que não teve resposta', () => {
+  it('fecha a entrada de novo quando quem recusou foi o caminho, e não a máquina', async () => {
+    const hangar = fakeHangar();
+    hangar.writeStatus = 503;
+    const closing = closeWindow(SERVER, 'minha');
+    await pass();
+    hangar.writeStatus = 200;
+    await pass(1_000);
+    await closing;
+    expect(hangar.requests()).toEqual(['DELETE /window/minha', 'DELETE /window/minha']);
+  });
+
+  it('desconectar quem já saiu dá certo, e outra recusa não', async () => {
+    const hangar = fakeHangar();
+    hangar.writeStatus = 404;
+    hangar.writeCode = 'outside_app_unknown';
+    await expect(disconnectOutsideApp(SERVER, 'muse-1')).resolves.toEqual({ ok: true });
+    hangar.writeStatus = 500;
+    hangar.writeCode = '';
+    await expect(disconnectOutsideApp(SERVER, 'muse-1')).rejects.toBeDefined();
+  });
 });

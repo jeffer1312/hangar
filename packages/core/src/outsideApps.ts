@@ -37,7 +37,7 @@ export interface OutsideAppsView {
   /** O arquivo dos apps não se leu: nada se conecta até ele voltar. */
   fault: boolean;
   /** `id`: sorteado por quem a abriu. A de outro id é de outra tela, talvez noutro aparelho. */
-  window: { id: string; kind: string; stage: OutsideWindowStage; expires_at: number; app_id?: string } | null;
+  'window': { id: string; kind: string; stage: OutsideWindowStage; expires_at: number; app_id?: string } | null;
   requests: OutsideRequest[];
   apps: ConnectedApp[];
 }
@@ -64,13 +64,17 @@ export function newOutsideWindow(): string {
     return (slot === 'x' ? digit : (digit & 3) | 8).toString(16);
   });
 }
-/** `window`: o id de `newOutsideWindow`. Fechado, ele não abre mais: o pedido de abrir que chega atrasado é recusado. */
-export const openOutsideWindow = (s: Server, app: OutsideAppKind, window: string) => send(s, 'POST', '/window', { app, id: window });
+/** `mine`: o id de `newOutsideWindow`. Fechado, ele não abre mais: o pedido de abrir que chega atrasado é recusado. */
+export const openOutsideWindow = (s: Server, app: OutsideAppKind, mine: string) => send(s, 'POST', '/window', { app, id: mine });
 /** Só fecha a deste id. Não espera a máquina sair do descanso: a falha que ele conserta pode ter sido a que a pôs lá. */
-export const closeOutsideWindow = (s: Server, window: string): Promise<{ ok: true }> =>
-  apiFetchForServer(s, `${ROOT}/window/${id(window)}`, { method: 'DELETE' }, ANSWER_MS, true);
+export const closeOutsideWindow = (s: Server, mine: string): Promise<{ ok: true }> =>
+  apiFetchForServer(s, `${ROOT}/window/${id(mine)}`, { method: 'DELETE' }, ANSWER_MS, true);
 export const answerOutsideRequest = (s: Server, request: string, decision: 'allow' | 'decline') => send(s, 'POST', `/requests/${id(request)}`, { decision });
-export const disconnectOutsideApp = (s: Server, app: string) => send(s, 'DELETE', `/${id(app)}`);
+/** O que já tinha saído, por outra tela ou numa resposta que se perdeu, conta como desconectado. */
+export const disconnectOutsideApp = (s: Server, app: string) => send(s, 'DELETE', `/${id(app)}`).catch((e: unknown): { ok: true } => {
+  if ((e as { code?: unknown } | null)?.code === 'outside_app_unknown') return { ok: true };
+  throw e;
+});
 export const leaveOutsideNote = (s: Server, app: string, text: string) => send(s, 'POST', `/${id(app)}/notes`, { text });
 export const removeOutsideNote = (s: Server, app: string, note: string) => send(s, 'DELETE', `/${id(app)}/notes/${id(note)}`);
 
@@ -84,11 +88,12 @@ export const outsideAppLink = (app: OutsideAppEntry, address: string): string =>
 /** Onde a ligação está: `steps` até chegar um pedido, `expired` quando a janela `mine` acabou ou outra tomou o lugar. */
 export type OutsidePhase = 'steps' | 'allow' | 'linking' | 'done' | 'declined' | 'expired';
 export function outsidePhase(view: OutsideAppsView, mine: string): OutsidePhase {
-  if (view.window?.id !== mine) return 'expired';
-  if (view.window.stage === 'linked') return 'done';
-  if (view.window.stage === 'linking') return 'linking';
+  const opened = view['window'];
+  if (opened?.id !== mine) return 'expired';
+  if (opened.stage === 'linked') return 'done';
+  if (opened.stage === 'linking') return 'linking';
   if (view.requests.length) return 'allow';
-  return view.window.stage === 'declined' ? 'declined' : 'steps';
+  return opened.stage === 'declined' ? 'declined' : 'steps';
 }
 
 /** Como o app está, ao lado dele no palco. `phase` nula: ainda na escolha. `sent`: a pessoa já copiou ou abriu; `found`: o app já achou este Hangar. */

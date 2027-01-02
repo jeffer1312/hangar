@@ -87,7 +87,11 @@ impl Connector {
         let count = rules::catalog().len();
         let _subscriptions = [
             // Cada leitura redesenha: sem movimento, é ela que faz a tela andar.
-            cx.observe(&page, |_, _, cx| cx.notify()),
+            cx.observe_in(&page, window, |connector, page, window, cx| {
+                // Seguir aqui ligaria o app à máquina que deixou de ser a principal.
+                if page.read(cx).moved && !connector.closed { connector.close(window, cx); }
+                cx.notify();
+            }),
             // Os quadros param com a janela sem foco; na volta é preciso pedir o primeiro.
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             // Quem fecha todos os diálogos de uma vez não avisa nenhum deles.

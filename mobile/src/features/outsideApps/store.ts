@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  closeOutsideWindow, errorClass, freshHistory, isMissingRoute, olderHistory, readOutsideApps, readOutsideHistory, registrarDiag,
+  closeOutsideWindow, errorClass, freshHistory, isMissingRoute, machineUnanswered, olderHistory, readOutsideApps, readOutsideHistory, registrarDiag,
   type ConnectedApp, type MainMachineReads, type OutsideAppsView, type OutsideHistory, type Server,
 } from '@hangar/core';
 import { keptGet, keptSet, serverScope, useKept, useKeptPage } from '../config/keptState';
@@ -70,7 +70,7 @@ export function useOutsideApps(server: Server, live: boolean) {
   return { k, view, failure, refresh, retry };
 }
 
-const unanswered = (e: unknown): boolean => (e as { status?: number } | null)?.status === undefined;
+const unanswered = (e: unknown): boolean => (e as { status?: number } | null)?.status === undefined || machineUnanswered(e);
 
 const CLOSE_AGAIN_MS = [1_000, 3_000, 8_000];
 /** Fecha a entrada sem segurar a tela. Sem resposta, insiste: aberta, ela deixaria alguém entrar sem ninguém olhando. */

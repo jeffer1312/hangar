@@ -1141,7 +1141,7 @@ pub const CLIENT_CODES: &[&str] = &[
     "produtor_falhou", "conexao", "sincronia", "par_attach", "page", "list_base_unknown",
     "http_2xx", "http_3xx", "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410",
     "http_413", "http_422", "http_429", "http_500", "http_501", "http_502", "http_503", "http_504",
-    "js_error", "cancelled", "network", "erro", "server_parked", "server_identity_unconfirmed",
+    "js_error", "cancelled", "network", "erro", "server_parked", "server_identity_unconfirmed", "outside_apps_close_failed", "outside_apps_stray_read_failed",
     "tour_progress_get_failed", "tour_progress_put_failed", "tour_progress_sync_failed",
     "update_arrived_failed", "update_arrived_invalid", "update_arrived_seen_failed", "update_arrived_absent",
     "video_thumb_failed", "video_aspect_failed", "orientation_lock_failed", "subagents_read_failed", "ceiling_refresh_failed", "ceiling_refresh_timeout",
@@ -1167,7 +1167,7 @@ pub const CLIENT_CODES: &[&str] = &[
 pub const FAMILIES: &[&str] = &[
     "acao", "leitura", "activity", "ai_consent", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
     "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "heavy_commands", "integrations", "js",
-    "lista", "login", "machines", "main_machine", "night", "orientation", "page", "push", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
+    "lista", "login", "machines", "main_machine", "night", "orientation", "outside_apps", "page", "push", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
     "tour", "update", "update_all", "voice", "voz", "work_review",
 ];
 

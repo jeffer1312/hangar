@@ -227,6 +227,9 @@ function gatewayDown(error: unknown): boolean {
   return typeof status === 'number' && status >= 502 && status <= 504 && !(typeof code === 'string' && own(CODES, code));
 }
 
+/** Ninguém do outro lado respondeu ao pedido: vale tentar de novo. */
+export const machineUnanswered = (error: unknown): boolean => unproven(error) || gatewayDown(error) || isNoResponse(error);
+
 /** O motivo de um pedido recusado, em frase. */
 export const mainMachineRequestError = (error: unknown): string => reasonOf(error, mainMachineTapText);
 
@@ -235,7 +238,7 @@ function reasonOf(error: unknown, codeText: (code: string) => string = mainMachi
   if (typeof code === 'string' && own(CODES, code)) return codeText(code);
   if (status === 401 || status === 403) return m.main_machine_refused();
   if (isMissingRoute(error)) return m.main_machine_outdated();
-  if (unproven(error) || gatewayDown(error) || isNoResponse(error)) return m.main_machine_err_no_answer();
+  if (machineUnanswered(error)) return m.main_machine_err_no_answer();
   if (error instanceof SyntaxError) return m.mobile_machines_invalid_response();
   // O cliente põe o status na frente da frase do servidor.
   return error instanceof Error && error.message ? error.message.replace(/^\d{3}: /, '') : codeText('');

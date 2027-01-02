@@ -25,6 +25,10 @@ const SETTLE_EVERY: Duration = Duration::from_secs(300);
 #[derive(Default)]
 pub(super) struct MainMachine {
     reads: Reads,
+    /// Cada leitura que chega é uma volta.
+    round: u64,
+    /// As que acabaram de faltar pela primeira vez: uma falta isolada ainda não é máquina desligada.
+    missed: HashSet<String>,
     failed: Vec<MachineFailure>,
     /// A última escolha que este app viu, também em disco: com a principal desligada, quem ainda não a recebeu não sabe dela.
     remembered: Option<Choice>,
@@ -62,6 +66,20 @@ pub(super) struct MainMachine {
 }
 
 impl MainMachine {
+    fn take(&mut self, reads: Reads) {
+        self.round += 1;
+        self.missed = reads.iter().filter(|(id, read)| matches!(read, rules::Read::Offline) && matches!(self.reads.get(*id), Some(rules::Read::Ok(_))))
+            .map(|(id, _)| id.clone()).collect();
+        self.reads = reads;
+    }
+
+    fn host<'a>(&'a self, servers: &'a [ServerEntry]) -> rules::MainHost<'a> {
+        match rules::main_host(servers, &self.reads, self.remembered.as_ref()) {
+            rules::MainHost::Off(entry) if self.missed.contains(&entry.id) => rules::MainHost::Ready(entry),
+            host => host,
+        }
+    }
+
     /// Refaz o que as telas mostram; `true` quando algo mudou.
     fn derive(&mut self, servers: &[ServerEntry]) -> bool {
         self.remembered = rules::choice_to_remember(servers, &self.reads, self.remembered.as_ref());
@@ -192,8 +210,8 @@ impl Hangar {
         // Leitura pedida antes de gravar: a resposta da gravação é mais nova.
         if m.saving { return; }
         match outcome {
-            Some(outcome) => (m.reads, m.failed, m.settled) = (outcome.reads, outcome.failed, Some(Instant::now())),
-            None => m.reads = reads,
+            Some(outcome) => { m.take(outcome.reads); (m.failed, m.settled) = (outcome.failed, Some(Instant::now())); }
+            None => m.take(reads),
         }
         self.refresh_main_machine(cx);
         self.show_main_machine(window, cx);
@@ -267,8 +285,10 @@ impl Hangar {
     // ---- Os apps de fora entram pela principal ----
 
     pub(in crate::app) fn main_machine_host(&self) -> rules::MainHost<'_> {
-        rules::main_host(&self.servers, &self.main_machine.reads, self.main_machine.remembered.as_ref())
+        self.main_machine.host(&self.servers)
     }
+
+    pub(in crate::app) fn main_machine_round(&self) -> u64 { self.main_machine.round }
 
     pub(in crate::app) fn main_machine_count(&self) -> usize { rules::machine_count(&self.servers, &self.main_machine.reads) }
 
@@ -332,7 +352,8 @@ impl Hangar {
         match outcome {
             Some(outcome) if outcome.choice.is_some() => {
                 let m = &mut self.main_machine;
-                (m.reads, m.failed, m.settled) = (outcome.reads, outcome.failed, Some(Instant::now()));
+                m.take(outcome.reads);
+                (m.failed, m.settled) = (outcome.failed, Some(Instant::now()));
                 self.refresh_main_machine(cx);
                 let progress = self.main_machine.progress.clone();
                 if let Some(chooser) = chooser { chooser.update(cx, |chooser, cx| { chooser.progress = progress; cx.notify(); }); }
@@ -1154,5 +1175,21 @@ mod tests {
         let mut state = MainMachine { reads, remembered: Some(kept), ..Default::default() };
         state.derive(&servers);
         assert!(state.progress.is_some() && !rules::gate(&servers, &state.reads, state.remembered.as_ref()).ask);
+    }
+
+    #[test]
+    fn one_missed_answer_does_not_turn_the_main_machine_off() {
+        let servers = preview::servers();
+        let chosen = preview::sent(["done"; 3]);
+        let mut state = MainMachine::default();
+        state.take(chosen.clone());
+        state.derive(&servers);
+        let rules::MainHost::Ready(main) = state.host(&servers) else { panic!("a principal da amostra responde") };
+        let mut missing = chosen;
+        missing.insert(main.id.clone(), rules::Read::Offline);
+        state.take(missing.clone());
+        assert!(matches!(state.host(&servers), rules::MainHost::Ready(_)));
+        state.take(missing);
+        assert!(matches!(state.host(&servers), rules::MainHost::Off(_)));
     }
 }

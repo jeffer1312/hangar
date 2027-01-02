@@ -23,6 +23,8 @@ export function fakeHangar(first: Partial<OutsideAppsView> = {}) {
     readStatus: 200,
     /** O código com que as gravações são recusadas; 200 grava. */
     writeStatus: 200,
+    /** O motivo que vai com `writeStatus`. */
+    writeCode: '',
     /** O que o app fez, da mais nova à mais velha; nulo: um Hangar sem a rota. */
     deeds: [] as OutsideDeed[] | null,
     /** O código com que a lista do que ele fez falha; 200 responde. */
@@ -58,7 +60,7 @@ export function fakeHangar(first: Partial<OutsideAppsView> = {}) {
     hangar.calls.push({ request: `${name === SERVER.id ? '' : `${name} `}${method} ${url.pathname.replace('/api/outside-apps', '') || '/'}${url.search}`, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     if (name !== SERVER.id) return !machine?.apps ? json({}, 404) : json(method === 'GET' ? { ...hangar.view, apps: machine.apps } : { ok: true });
     if (method !== 'GET') {
-      if (hangar.writeStatus !== 200) return json({}, hangar.writeStatus);
+      if (hangar.writeStatus !== 200) return json(hangar.writeCode ? { detail: { code: hangar.writeCode, params: {}, msg: hangar.writeCode } } : {}, hangar.writeStatus);
       const ending = url.pathname.split('/window/')[1];
       if (ending) {
         if (hangar.lostCloses > 0) { hangar.lostCloses -= 1; throw lost(); }

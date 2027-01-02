@@ -58,6 +58,8 @@ pub(super) struct OutsidePage {
     visible: bool,
     /// O palco está aberto: a leitura segue mesmo que a página saia.
     connecting: bool,
+    /// A principal mudou, e outra página tomou o lugar desta: o palco aberto nela sai.
+    moved: bool,
     /// O id da espera que esta tela pediu. Vale desde o envio: o servidor pode ter aberto, e a resposta, se perdido.
     window: Option<String>,
     poll: Option<Task<()>>,
@@ -86,7 +88,7 @@ pub(super) struct OutsidePage {
 impl OutsidePage {
     fn new(api: Option<Api>, runtime: Arc<Runtime>, hangar: WeakEntity<Hangar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut page = Self {
-            api, machine: String::new(), server: String::new(), several: false, runtime, hangar, view: None, unread: false, outdated: false, visible: true, connecting: false, window: None, poll: None, sending: None, pending: None, failed: None,
+            api, machine: String::new(), server: String::new(), several: false, runtime, hangar, view: None, unread: false, outdated: false, visible: true, connecting: false, moved: false, window: None, poll: None, sending: None, pending: None, failed: None,
             selected: None, leaving: None, action_failed: false, drafts: HashMap::new(), histories: HashMap::new(), noting: None, note_failed: None, removing: None,
             copied: None, copied_end: None, opened: Instant::now(),
             // O palco da página para com a janela sem foco; na volta é preciso pedir o primeiro quadro.
@@ -105,6 +107,12 @@ impl OutsidePage {
     pub(super) fn left(&mut self) {
         self.visible = false;
         if !self.connecting { self.poll = None; }
+    }
+
+    fn replaced(&mut self, cx: &mut Context<Self>) {
+        self.moved = true;
+        self.left();
+        cx.notify();
     }
 
     /// Lê agora e fica esperando mudança enquanto alguém olha.
@@ -324,7 +332,7 @@ impl Hangar {
                 };
                 let (runtime, hangar) = (self.runtime.clone(), cx.entity().downgrade());
                 let page = cx.new(|cx| OutsidePage::new(Some(api), runtime, hangar, window, cx));
-                self.outside_apps_page = Some((key, page.clone()));
+                if let Some((_, old)) = self.outside_apps_page.replace((key, page.clone())) { old.update(cx, |old, cx| old.replaced(cx)); }
                 page
             }
         };

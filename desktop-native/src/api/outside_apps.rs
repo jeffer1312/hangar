@@ -204,6 +204,9 @@ const SEND_SECONDS: u64 = 15;
 /// Quanto esperar entre as tentativas de fechar a espera sem rede.
 const CLOSE_AGAIN: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(8)];
 
+/// Ninguém do outro lado respondeu: faltou rede, ou quem recusou foi o caminho (502 a 504).
+pub(crate) fn unanswered(error: &Failure) -> bool { error.status.is_none_or(|status| (502..=504).contains(&status)) }
+
 impl Api {
     pub async fn outside_apps(&self, since: Option<u64>) -> Result<OutsideView, Failure> {
         let since = since.map(|rev| rev.to_string());
@@ -221,7 +224,7 @@ impl Api {
         let mut waits = CLOSE_AGAIN.into_iter();
         loop {
             match self.server_send(Method::DELETE, &[ROOT, "window", id], None, SEND_SECONDS).await {
-                Err(error) if error.status.is_none() => match waits.next() {
+                Err(error) if unanswered(&error) => match waits.next() {
                     Some(wait) => tokio::time::sleep(wait).await,
                     None => return Err(error),
                 },
@@ -235,8 +238,12 @@ impl Api {
         self.server_send(Method::POST, &[ROOT, "requests", id], Some(json!({"decision": decision})), SEND_SECONDS).await.map(drop)
     }
 
+    /// O que já tinha saído, por outra tela ou numa resposta que se perdeu, conta como desconectado.
     pub async fn disconnect_outside_app(&self, id: &str) -> Result<(), Failure> {
-        self.server_send(Method::DELETE, &[ROOT, id], None, SEND_SECONDS).await.map(drop)
+        match self.server_send(Method::DELETE, &[ROOT, id], None, SEND_SECONDS).await {
+            Err(error) if error.code.as_deref() == Some("outside_app_unknown") => Ok(()),
+            other => other.map(drop),
+        }
     }
 
     /// `before` é o `id` da última já mostrada.

@@ -15,12 +15,14 @@ pub(in crate::app) struct Strays {
     rows: Vec<Stray>,
     /// As máquinas já lidas desde que a página abriu. Sai daqui a que parou de responder: na volta ela é lida de novo.
     asked: HashSet<String>,
+    /// As que não responderam e em qual volta da leitura das máquinas: a volta seguinte tenta de novo.
+    unread: HashMap<String, u64>,
     leaving: Option<String>,
     failed: bool,
 }
 
 impl Strays {
-    pub(super) fn new(runtime: Arc<Runtime>) -> Self { Self { runtime, rows: Vec::new(), asked: HashSet::new(), leaving: None, failed: false } }
+    pub(super) fn new(runtime: Arc<Runtime>) -> Self { Self { runtime, rows: Vec::new(), asked: HashSet::new(), unread: HashMap::new(), leaving: None, failed: false } }
 
     /// Um app que ficou na máquina que era a principal, sem servidor por trás.
     #[cfg(any(test, debug_assertions))]
@@ -34,15 +36,18 @@ impl Strays {
     pub(in crate::app) fn read_again(&mut self) { self.asked.clear(); }
 
     /// As que falta ler, entre as que estão respondendo (`true`).
-    fn due(&mut self, others: &[(ServerEntry, bool)]) -> Vec<ServerEntry> {
+    fn due(&mut self, others: &[(ServerEntry, bool)], round: u64) -> Vec<ServerEntry> {
+        self.asked.retain(|id| others.iter().any(|(entry, _)| entry.id == *id));
+        let asked = &mut self.asked;
+        self.unread.retain(|id, failed| *failed == round || { asked.remove(id); false });
         for (entry, _) in others.iter().filter(|(_, answers)| !answers) { self.asked.remove(&entry.id); }
         others.iter().filter(|(entry, answers)| *answers && self.asked.insert(entry.id.clone())).map(|(entry, _)| entry.clone()).collect()
     }
 
     /// Acompanha as outras máquinas. A que virou a principal ou saiu da lista leva junto as linhas dela; a que falha não muda a tela.
-    pub(super) fn follow(&mut self, others: Vec<(ServerEntry, bool)>, cx: &mut Context<Self>) {
+    pub(super) fn follow(&mut self, others: Vec<(ServerEntry, bool)>, round: u64, cx: &mut Context<Self>) {
         self.rows.retain(|stray| others.iter().any(|(entry, _)| entry.id == stray.server));
-        for entry in self.due(&others) {
+        for entry in self.due(&others, round) {
             let api = match Api::new(&entry.address, &entry.token) {
                 Ok(api) => api,
                 Err(error) => { crate::log_line(&format!("outside_apps: {} não foi lida: {}", entry.id, Hangar::fetch_failure(&error))); continue; }
@@ -53,7 +58,10 @@ impl Strays {
                     this.rows.retain(|stray| stray.server != entry.id);
                     this.rows.extend(view.apps.into_iter().map(|app| Stray { machine: entry.label.clone(), server: entry.id.clone(), api: Some(api.clone()), app }));
                 }
-                Err(error) => crate::log_line(&format!("outside_apps: {} não foi lida: {}", entry.id, Hangar::fetch_failure(&error))),
+                Err(error) => {
+                    crate::log_line(&format!("outside_apps: {} não foi lida: {}", entry.id, Hangar::fetch_failure(&error)));
+                    if rules::unanswered(&error) { this.unread.insert(entry.id, round); }
+                }
             });
         }
     }
@@ -75,12 +83,13 @@ impl Strays {
         cx.notify();
     }
 
-    fn row(&self, stray: &Stray, cx: &mut Context<Self>) -> Div {
+    fn row(&self, stray: &Stray, cx: &mut Context<Self>) -> Stateful<Div> {
         let (name, key) = (stray.app.name(), stray.key());
         let (strays, leaving) = (cx.entity(), self.leaving.as_deref() == Some(key.as_str()));
         let (title, hint) = (tr_shared("outside_apps_stray", &[("app", &name), ("machine", &stray.machine)]), tr_shared("outside_apps_stray_hint", &[("machine", &stray.machine)]));
         let id = SharedString::from(format!("outside-apps-stray-{key}"));
-        settings_box().debug_selector(|| "outside-apps-stray".into()).px(px(14.)).py(px(12.)).flex().flex_row().items_center().gap(px(13.))
+        // O botão só tem o próprio rótulo: é a linha que diz ao leitor de tela de qual app ele é.
+        settings_box().id(SharedString::from(format!("outside-apps-stray-line-{key}"))).role(Role::Group).aria_label(title.clone()).debug_selector(|| "outside-apps-stray".into()).px(px(14.)).py(px(12.)).flex().flex_row().items_center().gap(px(13.))
             .child(div().size(px(42.)).flex_shrink_0().rounded(px(11.)).bg(theme::inset()).flex().items_center().justify_center().child(logo(stray.app.kind, 42., 11., theme::body_text())))
             .child(div().flex_1().min_w_0().flex().flex_col()
                 .child(card_title(title, 15.))
@@ -104,7 +113,7 @@ impl Render for Strays {
 impl Hangar {
     /// `host`: a principal, quando ela está neste app.
     pub(super) fn follow_strays(&mut self, host: Option<&ServerEntry>, cx: &mut Context<Self>) {
-        let Some(others) = self.main_machine_others(host) else { return };
+        let (Some(others), round) = (self.main_machine_others(host), self.main_machine_round()) else { return };
         let strays = self.outside_strays.clone().unwrap_or_else(|| {
             let runtime = self.runtime.clone();
             let strays = cx.new(|_| Strays::new(runtime));
@@ -112,7 +121,7 @@ impl Hangar {
             cx.observe(&strays, |_, _, cx| cx.notify()).detach();
             strays
         });
-        strays.update(cx, |strays, cx| strays.follow(others, cx));
+        strays.update(cx, |strays, cx| strays.follow(others, round, cx));
         self.outside_strays = Some(strays);
     }
 
@@ -137,12 +146,24 @@ mod tests {
     #[test]
     fn each_machine_is_read_once_and_again_when_it_comes_back() {
         let mut strays = Strays::new(runtime());
-        let mut due = |vps: bool| strays.due(&[machine("casa", true), machine("vps", vps)]).into_iter().map(|entry| entry.id).collect::<Vec<_>>();
+        let mut due = |vps: bool| strays.due(&[machine("casa", true), machine("vps", vps)], 1).into_iter().map(|entry| entry.id).collect::<Vec<_>>();
         assert_eq!(due(false), ["casa"]);
         assert_eq!(due(true), ["vps"], "voltou a responder");
         assert!(due(true).is_empty());
         assert!(due(false).is_empty());
         assert_eq!(due(true), ["vps"]);
+    }
+
+    #[test]
+    fn a_failed_reading_waits_for_the_next_round_and_a_former_main_is_read_again() {
+        let mut strays = Strays::new(runtime());
+        let both = [machine("casa", true), machine("vps", true)];
+        assert_eq!(strays.due(&both, 1).len(), 2);
+        strays.unread.insert("vps".into(), 1);
+        assert!(strays.due(&both, 1).is_empty(), "redesenhar não repete o pedido");
+        assert_eq!(strays.due(&both, 2).into_iter().map(|entry| entry.id).collect::<Vec<_>>(), ["vps"]);
+        assert!(strays.due(&both[1..], 3).is_empty(), "casa virou a principal");
+        assert_eq!(strays.due(&both, 4).into_iter().map(|entry| entry.id).collect::<Vec<_>>(), ["casa"]);
     }
 
     #[::gpui::test]
@@ -157,10 +178,10 @@ mod tests {
         let strays = shown.unwrap();
         draw(cx);
         assert!(cx.debug_bounds("outside-apps-stray").is_some());
-        strays.update(cx, |strays, cx| { strays.follow(vec![machine("escritorio", false)], cx); cx.notify(); });
+        strays.update(cx, |strays, cx| { strays.follow(vec![machine("escritorio", false)], 1, cx); cx.notify(); });
         draw(cx);
         assert!(cx.debug_bounds("outside-apps-stray").is_some(), "parou de responder, mas o app continua ligado nela");
-        strays.update(cx, |strays, cx| { strays.follow(Vec::new(), cx); cx.notify(); });
+        strays.update(cx, |strays, cx| { strays.follow(Vec::new(), 1, cx); cx.notify(); });
         draw(cx);
         assert!(cx.debug_bounds("outside-apps-stray").is_none(), "virou a principal ou saiu da lista");
     }
