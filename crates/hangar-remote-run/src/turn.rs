@@ -265,7 +265,7 @@ fn in_use(stat: &str, swap: &str) -> Option<u64> {
 struct Peak {
     at: u64,
     bytes: u64,
-    /// Quanto durou a rodada, se acabou bem e sem filtro de teste.
+    /// Quanto durou, até ali, a última rodada que acabou bem e sem filtro de teste.
     #[serde(default)]
     secs: Option<f64>,
 }
@@ -306,9 +306,10 @@ pub fn learn(home: &Path, key: &str, bytes: u64, secs: Option<f64>, green: bool,
     let mut all = peaks(home, at);
     let known = all.entry(key.to_owned()).or_default();
     if bytes == 0 || (!green && known.iter().map(|peak| peak.bytes).max().is_none_or(|most| bytes <= most)) { return Ok(()); }
+    let secs = secs.filter(|_| green).or_else(|| known.iter().rev().find_map(|peak| peak.secs));
     // As menores saem: mais velhas que esta, nunca mais seriam a maior.
     known.retain(|peak| peak.bytes > bytes);
-    known.push(Peak { at, bytes, secs: secs.filter(|_| green) });
+    known.push(Peak { at, bytes, secs });
     let part = folder(home).join("memory.part");
     fs::write(&part, serde_json::to_vec(&all).map_err(io::Error::other)?)?;
     fs::rename(part, peaks_path(home))
