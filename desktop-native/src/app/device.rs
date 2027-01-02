@@ -117,7 +117,9 @@ pub(super) struct Diary { days: u64, bytes: u64, keep: u64, lines: Vec<DiaryLine
 
 pub(super) struct ServerVersion { version: String, local: bool, ts: Option<String>, channel: String,
     /// A publicada, quando difere da que está no ar.
-    next: Option<String> }
+    next: Option<String>,
+    /// O Atualizar do topo o pula.
+    skipped: bool }
 
 /// Onde está a atualização que este app mandou (ou achou rodando).
 #[derive(Clone, PartialEq)]
@@ -354,7 +356,7 @@ fn parse_version(value: &Value) -> ServerVersion {
         .or_else(|| value.pointer("/versoes/backend").and_then(Value::as_str)).unwrap_or("?");
     let (version, local) = legible(raw);
     let next = value.pointer("/versao_legivel/remoto").and_then(Value::as_str).map(|raw| legible(raw).0).filter(|next| *next != version);
-    ServerVersion { version, local, next, ts: value.pointer("/estado/ts").and_then(Value::as_str).map(str::to_owned), channel: crate::update::alvo(value) }
+    ServerVersion { version, local, next, skipped: crate::update::skipped(value), ts: value.pointer("/estado/ts").and_then(Value::as_str).map(str::to_owned), channel: crate::update::alvo(value) }
 }
 
 /// Mudanças à espera: commits novos, o servidor rodando código diferente do que está no disco, ou um aviso a aceitar.
@@ -767,8 +769,8 @@ impl Hangar {
                     // Sem ter procurado, o "em dia" de antes não vale mais.
                     Some(Err(_)) => self.device.search = self.device.search.take().filter(Result::is_err),
                     None if search => self.device.search = Some(Err(failure.unwrap_or_default())),
-                    // A releitura que falhou não apaga o que a última procura achou.
-                    None => {}
+                    // A releitura falhou: a versão achada antes continua à espera, mas o "em dia" não vale mais.
+                    None => self.device.search = self.device.search.take().filter(|last| *last != Ok(0)),
                 }
                 // O atualizador decide pelo mesmo estado que a página mostra, sem esperar a leitura dele.
                 if let Some((api, state)) = self.api.as_ref().zip(snapshot) && let Some(updater) = Self::updater(cx) {
@@ -1753,7 +1755,7 @@ mod telemetry_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{Currency, Level, diary_line, legible, money, found, pending};
+    use super::{Currency, Level, diary_line, legible, money, found, parse_version, pending};
 
     #[test]
     fn update_channel_remembers_last_branch_and_requires_apply() {
@@ -1930,6 +1932,10 @@ mod tests {
         let edited = serde_json::json!({"versoes": {"repo": "a-dirty", "backend": "a"}, "atras": 0});
         assert_eq!(pending(&edited), 0, "edição no checkout não é versão nova");
         let offline = serde_json::json!({"versoes": {"repo": "a", "backend": "a"}, "atras": 0, "pre_voo": {"erro": "fetch_falhou", "detalhe": "sem rede"}});
+        let mut edited_behind = serde_json::json!({"versoes": {"repo": "a", "backend": "a"}, "atras": 2, "atualizacao_disponivel": true, "pre_voo": {"sujo": 1}});
+        assert!(parse_version(&edited_behind).skipped, "o lote pula o servidor com mudanças locais");
+        edited_behind["pre_voo"]["sujo"] = 0.into();
+        assert!(!parse_version(&edited_behind).skipped);
         assert_eq!((found(&offline), found(&v)), (Err("sem rede".into()), Ok(0)), "não conseguir procurar não é estar em dia");
         let warning = serde_json::json!({"versoes": {"repo": "a", "backend": "a"}, "atras": 0, "atualizacao_disponivel": false, "pending_warning": true});
         assert_eq!(pending(&warning), 1, "aviso a aceitar mostra o Atualizar");

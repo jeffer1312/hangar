@@ -441,6 +441,9 @@ fn update_hold(state: &Value) -> Option<Hold> {
     hold(&without_checkout)
 }
 
+/// Mudanças locais ou branch de trabalho: o Atualizar do topo e o lote deixam este servidor de fora.
+pub(crate) fn skipped(state: &Value) -> bool { behind(state) && update_hold(state).is_some_and(|hold| !hold.stops()) }
+
 /// O que o "Atualizar tudo" faz: `need` é a API que a release do app exige, `server` o `GET /api/atualizacao` do servidor
 /// desta máquina (nenhum = não há servidor local) e `run` a API no ar (a do local, ou a do ativo sem local; `None` =
 /// desconhecida). O botão só aparece quando um clique consegue concluir.
@@ -1035,11 +1038,9 @@ impl Updater {
         if matches!(self.run, Run::Failed(_)) { self.run = Run::Idle; cx.notify(); }
     }
 
-    /// O servidor desta máquina está segurado e não há app a trocar: só a página o atualiza, à força.
-    pub fn needs_force(&self, identity: &str) -> bool {
-        let plan = self.plan();
-        self.local.as_ref().is_some_and(|api| api.identity() == identity) && !plan.app
-            && matches!(&plan.server, ServerStep::Held(hold) if !hold.stops())
+    /// O lote pula este servidor (`held`, lido dele) e só a página o atualiza, à força. No desta máquina, o app novo entra antes.
+    pub fn needs_force(&self, identity: &str, held: bool) -> bool {
+        held && !(self.local.as_ref().is_some_and(|api| api.identity() == identity) && self.plan().app)
     }
 
     pub fn offer_version(&self) -> Option<String> { self.offer.as_ref().map(|offer| offer.version.clone()) }

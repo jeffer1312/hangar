@@ -21,7 +21,7 @@ struct Facts {
     pending: Option<Result<usize, String>>,
     /// O Atualizar do topo também atualiza o servidor da conexão.
     covered: bool,
-    /// O topo pula este servidor (mudanças locais) e não há app a trocar antes.
+    /// O topo e o lote pulam este servidor (mudanças locais), e não há app desta máquina a trocar antes.
     force: bool,
     /// Mudança do canal de testes ainda não aplicada: segura o servidor.
     draft: bool,
@@ -130,7 +130,7 @@ impl Hangar {
             waiting: match &check { Some(AppCheck::Available(text)) => Some(text.clone()), _ => None },
             pending: d.search.clone(),
             covered: self.api.as_ref().zip(updater).is_some_and(|(api, u)| u.covers(&api.identity())),
-            force: self.api.as_ref().zip(updater).is_some_and(|(api, u)| u.needs_force(&api.identity())),
+            force: self.api.as_ref().zip(updater).is_some_and(|(api, u)| u.needs_force(&api.identity(), d.about.ok().is_some_and(|v| v.skipped))),
             draft: d.channel.is_dirty(),
             applied: d.channel.applied,
             searching: d.searching || matches!(check, Some(AppCheck::Checking)),

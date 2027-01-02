@@ -2408,8 +2408,13 @@ caso não foi reproduzido num Windows.
 
 A página tinha um Atualizar do app e outro do servidor, cada um com a própria busca, e um terceiro no canal de testes. O do
 app já atualizava o servidor desta máquina antes, igual ao do topo, e o dono achou os dois confusos. O botão único decide em
-`action` (`desktop-native/src/app/device/about.rs`): primeiro o servidor da conexão que o topo não cobre, depois o plano do
-topo, depois o servidor que o topo deixou de fora. Assim o caminho de forçar continua existindo sem um segundo botão.
+`action` (`desktop-native/src/app/device/about.rs`): primeiro o servidor da conexão que o topo não cobre ou
+pula por mudanças locais (no desta máquina, só sem app novo a trocar antes), depois o plano do topo, depois o canal
+recém-aplicado. Assim o caminho de forçar continua existindo sem um segundo botão.
+
+Conferido em 02/01/2027 num app de desenvolvimento no Linux, com servidor falso: clique, confirmação, etapa em andamento e
+servidor na versão nova marcado "Em dia"; sem rede, o cartão diz que não conseguiu procurar. Não medidos: servidor de verdade,
+troca do app pelo botão novo, Windows e macOS.
 
 ## Node no Mac sem Homebrew (26/12/2026)
 
