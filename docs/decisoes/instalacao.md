@@ -424,6 +424,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   compila sem publicar. O `publish` do nativo espera o `check`. Trocar o canal é trocar `beta` nos
   dois arquivos. Evidência em
   [CI do Rust: publicar só na main e no canal](#ci-do-rust-publicar-só-na-main-e-no-canal-05102026).
+- **O app nativo do Linux compila em `ubuntu-24.04` fixo, e o empacotador recusa binário que peça glibc acima da
+  2.39.** O `ubuntu-latest` troca de sistema sozinho, e o binário exige a glibc de onde compila. Subir a imagem é
+  mudar também o que o README e a release prometem. O `.deb` e o `.rpm` declaram o que o app e o assistente
+  precisam e um Linux recém-instalado não tem (`libxkbcommon-x11`, `curl`).
+  [Motivo](#o-app-do-linux-não-abria-no-ubuntu-2404-02012027).
 - **O bloco do MCP `hangar` no `config.toml` do Codex é reconhecido pela TABELA, não só pelos
   marcadores.** O app desktop reescreve o arquivo sem comentários; quem só procura `# >>> hangar`
   anexa de novo, e o TOML com chave duplicada derruba o ChatGPT e o Codex juntos. E só as chaves do
@@ -2403,6 +2408,21 @@ haver app novo, e o clique caía no caso vazio do `run_local`. Às 08:28 uma pes
 de baixo funcionando: o de baixo busca o alvo na hora, e o do app decidia pelo estado guardado, relido ao abrir, a cada
 6 h ou pelo "Procurar", que a linha esconde quando há app novo. A causa saiu do código e dos horários de publicação; o
 caso não foi reproduzido num Windows.
+
+## O app do Linux não abria no Ubuntu 24.04 (02/01/2027)
+
+O `.deb` da `native-latest` (0.1.0.18436) instalava no Ubuntu 24.04 e no Debian 13, e o app morria na abertura com
+`version 'GLIBC_2.43' not found`. O `native.yml` compilava em `ubuntu-latest`, que passou a ser a imagem 26.04; das
+rodadas conferidas na `main`, a mais antiga já nela é a de 25/12/2026. O pacote continuava declarando `libc6 (>= 2.39)`, então
+o sistema aceitava instalar. O `.rpm`, o `.tar.gz` e o binário que o app baixa para se atualizar saem da mesma compilação.
+
+No Ubuntu 26.04 limpo havia mais duas faltas: sem o `libxkbcommon-x11-0` a janela não abre, e sem o `curl` o assistente
+trava em "Antes de começar, resolva" com o botão de instalar apagado. O `ubuntu-desktop-minimal` não traz nenhum dos dois.
+
+A imagem do Linux entrou na chave do cache de compilação: com a mesma chave, o 24.04 herdaria os executáveis de build
+feitos no 26.04, que não rodam nele. O `.tar.gz` não tem como declarar dependência: nele o aviso do `curl` continua.
+Compilar para uma glibc mais velha com o `zigbuild`, como o servidor, ficou de fora: o app liga em bibliotecas do sistema
+(xcb, xkbcommon, alsa), e a promessa publicada já é o 24.04.
 
 ## Um botão só na página Sobre (02/01/2027)
 
