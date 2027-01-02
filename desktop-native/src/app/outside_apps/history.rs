@@ -20,8 +20,8 @@ pub(super) struct History {
     /// Servidor de antes deste histórico: o cartão não aparece.
     missing: bool,
     all: bool,
-    /// O `rev` da vista na última leitura das mais novas; `None` pede outra.
-    rev: Option<u64>,
+    /// O `last_deed` do app na última leitura das mais novas; `None` pede outra.
+    seen: Option<Option<u64>>,
     failed: Option<Part>,
     newest: Option<Task<()>>,
     older: Option<Task<()>>,
@@ -30,8 +30,6 @@ pub(super) struct History {
 impl History {
     #[cfg(any(test, debug_assertions))]
     pub(super) fn sample(read: DeedPage) -> Self { Self { deeds: read.items, more: read.more, loaded: true, ..Default::default() } }
-
-    pub(super) fn read_again(&mut self) { self.rev = None; }
 
     fn shown(&self) -> &[Deed] { &self.deeds[..if self.all { self.deeds.len() } else { self.deeds.len().min(BRIEF) }] }
 
@@ -93,17 +91,22 @@ fn row(app: &str, deed: &Deed, divided: bool, window: &mut Window, cx: &App) -> 
 }
 
 impl OutsidePage {
-    /// Lê o que o app do cartão fez, se ainda não leu ou se algo mudou no servidor desde então.
+    /// Lê o que o app do cartão fez, se ainda não leu ou se ele fez algo desde então.
     pub(super) fn follow_history(&mut self, cx: &mut Context<Self>) {
-        let Some((app, rev)) = self.shown().map(|app| app.id.clone()).zip(self.view.as_ref().map(|view| view.rev)) else { return };
-        if self.histories.get(&app).and_then(|history| history.rev) != Some(rev) { self.read_history(app, Part::Newest, cx); }
+        if let Some(app) = self.stale_history() { self.read_history(app, Part::Newest, cx); }
+    }
+
+    fn stale_history(&self) -> Option<String> {
+        let app = self.shown()?;
+        (self.histories.get(&app.id).and_then(|history| history.seen) != Some(app.last_deed)).then(|| app.id.clone())
     }
 
     fn read_history(&mut self, app: String, part: Part, cx: &mut Context<Self>) {
-        let (Some(api), rev) = (self.api.clone(), self.view.as_ref().map(|view| view.rev)) else { return };
+        let Some(api) = self.api.clone() else { return };
+        let last = self.view.as_ref().and_then(|view| view.apps.iter().find(|one| one.id == app)).and_then(|app| app.last_deed);
         let history = self.histories.entry(app.clone()).or_default();
         let edge = match part {
-            Part::Newest => { history.rev = rev; history.deeds.first() }
+            Part::Newest => { history.seen = Some(last); history.deeds.first() }
             Part::Older if history.older.is_some() => return,
             Part::Older => history.deeds.last(),
         }.map(|deed| deed.id);
@@ -133,7 +136,7 @@ impl OutsidePage {
                 if history.failed != Some(part) { crate::log_line(&format!("outside_apps: histórico não lido: {}", Hangar::fetch_failure(&error))); }
                 history.failed = Some(part);
                 // A próxima leitura da vista tenta de novo sozinha.
-                if part == Part::Newest { history.rev = None; }
+                if part == Part::Newest { history.seen = None; }
             }
         }
         cx.notify();
@@ -263,6 +266,19 @@ mod tests {
         assert!(cx.debug_bounds("outside-apps-history-older").is_some());
         click("outside-apps-history-all", cx);
         assert_eq!(rows(cx), 5);
+    }
+
+    #[::gpui::test]
+    fn only_something_new_done_by_the_app_asks_for_another_reading(cx: &mut TestAppContext) {
+        let (page, cx) = open(History { seen: Some(Some(7)), ..History::sample(read(7, 1, false)) }, cx);
+        let mut hear = |rev: u64, last_deed: u64| page.update(cx, |page, cx| {
+            let mut view = preview::view(&[Kind::Muse], None);
+            (view.rev, view.apps[0].last_deed) = (rev, Some(last_deed));
+            page.receive(Ok(view), cx);
+            page.stale_history()
+        });
+        assert_eq!(hear(2, 7), None, "a vista mudou, mas o app não fez nada");
+        assert_eq!(hear(3, 8).as_deref(), Some("muse"));
     }
 
     #[::gpui::test]

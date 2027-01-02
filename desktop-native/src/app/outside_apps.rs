@@ -15,6 +15,9 @@ mod page;
 mod preview;
 mod route;
 mod scene;
+mod strays;
+
+pub(super) use strays::Strays;
 
 /// Depois de uma falha de rede, quanto esperar para ler de novo.
 const RETRY: Duration = Duration::from_secs(3);
@@ -38,13 +41,6 @@ enum Pending { Opening, Answering(bool) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Next { Since(u64), Later, Stop }
 
-/// Um app que ainda entra por outra máquina da pessoa, de quando a principal era ela.
-struct Stray { machine: String, server: String, api: Option<Api>, app: ConnectedApp }
-
-impl Stray {
-    fn key(&self) -> String { format!("{}::{}", self.server, self.app.id) }
-}
-
 pub(super) struct OutsidePage {
     /// `None` na prévia e nos testes: nada fala com servidor.
     api: Option<Api>,
@@ -52,9 +48,6 @@ pub(super) struct OutsidePage {
     machine: String,
     server: String,
     several: bool,
-    strays: Vec<Stray>,
-    /// As outras máquinas ainda não foram lidas desde que a página abriu.
-    strays_due: bool,
     runtime: Arc<Runtime>,
     hangar: WeakEntity<Hangar>,
     view: Option<Rc<OutsideView>>,
@@ -65,6 +58,8 @@ pub(super) struct OutsidePage {
     visible: bool,
     /// O palco está aberto: a leitura segue mesmo que a página saia.
     connecting: bool,
+    /// O id da espera que esta tela pediu. Vale desde o envio: o servidor pode ter aberto, e a resposta, se perdido.
+    window: Option<String>,
     poll: Option<Task<()>>,
     sending: Option<Task<()>>,
     pending: Option<Pending>,
@@ -91,7 +86,7 @@ pub(super) struct OutsidePage {
 impl OutsidePage {
     fn new(api: Option<Api>, runtime: Arc<Runtime>, hangar: WeakEntity<Hangar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut page = Self {
-            api, machine: String::new(), server: String::new(), several: false, strays: Vec::new(), strays_due: true, runtime, hangar, view: None, unread: false, outdated: false, visible: true, connecting: false, poll: None, sending: None, pending: None, failed: None,
+            api, machine: String::new(), server: String::new(), several: false, runtime, hangar, view: None, unread: false, outdated: false, visible: true, connecting: false, window: None, poll: None, sending: None, pending: None, failed: None,
             selected: None, leaving: None, action_failed: false, drafts: HashMap::new(), histories: HashMap::new(), noting: None, note_failed: None, removing: None,
             copied: None, copied_end: None, opened: Instant::now(),
             // O palco da página para com a janela sem foco; na volta é preciso pedir o primeiro quadro.
@@ -103,8 +98,7 @@ impl OutsidePage {
 
     /// Volta à página: o palco entra de novo, e a leitura recomeça por baixo do que já está na tela.
     pub(super) fn entered(&mut self, cx: &mut Context<Self>) {
-        (self.visible, self.outdated, self.strays_due, self.opened) = (true, false, true, Instant::now());
-        for history in self.histories.values_mut() { history.read_again(); }
+        (self.visible, self.outdated, self.opened) = (true, false, Instant::now());
         self.watch(cx);
     }
 
@@ -167,6 +161,7 @@ impl OutsidePage {
                 if let Err(error) = result {
                     crate::log_line(&format!("outside_apps: {pending:?} falhou: {}", Hangar::fetch_failure(&error)));
                     (this.pending, this.failed) = (None, Some(pending));
+                    if pending == Pending::Opening { this.close_window(); }
                 }
                 this.watch(cx);
                 cx.notify();
@@ -176,7 +171,18 @@ impl OutsidePage {
     }
 
     fn open_window(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        self.send(Pending::Opening, move |api| async move { api.open_outside_window(kind).await }, cx);
+        self.close_window();
+        let id = accounts::idempotency_key();
+        self.window = Some(id.clone());
+        self.send(Pending::Opening, move |api| async move { api.open_outside_window(kind, &id).await }, cx);
+    }
+
+    /// Ninguém entra sem a tela à vista. O pedido não depende da página: ela pode sair antes de a rede voltar.
+    fn close_window(&mut self) {
+        let (Some(id), Some(api)) = (self.window.take(), self.api.clone()) else { return };
+        self.runtime.spawn(async move {
+            if let Err(error) = api.close_outside_window(&id).await { crate::log_line(&format!("outside_apps: a espera não fechou: {}", Hangar::fetch_failure(&error))); }
+        });
     }
 
     fn answer(&mut self, ids: Vec<String>, allow: bool, cx: &mut Context<Self>) {
@@ -191,18 +197,12 @@ impl OutsidePage {
         if self.poll.is_none() && self.pending.is_none() { self.watch(cx); }
     }
 
-    /// O palco fechou. `abandoned`: sem terminar, a espera do servidor fecha junto, e ninguém entra sem a tela à vista.
-    fn stage_closed(&mut self, abandoned: bool, connected: Option<String>, cx: &mut Context<Self>) {
+    fn stage_closed(&mut self, connected: Option<String>, cx: &mut Context<Self>) {
+        self.close_window();
         (self.connecting, self.pending, self.failed, self.sending) = (false, None, None, None);
         if connected.is_some() { self.selected = connected; }
-        if let Some(api) = self.api.clone().filter(|_| abandoned) {
-            self.poll = None;
-            run_no_window(&self.runtime, async move { api.close_outside_window().await }, cx, |this, result, cx| {
-                if let Err(error) = result { crate::log_line(&format!("outside_apps: a espera não fechou: {}", Hangar::fetch_failure(&error))); }
-                // O palco pode ter aberto de novo nesse meio-tempo, com um pedido que traz a própria leitura.
-                if this.pending.is_none() { this.watch(cx); }
-            });
-        } else if !self.visible { self.poll = None; }
+        // O pedido que estava indo ia trazer a leitura de volta; fora da tela, ela para.
+        if self.poll.is_none() || !self.visible { self.watch(cx); }
         self.follow_history(cx);
         cx.notify();
     }
@@ -245,37 +245,6 @@ impl OutsidePage {
             self.action_failed = true;
         }
         if self.pending.is_none() { self.watch(cx); }
-    }
-
-    /// Lê uma vez os apps de cada uma das outras máquinas. A que falha não muda a tela: só os apps da principal dependem dela.
-    fn look_for_strays(&mut self, others: Vec<ServerEntry>, cx: &mut Context<Self>) {
-        self.strays_due = false;
-        self.strays.retain(|stray| others.iter().any(|entry| entry.id == stray.server));
-        for entry in others {
-            let api = match Api::new(&entry.address, &entry.token) {
-                Ok(api) => api,
-                Err(error) => { crate::log_line(&format!("outside_apps: {} não foi lida: {}", entry.id, Hangar::fetch_failure(&error))); continue; }
-            };
-            let reader = api.clone();
-            run_no_window(&self.runtime, async move { reader.outside_apps(None).await }, cx, move |this, read, _| match read {
-                Ok(view) => {
-                    this.strays.retain(|stray| stray.server != entry.id);
-                    this.strays.extend(view.apps.into_iter().map(|app| Stray { machine: entry.label.clone(), server: entry.id.clone(), api: Some(api.clone()), app }));
-                }
-                Err(error) => crate::log_line(&format!("outside_apps: {} não foi lida: {}", entry.id, Hangar::fetch_failure(&error))),
-            });
-        }
-    }
-
-    fn disconnect_stray(&mut self, key: String, cx: &mut Context<Self>) {
-        if self.leaving.is_some() { return; }
-        let Some((api, id)) = self.strays.iter().find(|stray| stray.key() == key).and_then(|stray| Some((stray.api.clone()?, stray.app.id.clone()))) else { return };
-        (self.leaving, self.action_failed) = (Some(key.clone()), false);
-        run_no_window(&self.runtime, async move { api.disconnect_outside_app(&id).await }, cx, move |this, result, cx| {
-            if result.is_ok() { this.strays.retain(|stray| stray.key() != key); }
-            this.acted(result, cx);
-        });
-        cx.notify();
     }
 
     /// O campo do recado deste app, com o que a pessoa já escreveu.
@@ -329,16 +298,21 @@ impl Hangar {
         let header = PageHeader::new(Page::OutsideApps.title());
         // A amostra da galeria não tem máquina por trás.
         #[cfg(debug_assertions)]
-        if let Some(page) = Self::kept_page(&self.outside_apps_page, &Default::default()) { return Self::outside_apps_settings(header, page, cx); }
+        if let Some(page) = Self::kept_page(&self.outside_apps_page, &Default::default()) { return self.outside_apps_settings(header, page, cx); }
         #[cfg(debug_assertions)]
         if let Some(notice) = preview::host_notice(cx.entity().downgrade()) { return SettingsPage::new(header, notice); }
         let machines = self.main_machine_count();
-        let host = match self.main_machine_host() {
-            MainHost::Ready(entry) => entry.clone(),
-            MainHost::Off(entry) => return SettingsPage::new(header, page::host_off(&entry.label)),
+        let (host, notice) = match self.main_machine_host() {
+            MainHost::Ready(entry) => (Some(entry.clone()), None),
+            MainHost::Off(entry) => (Some(entry.clone()), Some(page::host_off(&entry.label).into_any_element())),
             MainHost::Reading => return SettingsPage::new(header, page::loading()),
             MainHost::Choose if machines > 0 => return SettingsPage::new(header, page::choose_host(cx.entity().downgrade())),
-            MainHost::Choose | MainHost::Missing => return SettingsPage::new(header, page::host_missing()),
+            MainHost::Choose | MainHost::Missing => (None, Some(page::host_missing().into_any_element())),
+        };
+        self.follow_strays(host.as_ref(), cx);
+        let host = match (host, notice) {
+            (Some(host), None) => host,
+            (_, notice) => return SettingsPage::new(header, self.under_strays(notice, cx)),
         };
         let key = (host.address.clone(), host.token.clone());
         let page = match Self::kept_page(&self.outside_apps_page, &key) {
@@ -354,20 +328,17 @@ impl Hangar {
                 page
             }
         };
-        let others = page.read(cx).strays_due.then(|| self.main_machine_others(&host)).flatten();
-        page.update(cx, |page, cx| {
-            (page.machine, page.server, page.several) = (host.label, servers::norm(&host.address), machines > 1);
-            if let Some(others) = others { page.look_for_strays(others, cx); }
-        });
-        Self::outside_apps_settings(header, page, cx)
+        page.update(cx, |page, _| (page.machine, page.server, page.several) = (host.label, servers::norm(&host.address), machines > 1));
+        self.outside_apps_settings(header, page, cx)
     }
 
-    fn outside_apps_settings(header: PageHeader, page: Entity<OutsidePage>, cx: &App) -> SettingsPage {
-        if !page.read(cx).ready() { return SettingsPage::new(header, page); }
+    fn outside_apps_settings(&self, header: PageHeader, page: Entity<OutsidePage>, cx: &App) -> SettingsPage {
+        let body = self.under_strays(Some(page.clone().into_any_element()), cx);
+        if !page.read(cx).ready() { return SettingsPage::new(header, body); }
         let stage = page.clone();
         let connect = Button::new("outside-apps-connect").primary().small().icon(IconName::Plus).label(tr_shared("outside_apps_connect", &[]))
             .on_click(move |_, window, cx| connector::open(&stage, None, window, cx));
-        SettingsPage::new(header.action(connect), page)
+        SettingsPage::new(header.action(connect), body)
     }
 
     /// O Hangar Connect é ligado em cada máquina, e a página dele é a da ativa: a principal passa a ser ela.
@@ -418,6 +389,19 @@ mod tests {
             assert!(page.unread && page.view.is_some());
             assert_eq!(page.receive(Err(failure(404)), cx), Next::Stop);
             assert!(page.outdated);
+        });
+    }
+
+    #[::gpui::test]
+    fn every_attempt_has_its_own_wait_and_a_refused_one_is_given_back(cx: &mut TestAppContext) {
+        let page = page(cx);
+        page.update(cx, |page, cx| {
+            page.open_window(Kind::Muse, cx);
+            let first = page.window.clone();
+            page.open_window(Kind::Claude, cx);
+            assert!(first.is_some() && page.window.is_some() && page.window != first);
+            page.stage_closed(None, cx);
+            assert_eq!(page.window, None);
         });
     }
 

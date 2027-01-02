@@ -25,6 +25,20 @@ pub(in crate::app) fn radio(shown: f32, dot: f32, grown: f32) -> Div {
             .flex().items_center().justify_center().child(chrome::small_icon(IconName::Check, 13., theme::on_accent()))))
 }
 
+/// Uma linha da lista do diálogo.
+pub(in crate::app) fn row(id: SharedString) -> Stateful<Div> {
+    let selector = id.to_string();
+    div().id(id).debug_selector(move || selector).relative().mb(px(8.)).min_h(px(58.)).px(px(15.)).py(px(8.)).flex_shrink_0().rounded(px(14.))
+        .border_1().border_color(theme::border()).bg(theme::text().opacity(0.035)).flex().items_center().gap(px(13.))
+}
+
+/// O nome da linha e a frase embaixo dele.
+pub(in crate::app) fn row_text(name: String, hint: impl IntoElement) -> Div {
+    div().flex_1().min_w_0().flex().flex_col()
+        .child(div().truncate().text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(name))
+        .child(div().min_h(px(19.)).text_size(px(13.)).line_height(px(19.)).text_color(theme::muted()).whitespace_normal().child(hint))
+}
+
 /// O contorno da linha escolhida, por cima da borda dela.
 pub(in crate::app) fn row_mark(shown: f32) -> Div {
     div().absolute().left(px(-1.)).top(px(-1.)).right(px(-1.)).bottom(px(-1.)).rounded(px(14.)).opacity(shown)
@@ -67,6 +81,36 @@ pub(in crate::app) fn button_face(look: Look, label: String) -> Div {
         Look::Go => face.bg(stage::accent_fill()).text_color(theme::on_accent()),
         Look::Busy => face.bg(theme::accent_dim()).text_color(theme::accent_text()),
         Look::Next => face.bg(theme::text()).text_color(theme::raised()),
+    }
+}
+
+/// O botão grande do rodapé: troca de cara em `changed` e afunda em `pressed`. O clique é de quem chama, quando há o que fazer.
+pub(in crate::app) fn big_button(id: &'static str, clock: Clock, (changed, pressed): (f32, f32), before: Option<(Look, String)>, (look, label): (Look, String), focus: &FocusHandle) -> Stateful<Div> {
+    let (shown, press) = (clock.run(changed, SHOW.lasting(200)), clock.bump(pressed - 0.06, 0.24));
+    div().id(id).debug_selector(move || id.into()).role(Role::Button).aria_label(label.clone()).track_focus(focus)
+        .relative().flex_1().h(px(50. - 2. * press)).mx(px(8. * press)).rounded(px(14.))
+        .focus_visible(|el| el.shadow(vec![stage::halo(theme::accent_focus(), 0., 2., 0.)]))
+        .children(before.filter(|_| shown < 0.99).map(|(look, label)| button_face(look, label)))
+        .child(button_face(look, label).opacity(shown))
+}
+
+/// O relógio do que se mexe sozinho. Anda só até `lively`: tela esquecida aberta não gasta quadro.
+#[derive(Default)]
+pub(in crate::app) struct Drift { pub ambient: f32, frame_at: f32 }
+
+impl Drift {
+    /// `frozen`: hora parada, das prévias e dos testes.
+    pub(in crate::app) fn advance(&mut self, clock: Clock, lively: f32, frozen: bool, window: &Window) {
+        if !frozen && !clock.still && clock.now < lively {
+            self.ambient += (clock.now - self.frame_at).clamp(0., 0.1);
+            window.request_animation_frame();
+        }
+        self.frame_at = clock.now;
+    }
+
+    /// Quanto do brilho do alto aparece agora.
+    pub(in crate::app) fn glow(&self, clock: Clock) -> f32 {
+        clock.run(0.35, SHOW.lasting(900)) * if clock.still { 1. } else { 0.8 + 0.2 * (self.ambient * 1.7).sin() }
     }
 }
 

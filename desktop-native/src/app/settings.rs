@@ -343,7 +343,10 @@ fn find(query: &str) -> Vec<Found> {
         .map(move |&(title, desc)| (Found { page, row: Some(title) }, row_text(title), desc.map(row_text).unwrap_or_default())));
     // Quem já conhecia o Manual e a Configuração compartilhada pode continuar procurando pelo nome antigo.
     let pages = Page::sections().map(|page| {
-        let alias = match page { Page::Manual => tr_shared("manual_title", &[]), Page::Servers => tr_shared("shared_config_title", &[]), _ => String::new() };
+        let alias = match page { Page::Manual => tr_shared("manual_title", &[]), Page::Servers => tr_shared("shared_config_title", &[]),
+            // Quem procura digita o nome do app.
+            Page::OutsideApps => crate::api::outside_apps::catalog().iter().map(|app| app.name()).collect::<Vec<_>>().join(" "),
+            _ => String::new() };
         (Found { page, row: None }, page.title(), alias)
     });
     let all: Vec<_> = rows.chain(pages).collect();
@@ -2243,6 +2246,13 @@ mod tests {
         let (_, rows) = super::PAGE_ROWS.iter().find(|(page, _)| *page == super::Page::Integrations).expect("Integrações na busca");
         for label in ["integrations_search_row_catalog", "integrations_search_row_custom", "integrations_search_row_configured"] {
             assert!(rows.iter().any(|(row, _)| *row == label), "{label} fora da busca");
+        }
+    }
+
+    #[test]
+    fn each_outside_app_is_found_by_its_name() {
+        for app in crate::api::outside_apps::catalog() {
+            assert!(super::find(&app.name()).iter().any(|found| found.page == super::Page::OutsideApps), "{} fora da busca", app.name());
         }
     }
 

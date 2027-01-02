@@ -119,6 +119,18 @@ impl Flow {
         (self.step, self.found.is_some()) != before
     }
 
+    /// Como o app está, ao lado dele no palco.
+    pub(super) fn status(&self) -> &'static str {
+        match self.step {
+            Step::Allow => "outside_apps_state_asking",
+            Step::Linking => "outside_apps_linking_title",
+            Step::Done => "outside_apps_connected",
+            Step::Steps if self.found.is_some() => "outside_apps_step_found",
+            Step::Steps if self.copied.is_some() => "outside_apps_step_waiting",
+            _ => "outside_apps_state_missing",
+        }
+    }
+
     fn mood(&self) -> Mood {
         match *self {
             Flow { done: Some(at), .. } => Mood::Lit(at),

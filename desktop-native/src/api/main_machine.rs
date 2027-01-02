@@ -335,12 +335,12 @@ pub(crate) fn main_host<'a>(servers: &'a [ServerEntry], reads: &'a Reads, rememb
 /// Quantas máquinas a pessoa tem neste app, sem contar duas vezes a de dois endereços.
 pub(crate) fn machine_count(servers: &[ServerEntry], reads: &Reads) -> usize { machines_of(servers, reads).len() }
 
-/// As outras máquinas da pessoa. `None` enquanto alguma não respondeu; a sem identificador fica de fora, porque pode ser outro
-/// endereço da própria `host`.
-pub(crate) fn other_machines(servers: &[ServerEntry], reads: &Reads, host: &ServerEntry) -> Option<Vec<ServerEntry>> {
+/// As máquinas da pessoa que não são a principal (`host`, vazia quando ela não está neste app). `None` enquanto alguma não
+/// respondeu; a sem identificador fica de fora, porque pode ser outro endereço da própria principal.
+pub(crate) fn other_machines(servers: &[ServerEntry], reads: &Reads, host: Option<&ServerEntry>) -> Option<Vec<ServerEntry>> {
     let machines = machines_of(servers, reads);
     (machines.len() < 2 || machines.iter().all(|machine| machine.read.is_some())).then(|| machines.iter()
-        .filter(|machine| machine.entry.id != host.id && !machine.id.is_empty()).map(|machine| machine.entry.clone()).collect())
+        .filter(|machine| host.is_none_or(|host| machine.entry.id != host.id) && !machine.id.is_empty()).map(|machine| machine.entry.clone()).collect())
 }
 
 // ---- Quando perguntar ----
@@ -1507,14 +1507,13 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_other_machines_wait_for_every_answer_and_leave_out_the_unknown_one() {
-        let (servers, mut reads) = setup(&json!([
-            { "server": "a", "id": "id-a", "read": "offline" }, { "server": "b", "id": "id-b" }, { "server": "c", "read": "outdated" },
-        ]));
-        let others = |reads: &Reads| other_machines(&servers, reads, &servers[0]).map(|others| others.into_iter().map(|entry| entry.id).collect::<Vec<_>>());
-        assert_eq!(others(&reads), None, "a que falta responder ainda pode ser a própria principal");
-        reads.insert("b".into(), Read::Offline);
-        assert_eq!(others(&reads), Some(vec!["b".to_owned()]));
+    fn the_other_machines_are_the_ones_of_the_core() {
+        for case in list(&fixtures()["others"]) {
+            let (servers, reads) = setup(&case["machines"]);
+            let host = servers.iter().find(|entry| case["host"] == entry.id.as_str());
+            let others = other_machines(&servers, &reads, host).map(|others| others.into_iter().map(|entry| entry.id).collect::<Vec<_>>());
+            assert_eq!(json!(others), case["others"], "{}", case["name"]);
+        }
     }
 
     fn status_name(status: Status) -> &'static str {

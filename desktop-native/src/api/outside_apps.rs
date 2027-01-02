@@ -1,6 +1,6 @@
 //! Apps de fora ligados ao Hangar pelo MCP (`/api/outside-apps`): a leitura, as ações e as regras, as mesmas de
 //! `packages/core/src/outsideApps.ts`. A lista de apps é o arquivo que o core lê.
-use std::sync::LazyLock;
+use std::{sync::LazyLock, time::Duration};
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -73,7 +73,7 @@ pub enum SessionState { Working, Asking, Done, Closed, Elsewhere, #[default] #[s
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct OutsideWindow { pub kind: Kind, pub stage: Stage, pub app_id: Option<String> }
+pub struct OutsideWindow { pub id: String, pub kind: Kind, pub stage: Stage, pub app_id: Option<String> }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -89,7 +89,11 @@ pub struct OpenedSession { pub session: String, pub state: SessionState, pub del
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct ConnectedApp { pub id: String, pub kind: Kind, pub name: String, pub last_seen: Option<u64>, pub notes: Vec<Note>, pub opened: Vec<OpenedSession> }
+pub struct ConnectedApp {
+    pub id: String, pub kind: Kind, pub name: String, pub last_seen: Option<u64>, pub notes: Vec<Note>, pub opened: Vec<OpenedSession>,
+    /// A última coisa que o app fez: o histórico só muda com ela.
+    pub last_deed: Option<u64>,
+}
 
 impl ConnectedApp {
     pub fn name(&self) -> String { if self.kind == Kind::Other && !self.name.is_empty() { self.name.clone() } else { entry(self.kind).name() } }
@@ -162,8 +166,13 @@ pub fn deed_text(deed: &Deed) -> (String, String) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase { Steps, Allow, Linking, Done, Declined, Expired }
 
-pub fn phase(view: &OutsideView, kind: Kind) -> Phase {
-    let Some(window) = view.window.as_ref().filter(|window| window.kind == kind) else { return Phase::Expired };
+impl OutsideView {
+    /// A espera aberta por esta tela. A de outro aparelho não conta: tomou o lugar da nossa.
+    pub fn own_window(&self, id: Option<&str>) -> Option<&OutsideWindow> { self.window.as_ref().filter(|window| id == Some(window.id.as_str())) }
+}
+
+pub fn phase(view: &OutsideView, window: Option<&str>) -> Phase {
+    let Some(window) = view.own_window(window) else { return Phase::Expired };
     match window.stage {
         Stage::Linked => Phase::Done,
         Stage::Linking => Phase::Linking,
@@ -182,7 +191,8 @@ pub fn session_line(app: &str, session: Option<&OpenedSession>) -> String {
         SessionState::Done if session.delivered => "outside_apps_session_delivered",
         SessionState::Done => "outside_apps_session_done",
         SessionState::Elsewhere => "outside_apps_session_elsewhere",
-        SessionState::Closed | SessionState::Unknown => "outside_apps_session_closed",
+        SessionState::Closed => "outside_apps_session_closed",
+        SessionState::Unknown => "outside_apps_session_unknown",
     };
     tr_shared(key, &[("app", app)])
 }
@@ -191,6 +201,8 @@ const ROOT: &str = "outside-apps";
 /// O servidor segura a leitura com `since` por até 8 s.
 const WATCH_SECONDS: u64 = 20;
 const SEND_SECONDS: u64 = 15;
+/// Quanto esperar entre as tentativas de fechar a espera sem rede.
+const CLOSE_AGAIN: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(8)];
 
 impl Api {
     pub async fn outside_apps(&self, since: Option<u64>) -> Result<OutsideView, Failure> {
@@ -199,12 +211,23 @@ impl Api {
         parse(self.server_read(&[ROOT], &query, WATCH_SECONDS).await?)
     }
 
-    pub async fn open_outside_window(&self, kind: Kind) -> Result<(), Failure> {
-        self.server_send(Method::POST, &[ROOT, "window"], Some(json!({"app": kind.key()})), SEND_SECONDS).await.map(drop)
+    /// `id` é sorteado por quem abre: só ele fecha esta espera.
+    pub async fn open_outside_window(&self, kind: Kind, id: &str) -> Result<(), Failure> {
+        self.server_send(Method::POST, &[ROOT, "window"], Some(json!({"app": kind.key(), "id": id})), SEND_SECONDS).await.map(drop)
     }
 
-    pub async fn close_outside_window(&self) -> Result<(), Failure> {
-        self.server_send(Method::DELETE, &[ROOT, "window"], None, SEND_SECONDS).await.map(drop)
+    /// Sem rede, tenta mais algumas vezes: a espera esquecida aberta deixaria um app pedir para entrar sem ninguém olhando.
+    pub async fn close_outside_window(&self, id: &str) -> Result<(), Failure> {
+        let mut waits = CLOSE_AGAIN.into_iter();
+        loop {
+            match self.server_send(Method::DELETE, &[ROOT, "window", id], None, SEND_SECONDS).await {
+                Err(error) if error.status.is_none() => match waits.next() {
+                    Some(wait) => tokio::time::sleep(wait).await,
+                    None => return Err(error),
+                },
+                other => return other.map(drop),
+            }
+        }
     }
 
     pub async fn answer_outside_request(&self, id: &str, allow: bool) -> Result<(), Failure> {
@@ -272,22 +295,23 @@ mod tests {
     }
 
     #[test]
-    fn the_phase_follows_the_window_of_that_app() {
-        let at = |stage: &str, requests: usize| view(json!({"rev": 3, "window": {"kind": "muse", "stage": stage, "expires_at": 9},
+    fn the_phase_follows_only_the_window_this_screen_opened() {
+        let at = |stage: &str, requests: usize| view(json!({"rev": 3, "window": {"id": "ours", "kind": "muse", "stage": stage, "expires_at": 9},
             "requests": (0..requests).map(|n| json!({"id": n.to_string(), "code": "4821", "name": "Muse", "returns_to": "muse.ai"})).collect::<Vec<_>>()}));
-        assert_eq!(phase(&OutsideView::default(), Kind::Muse), Phase::Expired);
-        assert_eq!(phase(&at("waiting", 0), Kind::Claude), Phase::Expired, "a janela é de outro app");
+        assert_eq!(phase(&OutsideView::default(), Some("ours")), Phase::Expired);
+        assert_eq!(phase(&at("found", 1), Some("theirs")), Phase::Expired, "a janela é de outro aparelho");
+        assert_eq!(phase(&at("found", 1), None), Phase::Expired);
         for (stage, requests, expected) in [("waiting", 0, Phase::Steps), ("found", 0, Phase::Steps), ("found", 1, Phase::Allow), ("declined", 0, Phase::Declined),
             ("linking", 1, Phase::Linking), ("linked", 0, Phase::Done)] {
-            assert_eq!(phase(&at(stage, requests), Kind::Muse), expected, "{stage} com {requests}");
+            assert_eq!(phase(&at(stage, requests), Some("ours")), expected, "{stage} com {requests}");
         }
     }
 
     #[test]
     fn what_a_newer_server_sends_does_not_break_the_reading() {
-        let view = view(json!({"rev": 1, "news": true, "window": {"kind": "gemini", "stage": "thinking"},
+        let view = view(json!({"rev": 1, "news": true, "window": {"id": "w", "kind": "gemini", "stage": "thinking"},
             "apps": [{"id": "a", "kind": "gemini", "name": "Gemini", "last_seen": null, "opened": [{"session": "x", "at": 1, "state": "dreaming", "delivered": false}]}]}));
-        assert_eq!(view.window.unwrap(), OutsideWindow { kind: Kind::Other, stage: Stage::Waiting, app_id: None });
+        assert_eq!(view.window.unwrap(), OutsideWindow { id: "w".into(), kind: Kind::Other, stage: Stage::Waiting, app_id: None });
         assert_eq!((view.apps[0].name(), view.apps[0].session().unwrap().state), ("Gemini".to_owned(), SessionState::Unknown));
     }
 
@@ -320,5 +344,6 @@ mod tests {
         assert_ne!(line(SessionState::Done, true), line(SessionState::Done, false));
         assert!(line(SessionState::Working, false).contains("Muse"));
         assert_ne!(session_line("Muse", None), line(SessionState::Closed, false));
+        assert_ne!(line(SessionState::Unknown, false), line(SessionState::Closed, false), "sem saber dela, a tela não diz que fechou");
     }
 }

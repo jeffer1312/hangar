@@ -90,7 +90,7 @@ pub(super) fn host_off(machine: &str) -> Stateful<Div> { vault::alert_banner("ou
 pub(super) fn host_missing() -> Div { settings_alert_banner(theme::Alert::Warning, tr_shared("outside_apps_host_missing", &[])) }
 
 /// Pergunta antes de tirar o acesso do app.
-fn confirm_disconnect(app: &str, window: &mut Window, cx: &mut App, agreed: impl Fn(&mut App) + 'static) {
+pub(super) fn confirm_disconnect(app: &str, window: &mut Window, cx: &mut App, agreed: impl Fn(&mut App) + 'static) {
     chrome::confirm_alert(window, cx, tr_shared("outside_apps_disconnect_title", &[("app", app)]), tr_shared("outside_apps_disconnect_body", &[]),
         tr_shared("outside_apps_disconnect", &[]), ButtonVariant::Danger, move |_, cx| { agreed(cx); true });
 }
@@ -159,24 +159,6 @@ impl OutsidePage {
             .child(chrome::small_icon(IconName::Server, 14., theme::muted()))
             .child(div().min_w_0().text_size(px(13.)).line_height(px(18.)).text_color(theme::muted()).whitespace_normal()
                 .child(tr_shared("outside_apps_host", &[("machine", &self.machine)]))))
-    }
-
-    /// O app que ficou na máquina que era a principal.
-    fn stray(&self, stray: &Stray, cx: &mut Context<Self>) -> Div {
-        let (name, key) = (stray.app.name(), stray.key());
-        let (page, leaving) = (cx.entity(), self.leaving.as_deref() == Some(key.as_str()));
-        let (title, hint) = (tr_shared("outside_apps_stray", &[("app", &name), ("machine", &stray.machine)]), tr_shared("outside_apps_stray_hint", &[("machine", &stray.machine)]));
-        let id = SharedString::from(format!("outside-apps-stray-{key}"));
-        settings_box().debug_selector(|| "outside-apps-stray".into()).px(px(14.)).py(px(12.)).flex().items_center().gap(px(13.))
-            .child(div().size(px(42.)).flex_shrink_0().rounded(px(11.)).bg(theme::inset()).flex().items_center().justify_center().child(logo(stray.app.kind, 42., 11., theme::body_text())))
-            .child(div().flex_1().min_w_0().flex().flex_col()
-                .child(card_title(title, 15.))
-                .child(div().text_size(px(13.5)).line_height(px(19.)).text_color(theme::muted()).whitespace_normal().child(hint)))
-            .child(Button::new(id).outline().small().label(tr_shared("outside_apps_disconnect", &[])).loading(leaving).disabled(self.leaving.is_some())
-                .on_click(move |_, window, cx| {
-                    let (page, key) = (page.clone(), key.clone());
-                    confirm_disconnect(&name, window, cx, move |cx| page.update(cx, |page, cx| page.disconnect_stray(key.clone(), cx)));
-                }))
     }
 
     /// O cartão do app: o caminho do pedido, a sessão mais nova e o que fazer com ela.
@@ -293,12 +275,10 @@ impl Render for OutsidePage {
             };
         };
         let width = page_column_width(f32::from(window.viewport_size().width));
-        let strays = self.strays.iter().map(|stray| self.stray(stray, cx)).collect::<Vec<_>>();
         let page = page.children(unread)
             .when(view.fault, |el| el.child(vault::alert_banner("outside-apps-fault", tr_shared("outside_apps_fault", &[]))))
             .when(self.action_failed, |el| el.child(vault::alert_banner("outside-apps-action-error", tr_shared("outside_apps_action_failed", &[]))))
-            .when(view.address.is_none() && !view.fault, |el| el.child(self.need_connect()))
-            .children(strays);
+            .when(view.address.is_none() && !view.fault, |el| el.child(self.need_connect()));
         let Some(app) = self.shown().cloned() else { return page.child(self.intro(&view, width, cx)).children(self.host_line()) };
         let beside = width >= SIDE_BY_SIDE;
         let right = if beside { width - LIST - GAP } else { width };
@@ -375,26 +355,14 @@ pub(super) mod tests {
     }
 
     #[::gpui::test]
-    fn an_app_left_on_another_machine_has_its_own_line(cx: &mut TestAppContext) {
-        let (page, cx) = show(preview::view(&[], None), cx);
-        assert!(cx.debug_bounds("outside-apps-stray").is_none());
-        page.update(cx, |page, cx| { page.strays.push(preview::stray(Kind::Muse)); cx.notify(); });
-        draw(cx);
-        assert!(cx.debug_bounds("outside-apps-stray").is_some());
-        page.update(cx, |page, cx| { page.look_for_strays(Vec::new(), cx); cx.notify(); });
-        draw(cx);
-        assert!(cx.debug_bounds("outside-apps-stray").is_none(), "a máquina saiu da lista da pessoa");
-    }
-
-    #[::gpui::test]
-    fn a_closed_session_has_nothing_to_open(cx: &mut TestAppContext) {
-        let mut view = preview::view(&[Kind::Muse], None);
-        view.apps[0].opened = vec![OpenedSession { session: "precos".into(), state: SessionState::Closed, delivered: false }];
-        let (page, cx) = show(view.clone(), cx);
-        assert!(cx.debug_bounds("outside-apps-open-session").is_none());
-        view.apps[0].opened[0].state = SessionState::Working;
-        page.update(cx, |page, cx| { page.receive(Ok(view), cx); });
-        draw(cx);
-        assert!(cx.debug_bounds("outside-apps-open-session").is_some());
+    fn only_a_session_that_is_there_can_be_opened(cx: &mut TestAppContext) {
+        let (page, cx) = show(preview::view(&[Kind::Muse], None), cx);
+        for (state, opens) in [(SessionState::Closed, false), (SessionState::Working, true), (SessionState::Unknown, false)] {
+            let mut view = preview::view(&[Kind::Muse], None);
+            view.apps[0].opened = vec![OpenedSession { session: "precos".into(), state, delivered: false }];
+            page.update(cx, |page, cx| { page.receive(Ok(view), cx); });
+            draw(cx);
+            assert_eq!(cx.debug_bounds("outside-apps-open-session").is_some(), opens, "{state:?}");
+        }
     }
 }

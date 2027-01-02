@@ -272,12 +272,20 @@ impl Hangar {
 
     pub(in crate::app) fn main_machine_count(&self) -> usize { rules::machine_count(&self.servers, &self.main_machine.reads) }
 
-    pub(in crate::app) fn main_machine_others(&self, host: &ServerEntry) -> Option<Vec<ServerEntry>> {
-        rules::other_machines(&self.servers, &self.main_machine.reads, host)
+    /// As outras máquinas e se cada uma está respondendo.
+    pub(in crate::app) fn main_machine_others(&self, host: Option<&ServerEntry>) -> Option<Vec<(ServerEntry, bool)>> {
+        let reads = &self.main_machine.reads;
+        rules::other_machines(&self.servers, reads, host).map(|others| others.into_iter().map(|entry| {
+            let answers = matches!(reads.get(&entry.id), Some(rules::Read::Ok(_)));
+            (entry, answers)
+        }).collect())
     }
 
     /// A página dos apps de fora abriu: a leitura guardada pode ser de minutos atrás.
-    pub(in crate::app) fn outside_apps_opened(&mut self, cx: &mut Context<Self>) { self.read_main_machine(Duration::ZERO, cx); }
+    pub(in crate::app) fn outside_apps_opened(&mut self, cx: &mut Context<Self>) {
+        if let Some(strays) = &self.outside_strays { strays.update(cx, |strays, _| strays.read_again()); }
+        self.read_main_machine(Duration::ZERO, cx);
+    }
 
     /// Abre a pergunta da principal, mesmo adiada. Sem máquina que possa ser escolhida agora, a página de Máquinas diz o que há com cada uma.
     pub(in crate::app) fn choose_main_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -446,9 +454,7 @@ struct Chooser {
     opened: Instant,
     /// Hora parada, das prévias e dos testes.
     frozen: Option<f32>,
-    /// O relógio do que se mexe sozinho anda só até `lively`: tela esquecida aberta não gasta quadro.
-    ambient: f32,
-    frame_at: f32,
+    drift: parts::Drift,
     lively: f32,
     focus: HashMap<String, FocusHandle>,
     button: FocusHandle,
@@ -466,7 +472,7 @@ impl Chooser {
             hangar, dialog: None, rows: Vec::new(), machines: Vec::new(), phase: Phase::Choose, before: None, phase_at: 0.95, main: None,
             picked: Turn::default(), linked: Turn::default(), flow: Flow::default(), progress: None, kept: None, error: None,
             foot: Foot::Pick, foot_before: None, foot_at: 0., pressed_at: -1., opened: Instant::now(), frozen: None,
-            ambient: 0., frame_at: 0., lively: LIVELY, focus: HashMap::new(), button: cx.focus_handle().tab_stop(true), scroll: ScrollHandle::new(),
+            drift: Default::default(), lively: LIVELY, focus: HashMap::new(), button: cx.focus_handle().tab_stop(true), scroll: ScrollHandle::new(),
             release: None,
             // Os quadros param com a janela sem foco; na volta é preciso pedir o primeiro.
             _active: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
@@ -675,21 +681,18 @@ impl Chooser {
         let checking = self.phase == Phase::Receive && !is_main;
         let on = if checking { !machine.apart.on } else { is_main && self.picked.on };
         let (server, toggled) = (row.server.clone(), if on { Toggled::True } else { Toggled::False });
-        div().id(SharedString::from(format!("main-machine-row-{}", row.server))).debug_selector(|| format!("main-machine-row-{}", row.server))
+        // Uma frase em cima da outra, para a linha não mudar de altura na troca.
+        let hint = div().relative().child(div().opacity(first).child(row.text.clone()))
+            .when(second > 0.01, |el| el.child(div().absolute().left_0().top_0().whitespace_nowrap().opacity(second).child(other.clone())));
+        parts::row(SharedString::from(format!("main-machine-row-{}", row.server)))
             .role(if checking { Role::CheckBox } else { Role::RadioButton }).aria_toggled(toggled).aria_label(format!("{}. {spoken}", row.name))
             .when_some(self.focus.get(&row.server), |el, focus| el.track_focus(focus))
-            .relative().top(px((1. - shown) * 12.)).opacity(shown * base * (1. - 0.4 * apart))
-            .mb(px(8.)).min_h(px(58.)).px(px(15.)).py(px(8.)).flex_shrink_0().rounded(px(14.)).border_1().border_color(theme::border()).bg(theme::text().opacity(0.035))
-            .flex().items_center().gap(px(13.))
+            .top(px((1. - shown) * 12.)).opacity(shown * base * (1. - 0.4 * apart))
             .when(enabled, |el| el.cursor_pointer().hover(|el| el.bg(theme::hover())).on_click(cx.listener(move |this, _, _, cx| this.click_row(&server, cx))))
             .focus_visible(|el| el.border_color(theme::accent_focus()))
             .when(marked > 0.01, |el| el.child(parts::row_mark(marked)))
             .child(chrome::small_icon(machine.icon, 21., theme::body_text()))
-            .child(div().flex_1().min_w_0().flex().flex_col()
-                .child(div().truncate().text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(row.name.clone()))
-                .child(div().relative().min_h(px(19.)).text_size(px(13.)).line_height(px(19.)).text_color(theme::muted())
-                    .child(div().whitespace_normal().opacity(first).child(row.text.clone()))
-                    .when(second > 0.01, |el| el.child(div().absolute().left_0().top_0().whitespace_nowrap().opacity(second).child(other.clone())))))
+            .child(parts::row_text(row.name.clone(), hint))
             .child(slot)
             .into_any_element()
     }
@@ -741,9 +744,7 @@ impl Chooser {
                 let icon = self.machines.iter().find(|known| known.server == machine.server).map_or(IconName::Laptop, |known| known.icon);
                 let head = if unlinked { format!("{} · {}", machine.name, tr_shared("main_machine_unlinked", &[])) } else { machine.name.clone() };
                 let server = machine.server.clone();
-                div().id(SharedString::from(format!("main-machine-trouble-{}", machine.server))).role(Role::ListItem).aria_label(format!("{head}. {}", machine.reason))
-                    .mb(px(8.)).min_h(px(58.)).px(px(15.)).py(px(10.)).flex_shrink_0().rounded(px(14.)).border_1().border_color(theme::border()).bg(theme::text().opacity(0.035))
-                    .flex().items_center().gap(px(13.))
+                parts::row(SharedString::from(format!("main-machine-trouble-{}", machine.server))).role(Role::ListItem).aria_label(format!("{head}. {}", machine.reason)).py(px(10.))
                     .child(chrome::small_icon(icon, 21., theme::body_text()))
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                         .child(div().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(head))
@@ -778,14 +779,8 @@ impl Chooser {
     }
 
     fn footer(&self, clock: Clock, cx: &mut Context<Self>) -> Div {
-        let shown = clock.run(self.foot_at, SHOW.lasting(200));
         let enabled = matches!(self.foot, Foot::Link(_) | Foot::Continue);
-        let press = clock.bump(self.pressed_at - 0.06, 0.24);
-        let button = div().id("main-machine-go").debug_selector(|| "main-machine-go".into()).role(Role::Button).aria_label(foot_label(&self.foot)).track_focus(&self.button)
-            .relative().flex_1().h(px(50. - 2. * press)).mx(px(8. * press)).rounded(px(14.))
-            .focus_visible(|el| el.shadow(vec![stage::halo(theme::accent_focus(), 0., 2., 0.)]))
-            .children(self.foot_before.as_ref().filter(|_| shown < 0.99).map(foot_face))
-            .child(foot_face(&self.foot).opacity(shown))
+        let button = parts::big_button("main-machine-go", clock, (self.foot_at, self.pressed_at), self.foot_before.as_ref().map(foot_face), foot_face(&self.foot), &self.button)
             .when(enabled, |el| el.cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.press_foot(window, cx))));
         // Ao lado do principal: repetir para quem não recebeu ou, se nada gravou, seguir e responder na próxima abertura.
         let second = match self.phase {
@@ -812,23 +807,13 @@ pub(in crate::app) fn pill(text: String, ink: Hsla, fill: Hsla) -> Div {
     div().flex_shrink_0().px(px(9.)).py(px(2.)).rounded_full().bg(fill).text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(ink).whitespace_nowrap().child(text)
 }
 
-fn foot_label(foot: &Foot) -> String {
+fn foot_face(foot: &Foot) -> (parts::Look, String) {
     match foot {
-        Foot::Pick => tr_shared("main_machine_pick", &[]),
-        Foot::Link(text) => text.clone(),
-        Foot::Syncing => tr_shared("main_machine_syncing", &[]),
-        Foot::Continue => tr_shared("main_machine_continue", &[]),
+        Foot::Pick => (parts::Look::Off, tr_shared("main_machine_pick", &[])),
+        Foot::Link(text) => (parts::Look::Go, text.clone()),
+        Foot::Syncing => (parts::Look::Busy, tr_shared("main_machine_syncing", &[])),
+        Foot::Continue => (parts::Look::Next, tr_shared("main_machine_continue", &[])),
     }
-}
-
-fn foot_face(foot: &Foot) -> Div {
-    let look = match foot {
-        Foot::Pick => parts::Look::Off,
-        Foot::Link(_) => parts::Look::Go,
-        Foot::Syncing => parts::Look::Busy,
-        Foot::Continue => parts::Look::Next,
-    };
-    parts::button_face(look, foot_label(foot))
 }
 
 impl Render for Chooser {
@@ -847,24 +832,19 @@ impl Render for Chooser {
             self.foot_before = Some(std::mem::replace(&mut self.foot, foot));
             self.foot_at = clock.now;
         }
-        if self.frozen.is_none() && !clock.still && clock.now < self.lively {
-            self.ambient += (clock.now - self.frame_at).clamp(0., 0.1);
-            window.request_animation_frame();
-        }
-        self.frame_at = clock.now;
+        self.drift.advance(clock, self.lively, self.frozen.is_some(), window);
 
         let viewport = window.viewport_size();
         let width = (WIDTH - 2.).min(f32::from(viewport.width) - 50.);
         // Em janela baixa quem encolhe é o palco e a lista rola; o botão está sempre à vista.
         let (height, squeeze) = bands(f32::from(viewport.height), self.rows.len(), self.error.is_some());
-        let glow = clock.run(0.35, SHOW.lasting(900)) * if clock.still { 1. } else { 0.8 + 0.2 * (self.ambient * 1.7).sin() };
-        let scene = Scene { width, squeeze, clock, ambient: self.ambient, machines: &self.machines, main: self.main.as_deref(), picked: self.picked,
+        let scene = Scene { width, squeeze, clock, ambient: self.drift.ambient, machines: &self.machines, main: self.main.as_deref(), picked: self.picked,
             linked: self.linked, flow: &self.flow, progress: self.progress.as_ref() };
         // Sem ninguém para receber não há etapas: a lista fica como a pessoa deixou.
         let steps = if self.receivers() > 0 { self.linked.value(clock, 150, SHOW.lasting(220)) } else { 0. };
         let trouble = if self.phase == Phase::Done && !self.troubled().is_empty() { clock.since(self.flow.end, SHOW) } else { 0. };
         div().id("main-machine").debug_selector(|| "main-machine".into()).relative().w_full().h(px(height)).flex().flex_col().text_color(theme::text())
-            .children(parts::backlight(squeeze, glow))
+            .children(parts::backlight(squeeze, self.drift.glow(clock)))
             .map(|el| if squeeze > 0. { el.child(div().flex_shrink_0().flex().justify_center().child(stage::stage(&scene))) } else { el.child(div().flex_shrink_0().h(px(22.))) })
             .child(self.title(clock))
             .child(div().relative().flex_1().min_h_0()

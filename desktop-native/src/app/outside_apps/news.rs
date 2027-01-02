@@ -46,18 +46,6 @@ fn texts(flow: &Flow) -> (&'static str, &'static str) {
     }
 }
 
-/// Como o app está, ao lado dele.
-fn status(flow: &Flow) -> &'static str {
-    match flow.step {
-        scene::Step::Allow => "outside_apps_state_asking",
-        scene::Step::Linking => "outside_apps_linking_title",
-        scene::Step::Done => "outside_apps_connected",
-        _ if flow.found.is_some() => "outside_apps_step_found",
-        _ if flow.copied.is_some() => "outside_apps_step_waiting",
-        _ => "outside_apps_state_missing",
-    }
-}
-
 fn until_next_step(t: f32) -> f32 { if t < REST { FRAME } else { CYCLE - t } }
 
 /// A sessão que o app abriu, na linha de baixo.
@@ -84,7 +72,7 @@ pub(crate) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let compact = width < px(COMPACT_BELOW);
     let connected = vec![false; flow.picks.len()];
     let scene = Scene { width: f32::from(width) - 2., squeeze: (f32::from(width) / 460.).clamp(0.6, 1.), clock, ambient: clock.now, flow: &flow, connected: &connected,
-        name: &name, status: &tr_shared(status(&flow), args) };
+        name: &name, status: &tr_shared(flow.status(), args) };
     let opened = clock.run(SESSION, SHOW);
     div().id("news-outside-apps").relative().w(width).pt(px(if compact { 8. } else { 14. })).rounded(px(9.)).border_1().border_color(theme::border().alpha(0.06))
         .overflow_hidden().text_color(theme::text()).bg(linear_gradient(180., linear_color_stop(theme::chrome(), 0.), linear_color_stop(theme::background(), 1.)))

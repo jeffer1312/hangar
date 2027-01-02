@@ -3,16 +3,15 @@ use super::*;
 
 pub(super) const ADDRESS: &str = "https://notebook.exemplo.hangar.dev.br/mcp";
 
-/// A máquina principal da amostra e a que era antes dela.
+/// A máquina principal da amostra.
 pub(super) const MACHINE: &str = "notebook";
-const BEFORE: &str = "escritorio";
 
 /// Uma leitura com estes apps conectados e, com `window`, a espera deste app aberta nesta etapa.
 pub(super) fn view(kinds: &[Kind], window: Option<(Kind, rules::Stage)>) -> OutsideView {
     let apps = kinds.iter().enumerate().map(|(index, kind)| ConnectedApp {
         id: if *kind == Kind::Other { format!("other-{index}") } else { kind.key().into() }, kind: *kind, last_seen: Some(side::now_seconds() as u64), ..Default::default()
     }).collect();
-    OutsideView { rev: 1, address: Some(ADDRESS.into()), window: window.map(|(kind, stage)| rules::OutsideWindow { kind, stage, app_id: None }), apps, ..Default::default() }
+    OutsideView { rev: 1, address: Some(ADDRESS.into()), window: window.map(|(kind, stage)| rules::OutsideWindow { kind, stage, ..Default::default() }), apps, ..Default::default() }
 }
 
 pub(super) fn asks(count: usize) -> Vec<Ask> {
@@ -28,9 +27,12 @@ pub(super) fn page(view: OutsideView, window: &mut Window, cx: &mut App) -> Enti
     page
 }
 
-/// Um app que ficou na máquina que era a principal.
-pub(super) fn stray(kind: Kind) -> Stray {
-    Stray { machine: BEFORE.into(), server: BEFORE.into(), api: None, app: ConnectedApp { id: kind.key().into(), kind, ..Default::default() } }
+/// A leitura que responde a esta tela: a espera dela é a que a página pediu.
+pub(super) fn hear(page: &Entity<OutsidePage>, mut view: OutsideView, cx: &mut App) {
+    page.update(cx, |page, cx| {
+        if let (Some(window), Some(id)) = (view.window.as_mut(), &page.window) { window.id.clone_from(id); }
+        page.receive(Ok(view), cx);
+    });
 }
 
 /// O palco parado no ponto que o estado pede, montado pelos mesmos toques e pela mesma leitura da tela de verdade.
@@ -46,7 +48,7 @@ fn posed(state: &str, window: &mut Window, cx: &mut App) -> Entity<connector::Co
     });
     if state == "choose" { return stage; }
     let hear = |window: Stage, requests: Vec<Ask>, until: f32, cx: &mut App| {
-        sample.update(cx, |page, cx| { page.receive(Ok(OutsideView { requests, ..view(&[Kind::Chatgpt], Some((Kind::Muse, window))) }), cx); });
+        self::hear(&sample, OutsideView { requests, ..view(&[Kind::Chatgpt], Some((Kind::Muse, window))) }, cx);
         stage.update(cx, |stage, cx| stage.play(until, cx));
     };
     hear(Stage::Waiting, Vec::new(), 5., cx);
@@ -130,7 +132,10 @@ impl Hangar {
         };
         let sample = page(view, window, cx);
         if state != "intro" { sample.update(cx, |page, _| { page.histories.insert(Kind::Muse.key().into(), history::History::sample(deeds())); }); }
-        if state == "stray" { sample.update(cx, |page, _| page.strays.push(stray(Kind::Chatgpt))); }
+        if state == "stray" {
+            let runtime = self.runtime.clone();
+            self.outside_strays = Some(cx.new(|_| Strays::sample(runtime, Kind::Chatgpt, "escritorio")));
+        }
         // Chave vazia: a amostra não é de máquina nenhuma.
         self.outside_apps_page = Some((Default::default(), sample));
         self.open_settings(Page::OutsideApps, window, cx);

@@ -2,7 +2,7 @@
 use super::*;
 use super::main_machine::{RADIUS, TITLE, WIDTH, bands};
 use gpui_kit::component::{WindowExt, dialog::DialogId};
-use parts::{Look, StepEnd};
+use parts::{Look, StepEnd, row, row_text};
 use scene::{CAPS, Flow, Scene, Step, lands};
 use stage::Clock;
 
@@ -72,16 +72,14 @@ pub(super) struct Connector {
     opened: Instant,
     /// Hora parada, das prévias e dos testes.
     pub(super) frozen: Option<f32>,
-    /// O relógio do que se mexe sozinho anda só até `lively`: tela esquecida aberta não gasta quadro.
-    ambient: f32,
-    frame_at: f32,
+    drift: parts::Drift,
     lively: f32,
     focus: Vec<FocusHandle>,
     button: FocusHandle,
     scroll: ScrollHandle,
     wake: Option<Task<()>>,
     closed: bool,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Connector {
@@ -92,10 +90,12 @@ impl Connector {
             cx.observe(&page, |_, _, cx| cx.notify()),
             // Os quadros param com a janela sem foco; na volta é preciso pedir o primeiro.
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            // Quem fecha todos os diálogos de uma vez não avisa nenhum deles.
+            cx.on_release(|connector, cx| connector.left(cx)),
         ];
         Self {
             machine: page.read(cx).machine.clone(), page, dialog: None, flow: Flow::new(count), asks: Vec::new(), other: None, unreachable: false, connected: None, again: None, foot: None, foot_before: None,
-            foot_at: 0., pressed_at: -1., opened: Instant::now(), frozen: None, ambient: 0., frame_at: 0., lively: LIVELY,
+            foot_at: 0., pressed_at: -1., opened: Instant::now(), frozen: None, drift: Default::default(), lively: LIVELY,
             focus: (0..count).map(|_| cx.focus_handle().tab_stop(true)).collect(), button: cx.focus_handle().tab_stop(true), scroll: ScrollHandle::new(), wake: None,
             closed: false, _subscriptions,
         }
@@ -200,12 +200,11 @@ impl Connector {
         self.left(cx);
     }
 
-    /// O diálogo saiu, pelo botão, pelo X ou pelo Esc.
-    fn left(&mut self, cx: &mut Context<Self>) {
+    /// O diálogo saiu, pelo botão, pelo X, pelo Esc ou levado por outra tela.
+    fn left(&mut self, cx: &mut App) {
         if std::mem::replace(&mut self.closed, true) { return; }
-        let abandoned = !matches!(self.flow.step, Step::Choose | Step::Done);
         let connected = self.connected.take();
-        self.page.update(cx, |page, cx| page.stage_closed(abandoned, connected, cx));
+        self.page.update(cx, |page, cx| page.stage_closed(connected, cx));
     }
 
     /// Setas andam pela lista.
@@ -220,15 +219,13 @@ impl Connector {
 
     /// O que a última leitura muda na tela.
     fn hear(&mut self, clock: Clock, cx: &mut Context<Self>) {
-        let (view, pending, failed) = { let page = self.page.read(cx); (page.view.clone(), page.pending, page.failed) };
+        let (view, pending, failed, own) = { let page = self.page.read(cx); (page.view.clone(), page.pending, page.failed, page.window.clone()) };
         if failed == Some(Pending::Opening) && self.flow.step == Step::Steps { self.flow.give_up(clock.now); }
         let Some(view) = view else { return };
         self.unreachable = view.address.is_none() && self.flow.step != Step::Done;
         // Até a espera abrir, a leitura é de antes dela e diria que o tempo acabou.
         if pending == Some(Pending::Opening) || self.flow.step == Step::Choose { return; }
-        let Some(kind) = self.entry().map(|entry| entry.kind) else { return };
-        let phase = rules::phase(&view, kind);
-        let window = view.window.as_ref().filter(|window| window.kind == kind);
+        let (phase, window) = (rules::phase(&view, own.as_deref()), view.own_window(own.as_deref()));
         if phase == Phase::Allow { self.asks = view.requests.clone(); }
         if let Some(app) = window.and_then(|window| window.app_id.as_ref()).and_then(|id| view.apps.iter().find(|app| app.id == *id)) {
             (self.other, self.connected) = (Some(app.name.clone()), Some(app.id.clone()));
@@ -279,20 +276,6 @@ impl Connector {
     }
 
     fn code(&self) -> &str { self.asks.first().map(|ask| ask.code.as_str()).unwrap_or_default() }
-
-    /// Como o app está, ao lado dele no palco.
-    fn status(&self) -> String {
-        let name = self.name();
-        let app: &[(&str, &str)] = &[("app", &name)];
-        tr_shared(match self.flow.step {
-            Step::Allow => "outside_apps_state_asking",
-            Step::Linking => "outside_apps_linking_title",
-            Step::Done => "outside_apps_connected",
-            Step::Steps if self.flow.found.is_some() => "outside_apps_step_found",
-            Step::Steps if self.flow.copied.is_some() => "outside_apps_step_waiting",
-            _ => "outside_apps_state_missing",
-        }, app)
-    }
 
     fn title(&self, clock: Clock) -> Stateful<Div> {
         let block = |step: Step, shown: f32, from: f32| {
@@ -468,17 +451,9 @@ impl Connector {
     }
 
     fn footer(&self, clock: Clock, error: Option<&str>, busy: bool, cx: &mut Context<Self>) -> Div {
-        let shown = clock.run(self.foot_at, SHOW.lasting(200));
-        let press = clock.bump(self.pressed_at - 0.06, 0.24);
-        let button = self.foot.as_ref().map(|foot| {
-            let enabled = foot.act != Act::Nothing;
-            div().id("outside-apps-go").debug_selector(|| "outside-apps-go".into()).role(Role::Button).aria_label(foot.label.clone()).track_focus(&self.button)
-                .relative().flex_1().h(px(50. - 2. * press)).mx(px(8. * press)).rounded(px(14.))
-                .focus_visible(|el| el.shadow(vec![stage::halo(theme::accent_focus(), 0., 2., 0.)]))
-                .children(self.foot_before.as_ref().filter(|_| shown < 0.99).map(|foot| parts::button_face(foot.look, foot.label.clone())))
-                .child(parts::button_face(foot.look, foot.label.clone()).opacity(shown))
-                .when(enabled, |el| el.cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.press(window, cx))))
-        });
+        let face = |foot: &Foot| (foot.look, foot.label.clone());
+        let button = self.foot.as_ref().map(|foot| parts::big_button("outside-apps-go", clock, (self.foot_at, self.pressed_at), self.foot_before.as_ref().map(face), face(foot), &self.button)
+            .when(foot.act != Act::Nothing, |el| el.cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.press(window, cx)))));
         let name = self.name();
         let handed = self.flow.step == Step::Steps && !self.unreachable && self.flow.copied.is_some();
         let side = self.entry().filter(|_| handed).map(|entry| if entry.handoff == Handoff::Open {
@@ -514,19 +489,6 @@ impl Connector {
     }
 }
 
-/// Uma linha da lista, como as da máquina principal.
-fn row(id: SharedString) -> Stateful<Div> {
-    let selector = id.to_string();
-    div().id(id).debug_selector(move || selector).relative().mb(px(8.)).min_h(px(58.)).px(px(15.)).py(px(8.)).flex_shrink_0().rounded(px(14.))
-        .border_1().border_color(theme::border()).bg(theme::text().opacity(0.035)).flex().items_center().gap(px(13.))
-}
-
-fn row_text(name: String, hint: String) -> Div {
-    div().flex_1().min_w_0().flex().flex_col()
-        .child(div().truncate().text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(name))
-        .child(div().text_size(px(13.)).line_height(px(19.)).text_color(theme::muted()).whitespace_normal().child(hint))
-}
-
 impl Render for Connector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let clock = self.clock(cx);
@@ -543,26 +505,22 @@ impl Render for Connector {
             self.foot_before = std::mem::replace(&mut self.foot, foot);
             self.foot_at = clock.now;
         } else { self.foot = foot; }
-        if self.frozen.is_none() && !clock.still && clock.now < self.lively {
-            self.ambient += (clock.now - self.frame_at).clamp(0., 0.1);
-            window.request_animation_frame();
-        }
-        self.frame_at = clock.now;
+        self.drift.advance(clock, self.lively, self.frozen.is_some(), window);
 
         let viewport = window.viewport_size();
         let width = (WIDTH - 2.).min(f32::from(viewport.width) - 50.);
         // Em janela baixa quem encolhe é o palco e a lista rola; o botão está sempre à vista.
         let (height, squeeze) = bands(f32::from(viewport.height), self.focus.len(), error.is_some());
-        let glow = clock.run(0.35, SHOW.lasting(900)) * if clock.still { 1. } else { 0.8 + 0.2 * (self.ambient * 1.7).sin() };
-        let (name, status) = (self.name(), self.status());
-        let scene = Scene { width, squeeze, clock, ambient: self.ambient, flow: &self.flow, connected: &connected, name: &name, status: &status };
+        let name = self.name();
+        let status = tr_shared(self.flow.status(), &[("app", &name)]);
+        let scene = Scene { width, squeeze, clock, ambient: self.drift.ambient, flow: &self.flow, connected: &connected, name: &name, status: &status };
         let panel = self.panel(self.flow.step);
         let before = self.flow.before.map(|step| self.panel(step)).filter(|before| *before != panel);
         // A lista de antes sai enquanto a nova entra.
         let shown = if before.is_some() { clock.run(self.flow.step_at, SHOW.lasting(220)) } else { 1. };
         let leaving = before.filter(|_| shown < 0.99).map(|before| self.panel_list(before, clock, 1. - shown, &connected, true, cx));
         div().id("outside-apps").debug_selector(|| "outside-apps".into()).relative().w_full().h(px(height)).flex().flex_col().text_color(theme::text())
-            .children(parts::backlight(squeeze, glow))
+            .children(parts::backlight(squeeze, self.drift.glow(clock)))
             .map(|el| if squeeze > 0. { el.child(div().flex_shrink_0().flex().justify_center().child(scene::draw(&scene))) } else { el.child(div().flex_shrink_0().h(px(22.))) })
             .child(self.title(clock))
             .child(div().relative().flex_1().min_h_0().children(leaving).child(self.panel_list(panel, clock, shown, &connected, busy, cx)))
@@ -605,7 +563,7 @@ mod tests {
     }
 
     fn hear(page: &Entity<OutsidePage>, view: OutsideView, cx: &mut VisualTestContext) {
-        page.update(cx, |page, cx| { page.receive(Ok(view), cx); });
+        cx.update(|_, cx| preview::hear(page, view, cx));
         draw(cx);
         draw(cx);
     }
@@ -684,6 +642,35 @@ mod tests {
             stage.hear(clock, cx);
             assert!(stage.texts(Step::Choose, clock).1.contains(preview::MACHINE));
         });
+    }
+
+    /// Um palco nos passos do Muse, sem diálogo por fora.
+    fn loose_stage(page: &Entity<OutsidePage>, cx: &mut VisualTestContext) -> Entity<Connector> {
+        cx.update(|window, cx| {
+            page.update(cx, |page, cx| page.stage_opened(cx));
+            cx.new(|cx| { let mut stage = Connector::new(page.clone(), window, cx); stage.direct(Kind::Muse, cx); stage })
+        })
+    }
+
+    #[::gpui::test]
+    fn a_wait_opened_on_another_device_ends_this_one(cx: &mut TestAppContext) {
+        let (page, cx) = open_stage(None, cx);
+        let stage = loose_stage(&page, cx);
+        let step = |cx: &mut VisualTestContext| stage.update(cx, |stage, cx| { let clock = stage.clock(cx); stage.hear(clock, cx); stage.flow.step });
+        cx.update(|_, cx| preview::hear(&page, preview::view(&[], Some((Kind::Muse, rules::Stage::Waiting))), cx));
+        assert_eq!(step(cx), Step::Steps);
+        page.update(cx, |page, cx| { page.receive(Ok(preview::view(&[], Some((Kind::Muse, rules::Stage::Found)))), cx); });
+        assert_eq!(step(cx), Step::Expired);
+    }
+
+    #[::gpui::test]
+    fn a_stage_dropped_without_closing_gives_its_wait_back(cx: &mut TestAppContext) {
+        let (page, cx) = open_stage(None, cx);
+        let stage = loose_stage(&page, cx);
+        assert!(page.read_with(cx, |page, _| page.connecting && page.window.is_some()));
+        drop(stage);
+        cx.update(|_, _| {});
+        assert!(page.read_with(cx, |page, _| !page.connecting && page.window.is_none()));
     }
 
     #[::gpui::test]
