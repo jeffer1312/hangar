@@ -1166,7 +1166,7 @@ pub const CLIENT_CODES: &[&str] = &[
 /// app troca o nome novo por `other`, mas a família do prefixo ainda diz de onde veio.
 pub const FAMILIES: &[&str] = &[
     "acao", "leitura", "activity", "ai_consent", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
-    "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "integrations", "js",
+    "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "heavy_commands", "integrations", "js",
     "lista", "login", "machines", "main_machine", "night", "orientation", "page", "push", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
     "tour", "update", "update_all", "voice", "voz", "work_review",
 ];
