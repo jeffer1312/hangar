@@ -424,7 +424,7 @@ pub(super) fn timeline_step(last: bool, node: Div, content: Div) -> Div {
 }
 
 pub(super) fn thought_node() -> Div {
-    if steps_look::on() { return steps_look::tile(IconName::Brain, theme::work(theme::Work::Think), 22.).mt(px(1.)); }
+    if steps_look::on() { return steps_look::brain_tile().mt(px(1.)); }
     if theme::before_themes() {
         return div().flex_none().size(px(22.)).mt(px(1.)).rounded_full().bg(theme::accent().alpha(0.15))
             .flex().items_center().justify_center()
@@ -654,7 +654,7 @@ impl Hangar {
             .child(div().w_full().flex().items_center().gap(px(if spread { 10. } else { 16. }))
                 .when(spread, |el| el.justify_between())
                 .child(div().min_w_0().when(spread, |el| el.flex_1()).flex().items_center().gap(px(8.)).overflow_hidden()
-                    .child(if steps_look::on() && pulse_slot.is_none() { steps_look::tile(IconName::Brain, theme::work(theme::Work::Think), 22.) } else { chrome::brain_badge(24., 15., pulse_slot) })
+                    .child(if steps_look::on() && pulse_slot.is_none() { steps_look::brain_tile() } else { chrome::brain_badge(24., 15., pulse_slot) })
                     .child(headline_el)
                     .when(!shown_meta.is_empty(), |el| {
                         el.child(div().min_w_0().truncate().text_size(px(12.)).text_color(if block { theme::faint() } else { theme::muted() })

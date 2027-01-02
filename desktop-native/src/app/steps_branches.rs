@@ -1,8 +1,8 @@
 //! Os subagentes dentro do bloco do estilo Etapas: a linha do trabalho se divide na chamada, cada um segue no ramo da cor dele e
 //! todos voltam para a linha quando o último termina.
 use super::*;
-use super::{agent_group::{AgentLine, AgentPhase, STEPS, chevron, group_time}, capsule_look::timeline_step, chrome::{keyed_view, motion_allowed, pulse, pulse_phase},
-    panes::Area, steps_look::{StepText, fold, step_label, tile, work_icon, work_of}, working_orb::paint_dot};
+use super::{agent_group::{AgentLine, AgentPhase, CUT, STEPS, chevron, group_facts}, capsule_look::timeline_step, chrome::{keyed_view, motion_allowed, pulse, pulse_phase},
+    main_machine::stage::{Spot, on_curve}, panes::Area, steps_look::{StepText, fold, step_label, tile, work_icon, work_of}, working_orb::paint_dot};
 use std::{cell::{Cell, RefCell}, f32::consts::{PI, TAU}, rc::Rc};
 
 /// Centro dos ícones do bloco, de onde os ramos saem.
@@ -37,16 +37,9 @@ fn lane_x(n: usize, count: usize) -> f32 {
 /// Onde começa o desenho do subagente, à direita do último ramo.
 fn indent(count: usize) -> f32 { lane_x(count.saturating_sub(1), count) + 20. }
 
-type Spot = (f32, f32);
-
 fn bend(from: Spot, out: Spot, back: Spot, to: Spot) -> Vec<Spot> {
     const PARTS: usize = 14;
-    (0..=PARTS).map(|n| {
-        let t = n as f32 / PARTS as f32;
-        let u = 1. - t;
-        let at = |a: f32, b: f32, c: f32, d: f32| u * u * u * a + 3. * u * u * t * b + 3. * u * t * t * c + t * t * t * d;
-        (at(from.0, out.0, back.0, to.0), at(from.1, out.1, back.1, to.1))
-    }).collect()
+    (0..=PARTS).map(|n| on_curve(&[from, out, back, to], n as f32 / PARTS as f32)).collect()
 }
 
 /// O começo do caminho, até `share` do comprimento dele.
@@ -239,7 +232,7 @@ impl RenderOnce for BranchPulse {
 /// O estado do subagente no fim da linha dele.
 fn state_pill(phase: &AgentPhase, tint: Hsla) -> Option<Div> {
     let (text, color, fill, icon) = match phase {
-        AgentPhase::Running => (tr("steps_agent_working"), tint, theme::tint_fill(tint), None),
+        AgentPhase::Running => (tr("working"), tint, theme::tint_fill(tint), None),
         AgentPhase::Done => (tr("steps_agent_done"), theme::success_text(), theme::tint_fill(theme::success()), Some(IconName::CircleCheck)),
         AgentPhase::Failed => (tr("tool_failed"), theme::danger_text(), theme::tint_fill(theme::danger()), Some(IconName::CircleX)),
         AgentPhase::Waiting | AgentPhase::Unsure(_) => return None,
@@ -312,7 +305,7 @@ fn assemble(stops: Stops, branches: Vec<Branch>, facts: String, failed: usize, d
     div().relative().w_full().flex().flex_col().child(call).children(rows).children(returned).child(lanes(stops, look)).children(pulses)
 }
 
-fn is_agent(event: &ChatEvent) -> bool { conversation::is_agent_call(event.tool_name.as_deref()) }
+pub(super) fn is_agent(event: &ChatEvent) -> bool { conversation::is_agent_call(event.tool_name.as_deref()) }
 
 impl Hangar {
     /// O subagente desta chamada ainda trabalha.
@@ -349,14 +342,14 @@ impl Hangar {
     pub(super) fn render_branch_lines(&self, id: String, lines: &[AgentLine], row: &str, last: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let count = lines.len();
         let still = self.linked_still();
-        let whole = !lines.iter().any(|line| matches!(line.phase, AgentPhase::Running | AgentPhase::Waiting));
+        // De estado desconhecido não se diz que voltou.
+        let whole = lines.iter().all(|line| matches!(line.phase, AgentPhase::Done | AgentPhase::Failed));
         let draw = if whole || still { 1. } else { motion::enter(SharedString::from(format!("{id}-draw")), DRAW, window, cx) };
         let back = if still { if whole { 1. } else { 0. } } else { motion::turn_alone(SharedString::from(format!("{id}-back")), whole, BACK, window, cx) };
         let stops = Stops::default();
         let mut branches = Vec::with_capacity(count);
         for (n, line) in lines.iter().enumerate() { branches.push(self.render_branch(&stops, line, n, count, row, still, window, cx)); }
-        let calls = lines.iter().map(|line| line.calls).collect::<Option<Vec<_>>>().map(|calls| calls.into_iter().sum::<u64>() as usize);
-        let facts = [group_time(lines).map(chrome::format_elapsed), calls.map(|calls| rows::counted("chip_calls", calls))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let facts = group_facts(lines);
         let failed = lines.iter().filter(|line| line.phase == AgentPhase::Failed).count();
         assemble(stops, branches, facts, failed, draw, back, last)
     }
@@ -375,17 +368,20 @@ impl Hangar {
         let head = head_button(key.clone(), &face, drawn, self.agent_time(Area::Conversation, &key, line, live), fold.turn, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx)));
         let chat = (!self.in_tab_preview).then(|| {
-            let (label, request) = (tr_shared("linked_children_open", &[]), line.request.clone());
+            let (label, request, listed) = (tr_shared("linked_children_open", &[]), line.request.clone(), line.listed.clone());
             Button::new(SharedString::from(format!("{key}-chat")))
                 .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::faint()).hover(theme::hover()).active(theme::hover()))
                 .size(px(26.)).p(px(0.)).rounded(px(7.)).tooltip(label.clone()).accessibility_label(format!("{label}: {}", line.task))
                 .child(chrome::small_icon(IconName::ExternalLink, 13., theme::faint()))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_agent(request.clone(), cx)))
+                .on_click(cx.listener(move |this, _, _, cx| match &listed {
+                    Some(id) => this.open_listed_agent(id, request.1.clone(), cx),
+                    None => this.open_agent(request.clone(), cx),
+                }))
         });
         let mut rows = vec![head_row(stops, n, count, head, chat)];
         if fold.shown() && !line.runs.is_empty() {
             let end = line.runs.len() - 1;
-            let arrived = line.runs.last().filter(|_| live)
+            let arrived = line.runs.last().filter(|step| live && step.n != CUT)
                 .map_or(1., |step| motion::enter(SharedString::from(format!("{key}-step-{}", step.n)), motion::TOOL_REVEAL, window, cx));
             let kept = line.runs.len().saturating_sub(STEPS);
             // A ação que chega abre o lugar dela enquanto a mais velha fecha o seu.

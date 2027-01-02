@@ -6100,7 +6100,6 @@
   "native_steps_agents_back_1": "O subagente voltou",
   "native_steps_agents_back": "Os {n} subagentes voltaram",
   "native_steps_agents_working": "Subagentes trabalhando",
-  "native_steps_agent_working": "Trabalhando",
   "native_steps_agent_done": "Pronto",
   "native_steps_read_output": "Leu a saída de um comando",
   "native_steps_no_output": "Terminou sem mostrar nada.",

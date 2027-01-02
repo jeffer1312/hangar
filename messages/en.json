@@ -6100,7 +6100,6 @@
   "native_steps_agents_back_1": "The subagent is back",
   "native_steps_agents_back": "The {n} subagents are back",
   "native_steps_agents_working": "Subagents working",
-  "native_steps_agent_working": "Working",
   "native_steps_agent_done": "Done",
   "native_steps_read_output": "Read a command's output",
   "native_steps_no_output": "Finished with no output.",

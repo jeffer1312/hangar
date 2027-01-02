@@ -4275,7 +4275,8 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **A volta fica logo depois dos ramos.** Com o subagente em segundo plano, o que o agente fez nesse meio tempo aparece abaixo da volta, e não
   ao lado dos ramos: levar os ramos por trás das etapas seguintes apertaria o texto.
 - **Chamados por um script.** A chamada feita de dentro de um script só entra na conversa no fim dele. Até lá os ramos saem da lista de
-  subagentes: os nascidos depois do script e sem chamada na conversa.
+  subagentes: os nascidos depois do script e sem chamada na conversa. O lançado por outro subagente fica fora (`parentAgentId` na rota), e com
+  algum de estado desconhecido o desenho não diz que eles voltaram.
 - **Ações juntas e título.** Ações seguidas do mesmo tipo viram uma linha ("Rodou 5 comandos"), como no mock; a lista traz só as 12 últimas, e
   a conta que começa no corte leva "+". O bloco com subagentes se chama pelo tempo que levou, e a conta de pensamentos vai para o resumo.
 - **Depois do último.** O bloco fica aberto um instante para dar tempo de ver as linhas se juntarem; a animação vale também quando a última

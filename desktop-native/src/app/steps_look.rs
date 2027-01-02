@@ -21,7 +21,8 @@ const STEP_IN: motion::Spec = motion::ROW_IN.lasting(320);
 /// Um pouco mais longo que a entrada de uma etapa: enquanto o bloco se monta, nenhuma delas entra andando.
 const SETTLE: motion::Spec = motion::ROW_IN.lasting(380);
 const MARK: motion::Spec = motion::ROW_CHECK.lasting(360);
-const RETURN: motion::Spec = motion::ROW_IN.after(2400);
+/// Quanto o bloco ainda espera aberto depois do último subagente.
+const RETURN: Duration = Duration::from_millis(2400);
 const STAGGER: u64 = 28;
 const STAGGERED: usize = 9;
 /// Marca da assinatura da linha que fecha o turno.
@@ -173,6 +174,8 @@ fn is_script(call: &ChatEvent) -> bool {
     call.tool_name.as_deref() == Some("REPL")
         || conversation::family(call.tool_name.as_deref()) == Family::Run && has("code") && !has("command") && !has("cmd")
 }
+
+pub(super) fn brain_tile() -> Div { tile(IconName::Brain, theme::work(Work::Think), 22.) }
 
 pub(super) fn step_text(call: &ChatEvent) -> StepText {
     let name = call.tool_name.as_deref();
@@ -362,15 +365,15 @@ fn header_title(summary: &CapsuleSummary) -> (String, Option<String>) {
 }
 
 /// Quem trabalhou e que tipos de ação foram usados, no fim do bloco fechado.
-fn used(events: &[ChatEvent], tools: &[Tool]) -> Div {
+fn used(events: &[ChatEvent], tools: &[Tool], agents: usize) -> Div {
     const KINDS: [(Work, IconName); 5] = [(Work::Command, IconName::Terminal), (Work::Look, IconName::FileText), (Work::Edit, IconName::FilePen),
         (Work::Web, IconName::Globe), (Work::Tool, IconName::Plug)];
     const AGENTS: usize = 3;
-    let (mut agents, mut seen) = (0, [false; KINDS.len()]);
-    for event in tools.iter().map(|t| &events[t.call]).filter(|event| event.kind != "thinking") {
-        if conversation::is_agent_call(event.tool_name.as_deref()) { agents += 1; continue; }
-        // Com todos os tipos já vistos, falta só contar subagente.
-        if seen.contains(&false) { let kind = work_kind(event); if let Some(at) = KINDS.iter().position(|(k, _)| *k == kind) { seen[at] = true; } }
+    let mut seen = [false; KINDS.len()];
+    for event in tools.iter().map(|t| &events[t.call]).filter(|event| event.kind != "thinking" && !steps_branches::is_agent(event)) {
+        let kind = work_kind(event);
+        if let Some(at) = KINDS.iter().position(|(k, _)| *k == kind) { seen[at] = true; }
+        if !seen.contains(&false) { break; }
     }
     div().flex_none().flex().items_center().gap(px(5.))
         .children((0..agents.min(AGENTS)).map(|n| steps_branches::mark(n, 18.)))
@@ -410,7 +413,7 @@ pub(super) fn header_button(id: String, events: &[ChatEvent], tools: &[Tool], su
                 .when_some(memory, |el, memory| el.child(div().flex_none().text_color(theme::accent_text()).child(memory)))
                 .when_some(failed, |el, failed| el.child(div().flex_none().flex().items_center().gap(px(5.)).text_color(theme::danger())
                     .child(chrome::small_icon(IconName::CircleX, 14., theme::danger())).child(failed))))
-            .when(turn < 1., |el| el.child(used(events, tools).opacity(1. - turn)))
+            .when(turn < 1., |el| el.child(used(events, tools, summary.agents).opacity(1. - turn)))
             .when_some(clock, |el, clock| el.child(div().flex_none().text_size(px(12.)).text_color(theme::faint()).child(clock)))
             .child(agent_group::chevron(turn)))
 }
@@ -644,7 +647,7 @@ impl Hangar {
         let mut runs = step_runs(&self.chat.events, &visible);
         // Com subagente trabalhando o bloco segue aberto depois do turno: fechado, ele esconderia quem ainda roda. E espera um
         // pouco depois do último, para dar tempo de ver os ramos voltarem.
-        let returning = summary.agents > 0 && { let left = motion::turn_alone(SharedString::from(format!("{row}-returning")), branched, RETURN, window, cx); branched || left > 0. };
+        let returning = summary.agents > 0 && self.returning(row, branched, window, cx);
         let live = live || returning;
         if !live && runs.len() == 1 && runs[0].len() == 1 && summary.agents == 0 {
             let step = self.render_step(visible[0], row, summary.first_ts, true, window, cx);
@@ -677,8 +680,8 @@ impl Hangar {
         let body = fold_state.shown().then(|| {
             let hidden = if runs.len() > RECENT + 2 { runs.len() - RECENT } else { 0 };
             // Os subagentes não ficam atrás de "etapas anteriores", a não ser que o bloco tenha seguido muito além deles.
-            let hidden = runs.iter().position(|run| self.branch_open(visible[run.start].call))
-                .or_else(|| runs.iter().rposition(|run| conversation::is_agent_call(self.chat.events[visible[run.start].call].tool_name.as_deref())))
+            let hidden = runs.iter().position(|run| visible[run.clone()].iter().any(|tool| self.branch_open(tool.call)))
+                .or_else(|| runs.iter().rposition(|run| steps_branches::is_agent(&self.chat.events[visible[run.start].call])))
                 .filter(|at| returning || runs.len() - at <= 2 * RECENT).map_or(hidden, |at| hidden.min(at));
             let settled = !live || still || motion::enter(SharedString::from(format!("{row}-settled")), SETTLE, window, cx) >= 1.;
             let mut rows: Vec<AnyElement> = Vec::new();
@@ -706,18 +709,14 @@ impl Hangar {
                 }
             }
             let recent = &runs[hidden..];
-            let scripted = |run: &std::ops::Range<usize>, events: &[ChatEvent]| {
-                let first = &events[visible[run.start].call];
-                conversation::is_agent_call(first.tool_name.as_deref()) && conversation::is_script_call(&first.id)
-            };
-            let order: Vec<bool> = runs.iter().map(|run| scripted(run, &self.chat.events)).collect();
+            let order: Vec<bool> = runs.iter().map(|run| &self.chat.events[visible[run.start].call])
+                .map(|first| steps_branches::is_agent(first) && conversation::is_script_call(&first.id)).collect();
             // Quantos lotes de script vieram antes: o desenho ao vivo e o da conversa usam a mesma conta e seguem como um só.
             let batches = |at: usize| order[..at].iter().filter(|scripted| **scripted).count();
             for (n, run) in recent.iter().enumerate() {
                 let tools = &visible[run.clone()];
                 let last = !absorbed && apart.is_empty() && n + 1 == recent.len();
-                let agents = conversation::is_agent_call(self.chat.events[tools[0].call].tool_name.as_deref());
-                let scripted = agents && conversation::is_script_call(&self.chat.events[tools[0].call].id);
+                let (agents, scripted) = (steps_branches::is_agent(&self.chat.events[tools[0].call]), order[hidden + n]);
                 let batch = scripted.then(|| batches(hidden + n));
                 let step = self.render_steps_run(tools, row, batch, summary.first_ts, last, &mut sent_inside, window, cx);
                 let step = fold_state.row(n, step);
@@ -744,6 +743,28 @@ impl Hangar {
             sent.push(div().pl(px(37.)).pt(px(4.)).pb(px(4.)).child(self.render_refs(&format!("{row}-{key}-sent"), refs, ts, cx)));
         }
         div().w_full().flex().flex_col().child(header).children(body.map(|body| fold_state.wrap(body))).children(sent).into_any_element()
+    }
+
+    /// Se o bloco segue aberto pelos subagentes: enquanto algum trabalha e um pouco depois do último.
+    fn returning(&self, row: &str, working: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let key = ElementId::Name(format!("{row}-returning").into());
+        let (ended, at) = window.with_global_id(key, |id, window| window.with_element_state(id, |state: Option<(bool, Option<Instant>)>, _| {
+            let (was, at) = state.unwrap_or((working, None));
+            let ended = was && !working;
+            let at = if ended { Some(Instant::now()) } else { at.filter(|_| !working) };
+            ((ended, at), (working, at))
+        }));
+        if ended {
+            let row = row.to_owned();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(RETURN).await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(at) = this.row_of(&row) { this.list_state.remeasure_items(at..at + 1); }
+                    this.notify_areas(panes::AreaSet::CONVERSATION, cx);
+                });
+            }).detach();
+        }
+        working || at.is_some_and(|at| at.elapsed() < RETURN)
     }
 
     /// O bloco do turno em curso. Segue sendo à espera de uma permissão, ou com uma página mostrada abaixo dele.
@@ -933,7 +954,7 @@ pub(crate) fn sample_block(id: &str, events: &[ChatEvent], open: bool, detail: O
             let text = if thought {
                 StepText::thought(call.text.as_deref().unwrap_or_default())
             } else if run.len() > 1 { run_text(events, &tools[run.clone()]) } else { step_text(call) };
-            let node = if thought { capsule_look::thought_node() } else { step_node(call, text.icon, false, false, 1.) };
+            let node = if thought { brain_tile().mt(px(1.)) } else { step_node(call, text.icon, false, false, 1.) };
             let ending = if run.len() > 1 { None } else { step_ending(call, result, false, false) };
             let shown = fold(format!("{id}-{n}-fold"), detail == Some(n), false, window, cx);
             let line = step_button(format!("{id}-{n}"), &text, ending, shown.turn, cx).tab_stop(false);

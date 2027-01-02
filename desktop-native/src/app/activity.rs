@@ -3,7 +3,7 @@
 //! esta view, em pedidos numerados, e a chegada redesenha só ela; a conta de subagentes no disco, que decide se a aba e o
 //! botão existem, é do `Hangar`, como no `Chat.svelte`.
 use super::*;
-use super::subagent::SubConversation;
+use super::{agent_group::AgentPhase, steps_branches, subagent::SubConversation};
 use crate::appearance::SideTab;
 use crate::conversation::{Activity, AgentRun, TaskStatus, prompt_key};
 use hangar_api::state::{CodexCommand, CodexSubagent};
@@ -110,23 +110,18 @@ pub(super) enum ActivityReply {
     TaskStopped(SessionKey, String, u64, Result<Value, Failure>),
 }
 
-/// Um subagente que a conversa ainda não traz, como a lista do disco o conta.
-pub(super) struct SubApart<'a> {
-    pub id: &'a str, pub kind: Option<&'a str>, pub title: Option<&'a str>, pub prompt: Option<&'a str>, pub model: Option<&'a str>,
-    pub calls: u64, pub recent: &'a [(String, String)], pub said: &'a str,
-    pub started: Option<f64>, pub ended: Option<f64>, pub running: bool, pub failed: bool,
-}
-
 /// Um subagente do disco (`GET …/subagents`), só com o que a lista mostra e casa.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SubRun {
-    agent_id: String, agent_type: Option<String>, prompt: Option<String>, calls: u64, last_tool: Option<String>,
+    pub agent_id: String, pub agent_type: Option<String>, pub prompt: Option<String>, pub calls: u64, last_tool: Option<String>,
     /// A descrição curta da tarefa, quando o servidor a tem.
-    title: Option<String>,
+    pub title: Option<String>,
+    /// Lançado por outro subagente.
+    nested: bool,
     /// As últimas ações: ferramenta e alvo, da mais velha para a mais nova.
-    recent: Vec<(String, String)>,
+    pub recent: Vec<(String, String)>,
     /// O último texto que ele escreveu.
-    last_text: String,
+    pub last_text: String,
     /// `prompt_key` do prompt, feito na leitura: o desenho casa subagentes e Agents várias vezes por quadro.
     prompt_key: Option<String>,
     agent_path: Option<String>,
@@ -135,7 +130,7 @@ pub(super) struct SubRun {
     /// Erro de API no fim do registro (campo `failed` do Claude); servidor sem o campo, `false`.
     failed: bool,
     /// Primeira linha do registro (`startedAt`), em segundos desde a época; vazio ou ilegível, nada.
-    started: Option<f64>,
+    pub started: Option<f64>,
     /// `running`, `finished` ou `failed`, quando o servidor sabe; vale acima do que se deduz do Agent do pai.
     state: Option<String>,
     /// `endedAt` e `updatedAt`, em segundos desde a época.
@@ -147,7 +142,7 @@ pub(super) struct SubRun {
     /// O servidor não conseguiu ler o estado (`problema`): `state` nulo aqui é desconhecido, não "sem sinal".
     problem: Option<String>,
     /// O modelo que respondeu; num motor o apelido pedido no Agent ("opus") não é o que roda.
-    model: Option<String>,
+    pub model: Option<String>,
 }
 
 /// Sem `state` nem Agent do pai, um registro parado há tanto tempo fica "sem notícia": não é prova de fim.
@@ -178,6 +173,7 @@ fn parse_sub(item: &Value) -> Option<SubRun> {
         nickname: text(item, "nickname"),
         agent_type: text(item, "agentType").filter(|t| !t.is_empty()),
         title: text(item, "description").filter(|t| !t.trim().is_empty()),
+        nested: text(item, "parentAgentId").is_some(),
         prompt_key: prompt.as_deref().map(prompt_key),
         prompt,
         calls: item.get("toolCalls").and_then(Value::as_u64).unwrap_or(0),
@@ -298,6 +294,20 @@ fn running_count(activity: &Activity, subs: &[SubRun], now: f64) -> usize {
 fn running_subs_apart<'a>(agents: &'a [AgentRun], subs: &'a [SubRun], shown: impl Iterator<Item = &'a AgentRun>, now: f64) -> impl Iterator<Item = &'a SubRun> {
     let shown: HashSet<_> = shown.filter_map(|agent| match_agent(subs, agent)).map(|sub| sub.agent_id.as_str()).collect();
     subs.iter().filter(move |sub| !shown.contains(sub.agent_id.as_str()) && sub_status(agents, subs, sub, now) == SubStatus::Running)
+}
+
+fn subs_without_call<'a>(agents: &[AgentRun], subs: &'a [SubRun], since: f64, now: f64) -> Vec<(&'a SubRun, AgentPhase, Option<f64>)> {
+    let called: HashSet<_> = agents.iter().filter_map(|agent| match_agent(subs, agent)).map(|sub| sub.agent_id.as_str()).collect();
+    let mut apart: Vec<_> = subs.iter()
+        .filter(|sub| !sub.nested && !sub.unreadable && !called.contains(sub.agent_id.as_str()) && sub.started.is_some_and(|at| at >= since - 1.))
+        .map(|sub| match sub_status(agents, subs, sub, now) {
+            SubStatus::Running => (sub, AgentPhase::Running, None),
+            SubStatus::Finished(at) => (sub, AgentPhase::Done, at),
+            SubStatus::Failed(at) => (sub, AgentPhase::Failed, at),
+            SubStatus::Silent(_) | SubStatus::Unknown => (sub, AgentPhase::Unsure(web("atividade_estado_indisponivel")), None),
+        }).collect();
+    apart.sort_by(|(a, ..), (b, ..)| a.started.partial_cmp(&b.started).unwrap_or(std::cmp::Ordering::Equal));
+    apart
 }
 
 /// Terminou: o backend diz (Kimi, Pi) ou o Agent do pai que o lançou já teve o fim real — o registro do Claude não traz
@@ -449,8 +459,6 @@ pub(super) struct ActivityPanel {
     poll: Option<Task<()>>,
     /// Aviso do detalhe ("parou", "não achei"), em cima de tudo, como o `subError` do web.
     notice: Option<String>,
-    /// Clique num cartão Agent antes de a lista chegar: prompt e título.
-    pending: Option<(Option<String>, String)>,
     conversation: Entity<SubConversation>,
     /// O ‹ do detalhe: quem abriu pelo teclado cai nele, e Enter volta.
     back_focus: FocusHandle,
@@ -490,7 +498,7 @@ impl ActivityPanel {
             commands: Vec::new(), command_output: HashMap::new(), command_open: None, command_pending: HashSet::new(),
             command_error: None, command_view: None, read_only: false,
             loading: false, failed: false, lines: Lines::default(), clock: None, scroll: ScrollHandle::new(), opened: None, detail_seq: 0,
-            poll: None, notice: None, pending: None, conversation: cx.new(|_| SubConversation::new()), back_focus: cx.focus_handle().tab_stop(true),
+            poll: None, notice: None, conversation: cx.new(|_| SubConversation::new()), back_focus: cx.focus_handle().tab_stop(true),
             marks: Default::default(), tab_id: None, older_open: false, finished_open: false, can_stop: false, stops_any: false, stopping: HashSet::new(), stop_epoch: 0, stop_note: None, input: None, sending: false, send_seq: 0, send_error: None,
             clear_input: false, placeholder: String::new() }
     }
@@ -732,7 +740,7 @@ impl ActivityPanel {
             self.clock = None;
             // Sair da aba mata o pedido do cartão e a consulta, e a volta começa na lista.
             self.close_detail(cx);
-            (self.notice, self.pending) = (None, None);
+            self.notice = None;
             return;
         };
         let other = self.key.as_ref() != Some(&key);
@@ -743,7 +751,7 @@ impl ActivityPanel {
             // Carregando até a releitura voltar: a lista vazia de agora não prova parada nenhuma.
             (self.subs, self.failed, self.loading) = (Vec::new(), false, true);
             if other {
-                self.close_detail(cx); (self.notice, self.pending) = (None, None);
+                self.close_detail(cx); self.notice = None;
                 self.command_open = None; self.command_pending.clear(); self.command_error = None; self.command_view = None;
                 self.stopping.clear(); self.stop_epoch += 1; self.stop_note = None;
             }
@@ -797,8 +805,6 @@ impl ActivityPanel {
             if !done && !unavailable && self.poll.is_none() { self.start_poll(cx); }
             if unavailable { self.poll = None; }
         }
-        // Pedido do cartão que esperava a lista: com a lista falhando, o aviso dela já diz por quê.
-        if let Some((prompt, title)) = self.pending.take().filter(|_| !self.failed) { self.resolve(prompt.as_deref(), title, cx); }
         cx.notify();
     }
 
@@ -807,34 +813,6 @@ impl ActivityPanel {
         // A recontagem já leu a lista; invalida a leitura anterior da aba antes de publicá-la.
         self.seq += 1;
         self.receive(self.seq, Ok(subs.to_vec()), cx);
-    }
-
-    /// Clique no cartão Agent da conversa: abre a conversa daquele agente, casada pelo prompt. Sem a lista ainda,
-    /// espera por ela (e a pede de novo se ela não está a caminho).
-    pub(super) fn request_agent(&mut self, prompt: Option<String>, title: String, cx: &mut Context<Self>) {
-        if self.subs.is_empty() {
-            self.pending = Some((prompt, title));
-            if !self.loading { self.load(cx); }
-            return;
-        }
-        self.resolve(prompt.as_deref(), title, cx);
-    }
-
-    fn resolve(&mut self, prompt: Option<&str>, title: String, cx: &mut Context<Self>) {
-        let mut candidates = self.activity.agents.iter().filter(|agent| agent.prompt.as_deref() == prompt && agent.description == title);
-        let matched = match (candidates.next(), candidates.next()) {
-            (Some(agent), None) => match_agent(&self.subs, agent),
-            _ => match_sub(&self.subs, prompt),
-        };
-        match matched.cloned() {
-            Some(run) => self.open_sub(run, title, cx),
-            None => {
-                // Sem avisar, a tela ficaria no agente anterior: a conversa errada com cara de certa.
-                self.close_detail(cx);
-                self.notice = Some(web("atividade_agente_nao_achado"));
-                cx.notify();
-            }
-        }
     }
 
     fn open_sub(&mut self, run: SubRun, title: String, cx: &mut Context<Self>) {
@@ -1733,7 +1711,7 @@ impl Hangar {
                 if seq != self.act.count_seq || self.selected_key().as_ref() != Some(&key) { return; }
                 self.act.count_busy = false;
                 let Ok(mut subs) = result else {
-                    if !std::mem::replace(&mut self.act.count_failed, true) { self.refresh_agent_groups(cx); }
+                    if !std::mem::replace(&mut self.act.count_failed, true) { self.refresh_agent_groups(false, cx); }
                     if self.act.pending_tab.take().is_some() { self.act.tab_error = Some(web("atividade_erro_vivo")); cx.notify(); }
                     if self.provider().0 == "codex" {
                         self.act.count_timer = Some(cx.spawn(async move |this, cx| {
@@ -1763,7 +1741,7 @@ impl Hangar {
                 for tab in &self.act.tabs { tab.view.update(cx, |view, cx| view.receive_snapshot(&key, &self.act.subs, cx)); }
                 if let Some(request) = self.act.pending_tab.take() { self.resolve_agent_tab(request, cx); }
                 if first || changed { self.sync_rows(cx); self.sync_activity(cx); self.notify_areas(panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE, cx); }
-                if first || changed || recovered || moved { self.refresh_agent_groups(cx); }
+                if first || changed || recovered { self.refresh_agent_groups(false, cx); } else if moved { self.refresh_agent_groups(true, cx); }
                 // Só a presença da aba e do botão depende da conta: o número dela não aparece.
                 if self.has_activity() != before { self.sync_activity(cx); self.notify_areas(panes::AreaSet::SIDE, cx); }
                 self.sync_open_subagents(cx);
@@ -1821,24 +1799,10 @@ impl Hangar {
         self.sub_of(call).filter(|sub| !sub.unreadable).map(|sub| (sub.calls, sub.recent.as_slice(), sub.last_text.as_str()))
     }
 
-    /// Os subagentes nascidos de `since` em diante sem chamada na conversa: a de dentro de um script só é gravada no fim dele.
-    pub(super) fn subs_apart(&self, since: f64) -> Vec<SubApart<'_>> {
-        let (agents, subs, now) = (&self.conversation.activity.agents, &self.act.subs, now_seconds());
-        let mut out: Vec<SubApart> = subs.iter()
-            .filter(|sub| !sub.unreadable && sub.started.is_some_and(|at| at >= since - 1.))
-            .filter(|sub| !agents.iter().any(|agent| match_agent(std::slice::from_ref(*sub), agent).is_some()))
-            .filter_map(|sub| {
-                let (running, failed, ended) = match sub_status(agents, subs, sub, now) {
-                    SubStatus::Running => (true, false, None),
-                    SubStatus::Finished(at) => (false, false, at),
-                    SubStatus::Failed(at) => (false, true, at),
-                    SubStatus::Silent(_) | SubStatus::Unknown => return None,
-                };
-                Some(SubApart { id: &sub.agent_id, kind: sub.agent_type.as_deref(), title: sub.title.as_deref(), prompt: sub.prompt.as_deref(), model: sub.model.as_deref(),
-                    calls: sub.calls, recent: &sub.recent, said: &sub.last_text, started: sub.started, ended, running, failed })
-            }).collect();
-        out.sort_by(|a, b| a.started.partial_cmp(&b.started).unwrap_or(std::cmp::Ordering::Equal));
-        out
+    /// Os subagentes nascidos de `since` em diante sem chamada na conversa, com o estado e o fim de cada um: a chamada de
+    /// dentro de um script só é gravada no fim dele.
+    pub(super) fn subs_apart(&self, since: f64) -> Vec<(&SubRun, AgentPhase, Option<f64>)> {
+        subs_without_call(&self.conversation.activity.agents, &self.act.subs, since, now_seconds())
     }
 
     /// O subagente desta chamada não recebe mensagem direta; nada enquanto a lista não o trouxe.
@@ -1899,12 +1863,13 @@ impl Hangar {
     pub(super) fn subagents_unread(&self) -> bool { self.act.count_failed }
 
     /// O grupo aberto na conversa muda de altura com a lista: ações, conclusão e o aviso de leitura.
-    fn refresh_agent_groups(&mut self, cx: &mut Context<Self>) {
+    /// `working`: só os blocos do estilo Etapas com alguém rodando mudaram.
+    fn refresh_agent_groups(&mut self, working: bool, cx: &mut Context<Self>) {
         for (row, item) in self.conversation.items.iter().enumerate() {
             let grows = match item {
                 conversation::Item::Agents { id, .. } => self.expanded.contains(id),
-                conversation::Item::Group { tools, .. } => steps_look::on() && (tools.iter().any(|t| conversation::is_agent_call(self.chat.events[t.call].tool_name.as_deref()))
-                    || self.steps_group_in_turn() == Some(row)),
+                conversation::Item::Group { tools, .. } => steps_look::on() && (self.steps_group_in_turn() == Some(row) || self.branches_open(item) > 0
+                    || !working && tools.iter().any(|t| steps_branches::is_agent(&self.chat.events[t.call]))),
                 _ => false,
             };
             if grows { self.list_state.remeasure_items(row..row + 1); }
@@ -1943,6 +1908,18 @@ impl Hangar {
             cx.notify();
             return;
         };
+        self.open_sub_tab(run, title, cx);
+    }
+
+    /// A aba de um subagente já achado na lista.
+    pub(super) fn open_listed_agent(&mut self, id: &str, title: String, cx: &mut Context<Self>) {
+        let Some(run) = self.act.subs.iter().find(|sub| sub.agent_id == id).cloned() else { return };
+        self.side.open = true;
+        (self.act.pending_tab, self.act.tab_error) = (None, None);
+        self.open_sub_tab(run, title, cx);
+    }
+
+    fn open_sub_tab(&mut self, run: SubRun, title: String, cx: &mut Context<Self>) {
         let id = if let Some(tab) = self.act.tabs.iter().find(|t| t.agent_id == run.agent_id) { tab.id } else {
             let (Some(key), Some(link)) = (self.selected_key(), self.activity_link()) else { return };
             self.act.tab_seq += 1;
@@ -1954,7 +1931,7 @@ impl Hangar {
                 view.link = Some(link);
                 view.subs = self.act.subs.clone();
                 view.set_data(&self.conversation.activity, &self.chat.state.shells, cx);
-                view.request_agent(prompt.clone(), title.clone(), cx);
+                view.open_sub(run.clone(), title.clone(), cx);
             });
             self.act.tabs.push(SubagentTab { id, agent_id: run.agent_id, title, view, previous: self.act.active_tab });
             id
@@ -2691,7 +2668,7 @@ mod tests {
     }
 
     fn sub(id: &str, prompt: &str) -> SubRun {
-        SubRun { agent_id: id.into(), agent_path: None, nickname: None, agent_type: None, title: None, prompt: Some(prompt.into()), prompt_key: Some(prompt_key(prompt)), calls: 0, last_tool: None, recent: Vec::new(), last_text: String::new(), finished: false, unreadable: false, tools: Vec::new(), failed: false, started: None,
+        SubRun { agent_id: id.into(), agent_path: None, nickname: None, agent_type: None, title: None, nested: false, prompt: Some(prompt.into()), prompt_key: Some(prompt_key(prompt)), calls: 0, last_tool: None, recent: Vec::new(), last_text: String::new(), finished: false, unreadable: false, tools: Vec::new(), failed: false, started: None,
             state: None, ended: None, updated: None, can_message: false, message_blocked: None, problem: None, model: None }
     }
 
@@ -2704,6 +2681,20 @@ mod tests {
         let apart = |shown: &[AgentRun]| running_subs_apart(&agents, &subs, shown.iter(), 0.).map(|s| s.agent_id.clone()).collect::<Vec<_>>();
         assert_eq!(apart(&agents), ["s"]);
         assert_eq!(apart(&[]), ["a", "s"], "o Agent fora da gaveta não esconde o subagente dele");
+    }
+
+    /// Os ramos sem chamada: o lançado por outro subagente e o que já tem a chamada ficam fora, e o calado não diz que voltou.
+    #[test]
+    fn branches_without_a_call_skip_nested_and_called_subagents() {
+        use super::{AgentPhase, subs_without_call};
+        let now = 10_000.;
+        let born = |id: &str, at: f64, state: Option<&str>, updated: f64| SubRun { started: Some(at), state: state.map(Into::into), updated: Some(updated), ..sub(id, id) };
+        let subs = vec![born("late", 9_500., Some("finished"), now), born("old", 100., None, now), SubRun { nested: true, ..born("inner", 9_100., None, now) },
+            born("called", 9_100., None, now), born("quiet", 9_050., None, 9_060.), born("busy", 9_020., None, now)];
+        let agents = [parent("t1", "called", Some("called"), true)];
+        let found = subs_without_call(&agents, &subs, 9_000., now);
+        assert_eq!(found.iter().map(|(sub, ..)| sub.agent_id.as_str()).collect::<Vec<_>>(), ["busy", "quiet", "late"]);
+        assert!(matches!(found[0].1, AgentPhase::Running) && matches!(found[1].1, AgentPhase::Unsure(_)) && matches!(found[2].1, AgentPhase::Done));
     }
 
     #[test]
