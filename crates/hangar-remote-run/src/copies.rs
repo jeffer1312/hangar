@@ -53,7 +53,7 @@ pub struct Copy {
     pub folder: PathBuf,
     base: PathBuf,
     name: String,
-    _lock: File,
+    _lock: crate::Lock,
 }
 
 fn base(home: &Path) -> PathBuf { crate::base_dir(home).join("copies") }
@@ -63,6 +63,12 @@ pub(crate) fn name_of(origin: &str) -> String {
     let id = ProjectId::from_origin(origin).map_or_else(|| origin.to_owned(), |project| project.0);
     let last: String = id.rsplit('/').next().unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(60).collect();
     format!("{last}-{}", &hangar_core::ids::sha256_hex(id.as_bytes())[..8])
+}
+
+/// A cópia por lista de arquivos é outra pasta: ela não tem `.git`.
+fn copy_name(request: &RunRequest, by_files: bool) -> String {
+    let name = name_of(&request.project_id());
+    if by_files { format!("{name}-files") } else { name }
 }
 
 fn note(base: &Path, name: &str, kind: &str) -> PathBuf { base.join(".notes").join(format!("{name}.{kind}")) }
@@ -84,24 +90,79 @@ fn largest(base: &Path, name: &str) -> u64 {
 
 /// Uma cópia do projeto para o pedido: a livre que o mesmo checkout usou por último, a livre parada há mais tempo ou uma
 /// nova. A segunda só nasce com disco sobrando (`free`): apagar outra para isso trocaria uma espera por uma compilação inteira.
-pub fn take(home: &Path, request: &RunRequest, free: impl Fn() -> Option<u64>) -> io::Result<Option<Copy>> {
-    take_in(&base(home), &name_of(&request.origin), &owner_of(request), free)
+/// `by_files`: a que recebe o código por lista de arquivos.
+pub fn take(home: &Path, request: &RunRequest, by_files: bool, free: impl Fn() -> Option<u64>) -> io::Result<Option<Copy>> {
+    take_in(&base(home), &copy_name(request, by_files), &owner_of(request), free)
+}
+
+/// Já há uma cópia que recebe o código por lista de arquivos.
+pub fn ready_by_files(home: &Path, request: &RunRequest) -> bool { !in_order(&base(home), &copy_name(request, true), "").0.is_empty() }
+
+/// O repositório de onde saiu uma cópia pelo git que ainda existe.
+pub fn source_of(home: &Path, request: &RunRequest) -> Option<PathBuf> {
+    let base = base(home);
+    in_order(&base, &copy_name(request, false), "").0.iter().find_map(|name| fs::read_to_string(note(&base, name, "source")).ok()).map(PathBuf::from)
 }
 
 fn take_in(base: &Path, first: &str, owner: &str, free: impl Fn() -> Option<u64>) -> io::Result<Option<Copy>> {
-    let (mut ready, missing): (Vec<_>, Vec<_>) = [first.to_owned(), format!("{first}{SECOND}")].into_iter().partition(|name| base.join(name).exists());
-    ready.sort_by_key(|name| last_used(base, name));
-    let (own, others): (Vec<_>, Vec<_>) = ready.iter().partition(|name| fs::read_to_string(note(base, name, "owner")).ok().as_deref() == Some(owner));
-    for name in own.into_iter().rev().chain(others) {
+    let (ready, missing) = in_order(base, first, owner);
+    for name in &ready {
         if let Some(copy) = take_named(base, name)? { return Ok(Some(copy)); }
     }
     for (at, name) in missing.iter().enumerate() {
-        let only = ready.is_empty() && at == 0;
-        if (only || free().is_some_and(|free| free >= DISK_TO_START + largest(base, name))) && let Some(copy) = take_named(base, name)? {
-            return Ok(Some(copy));
-        }
+        if may_create(base, name, ready.is_empty() && at == 0, &free) && let Some(copy) = take_named(base, name)? { return Ok(Some(copy)); }
     }
     Ok(None)
+}
+
+/// As que existem, na ordem em que o pedido as quer, e as que faltam.
+fn in_order(base: &Path, first: &str, owner: &str) -> (Vec<String>, Vec<String>) {
+    let (mut ready, missing): (Vec<_>, Vec<_>) = [first.to_owned(), format!("{first}{SECOND}")].into_iter().partition(|name| base.join(name).exists());
+    ready.sort_by_key(|name| last_used(base, name));
+    let (own, others): (Vec<_>, Vec<_>) = ready.into_iter().partition(|name| fs::read_to_string(note(base, name, "owner")).ok().as_deref() == Some(owner));
+    (own.into_iter().rev().chain(others).collect(), missing)
+}
+
+fn may_create(base: &Path, name: &str, only: bool, free: impl Fn() -> Option<u64>) -> bool {
+    only || free().is_some_and(|free| free >= DISK_TO_START + largest(base, name))
+}
+
+/// A cópia que o pedido pegaria agora.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct Next {
+    /// Há alguma cópia do projeto.
+    pub exists: bool,
+    /// Há uma livre, ou dá para criar.
+    pub free: bool,
+    pub warm: bool,
+    /// Há disco para ela sem apagar nada.
+    pub fits: bool,
+}
+
+/// Como `take`, sem pegar nada.
+#[cfg(target_os = "linux")]
+pub fn next(home: &Path, request: &RunRequest, by_files: bool, free: Option<u64>) -> io::Result<Next> {
+    next_in(&base(home), &copy_name(request, by_files), &owner_of(request), free)
+}
+
+#[cfg(target_os = "linux")]
+fn next_in(base: &Path, first: &str, owner: &str, free: Option<u64>) -> io::Result<Next> {
+    use hangar_core::file_locks::held;
+    let (ready, missing) = in_order(base, first, owner);
+    let has = |needed: u64| free.is_none_or(|free| free >= needed);
+    for name in &ready {
+        if !held(&note(base, name, "lock"))? {
+            return Ok(Next { exists: true, free: true, warm: !note(base, name, "cold").exists(), fits: has(DISK_TO_REUSE) });
+        }
+    }
+    let exists = !ready.is_empty();
+    for (at, name) in missing.iter().enumerate() {
+        if may_create(base, name, !exists && at == 0, || free) && !held(&note(base, name, "lock"))? {
+            return Ok(Next { exists, free: true, warm: false, fits: has(DISK_TO_START + largest(base, name)) });
+        }
+    }
+    Ok(Next { exists, free: false, warm: ready.iter().any(|name| !note(base, name, "cold").exists()), fits: has(DISK_TO_REUSE) })
 }
 
 fn take_named(base: &Path, name: &str) -> io::Result<Option<Copy>> {
@@ -121,6 +182,9 @@ impl Copy {
         Ok(last)
     }
 
+    /// Anota o repositório de onde ela sai.
+    pub fn set_source(&self, source: &Path) -> io::Result<()> { fs::write(note(&self.base, &self.name, "source"), source.to_string_lossy().as_bytes()) }
+
     /// O disco livre que ela pede para começar: a que ainda não existe vai crescer até o tamanho das outras.
     pub fn disk_needed(&self) -> u64 { if self.folder.exists() { DISK_TO_REUSE } else { DISK_TO_START + largest(&self.base, &self.name) } }
 
@@ -131,11 +195,20 @@ impl Copy {
 
     /// Apaga a cópia e o tamanho anotado: o de uma que inchou ou quebrou não diz o da nova.
     pub fn discard(&self) -> io::Result<()> {
-        if self.folder.exists() { hangar_core::fs::remove_tree(&self.folder)?; }
+        self.clear()?;
         self.forget("size")
     }
 
-    fn forget(&self, kind: &str) -> io::Result<()> {
+    /// Apaga a cópia e o que se sabe dos arquivos dela.
+    fn clear(&self) -> io::Result<()> {
+        if self.folder.exists() { hangar_core::fs::remove_tree(&self.folder)?; }
+        ["seen", "list"].into_iter().try_for_each(|kind| self.forget(kind))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn note(&self, kind: &str) -> PathBuf { note(&self.base, &self.name, kind) }
+
+    pub(crate) fn forget(&self, kind: &str) -> io::Result<()> {
         match fs::remove_file(note(&self.base, &self.name, kind)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
@@ -177,7 +250,7 @@ fn evict_in(base: &Path, enough: impl Fn() -> bool) -> bool {
     drop_unfinished(base);
     oldest_first(base).iter().any(|name| match take_named(base, name) {
         Ok(Some(copy)) => {
-            let _ = hangar_core::fs::remove_tree(&copy.folder);
+            let _ = copy.clear();
             // Conferir o disco pode demorar, e quem quer recriar esta não espera por isso.
             drop(copy);
             enough()
@@ -195,7 +268,7 @@ fn sweep_in(base: &Path, now: SystemTime) {
         let idle = || last_used(base, &name).is_some_and(|at| now.duration_since(at).is_ok_and(|age| age > KEEP));
         // Antes da trava: presa por um instante, a cópia quente pareceria ocupada e quem chega agora criaria outra.
         if !idle() { continue; }
-        if let Ok(Some(copy)) = take_named(base, &name) && idle() { let _ = hangar_core::fs::remove_tree(&copy.folder); }
+        if let Ok(Some(copy)) = take_named(base, &name) && idle() { let _ = copy.clear(); }
     }
     // O tamanho de uma cópia que saiu apagaria as outras à toa e impediria a segunda para sempre num disco menor que ele.
     for entry in fs::read_dir(base.join(".notes")).into_iter().flatten().flatten() {
@@ -215,7 +288,7 @@ mod tests {
     fn request(origin: &str, checkout: &str) -> RunRequest {
         RunRequest {
             id: "a".repeat(32), from: "nb".into(), origin: origin.into(), checkout: checkout.into(),
-            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(),
+            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None, project: None,
         }
     }
 
@@ -235,7 +308,7 @@ mod tests {
     #[test]
     fn the_same_repository_shares_its_copies_and_the_last_command_is_known() {
         let home = tempfile::tempdir().unwrap();
-        let take = |origin: &str| take(home.path(), &request(origin, "/h/app"), || Some(0)).unwrap();
+        let take = |origin: &str| take(home.path(), &request(origin, "/h/app"), false, || Some(0)).unwrap();
         let first = take("https://example.com/a/app.git").unwrap();
         // O mesmo repositório por ssh é a mesma cópia; outro com o mesmo nome, não.
         assert!(take("git@example.com:a/app.git").is_none());
@@ -244,6 +317,20 @@ mod tests {
         assert_eq!(first.begin("dois", &request("o", "/h/app")).unwrap().as_deref(), Some("um"));
         drop(first);
         assert!(take("git@example.com:a/app.git").is_some());
+    }
+
+    #[test]
+    fn projects_without_an_origin_never_share_a_copy_and_worktrees_do() {
+        let name = |from: &str, folder: &str| copy_name(&RunRequest { from: from.into(), project: Some(folder.into()), ..request("", "/h/w") }, true);
+        let first = name("nb", "/h/app");
+        assert!(first.starts_with("app-") && first.ends_with("-files"), "{first}");
+        assert_eq!(name("nb", "/h/app"), first, "a worktree muda o checkout, e não o repositório");
+        for (from, folder) in [("pc", "/h/app"), ("nb", "/h/App"), ("nb", "/x/app")] { assert_ne!(name(from, folder), first, "{from} {folder}"); }
+        // O mesmo projeto pelo git e por lista não divide a pasta.
+        let both = RunRequest { project: Some("https://example.com/a/app".into()), ..request("https://example.com/a/app", "/h/w") };
+        assert_ne!(copy_name(&both, true), copy_name(&both, false));
+        let listed = RunRequest { origin: String::new(), ..both.clone() };
+        assert_eq!(copy_name(&listed, true), copy_name(&both, true));
     }
 
     #[test]
@@ -265,6 +352,29 @@ mod tests {
         drop((held, other));
         ready(base, "app", "/h/dois", 100);
         assert_eq!(name(&take("/h/dois")).as_deref(), Some("app.2"), "das duas dele, a mais recente");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn looking_at_the_next_copy_creates_and_holds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("copies");
+        let next = |free: u64| next_in(&base, "app", "x", Some(free)).unwrap();
+        let of = |exists: bool, free: bool, warm: bool, fits: bool| Next { exists, free, warm, fits };
+        assert_eq!((next(LOTS), next(0)), (of(false, true, false, true), of(false, true, false, false)));
+        assert!(!base.exists());
+        ready(&base, "app", "/h/um", 100);
+        assert_eq!((next(DISK_TO_REUSE), next(DISK_TO_REUSE - 1)), (of(true, true, true, true), of(true, true, true, false)));
+        let held = take_named(&base, "app").unwrap().unwrap();
+        assert_eq!(next(LOTS), of(true, true, false, true), "criaria a segunda");
+        assert_eq!(next(DISK_TO_REUSE), of(true, false, true, true), "espera a que existe");
+        held.set_cold().unwrap();
+        drop(held);
+        assert_eq!(next(LOTS), of(true, true, false, true));
+        // Saiu do disco e deixou o tamanho: a nova vai crescer até ele, e caber só com menos apagaria as dos outros projetos.
+        fs::remove_dir(base.join("app")).unwrap();
+        fs::write(note(&base, "app", "size"), "1000").unwrap();
+        assert_eq!((next(DISK_TO_START + 999), next(DISK_TO_START + 1000)), (of(false, true, false, false), of(false, true, false, true)));
     }
 
     #[test]

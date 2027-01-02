@@ -113,6 +113,12 @@ impl Parts {
 
 pub fn part_path(dir: &Path, part: u32) -> PathBuf { dir.join(format!("{part:05}")) }
 
+/// As `count` partes estão em `dir` e somam `bytes`.
+pub fn parts_arrived(dir: &Path, count: u32, bytes: u64) -> bool {
+    let sizes = (0..count).try_fold(0u64, |total, part| fs::metadata(part_path(dir, part)).map(|meta| total + meta.len()));
+    count > 0 && sizes.is_ok_and(|total| total == bytes)
+}
+
 impl Read for Parts {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() { return Ok(0); }

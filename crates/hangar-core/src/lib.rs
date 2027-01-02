@@ -14,6 +14,8 @@ pub mod credentials;
 pub mod diag;
 pub mod display_env;
 pub mod edge;
+#[cfg(target_os = "linux")]
+pub mod file_locks;
 pub mod fs;
 // Troca atômica com o destino conferido: chamadas de `libc` e `windows-sys`.
 #[allow(unsafe_code)]

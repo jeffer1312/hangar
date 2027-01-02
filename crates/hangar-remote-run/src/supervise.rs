@@ -10,14 +10,17 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use hangar_machine_move::git::{ALTERED, GitError};
-use hangar_machine_move::git_copy;
+use hangar_machine_move::{archive, git_copy};
 
 use crate::copies::{self, Copy, DISK_TO_GO_ON, DISK_TO_START, Room};
 use crate::eligible::{self, Stay, Tool};
+use crate::history::{command_key, filtered};
+use crate::manifest;
+use crate::mirror::Mirror;
 use crate::output::{Channel, Log};
 use crate::packages::{self, Want};
 use crate::paths::replace_root;
-use crate::protocol::{FailReason, RunRequest, RunState, Status};
+use crate::protocol::{FailReason, Measured, RunRequest, RunState, Status};
 use crate::runs::{Order, Run};
 use crate::turn::{self, Place};
 use crate::{role, verdict};
@@ -89,15 +92,18 @@ fn git_stop(reason: FailReason) -> impl Fn(GitError) -> Stop { move |error| Stop
 
 pub fn supervise(home: &Path, run: &Run) -> io::Result<()> {
     let Some(_alive) = run.supervise()? else { return Ok(()) };
-    let status = Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new() };
+    let status = Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: Some(Measured::default()) };
     run.set_status(&status)?;
-    let mut work = Work { home, run, order: run.order()?, status, used: None };
+    let mut work = Work { home, run, order: run.order()?, status, used: None, waited: Duration::ZERO };
     let end = match work.go() {
         Ok(code) => RunState::Exited { code },
         Err(Stop(reason, detail)) => RunState::Failed { reason, detail },
     };
+    // O fim antes da limpeza: a parte que chegasse entre os dois ficaria no disco.
+    let ended = work.enter(end);
     let _ = fs::remove_file(run.bundle());
-    work.enter(end)?;
+    for folder in [run.parts(), run.arrived()] { let _ = hangar_core::fs::remove_tree(&folder); }
+    ended?;
     // Depois do resultado: medir e apagar um `target` demora, e a origem não espera por isso.
     if let Some(Err(error)) = work.used.as_deref().map(copies::note_size) { eprintln!("o tamanho da cópia não foi anotado: {error}"); }
     copies::sweep(home, SystemTime::now());
@@ -111,12 +117,14 @@ struct Work<'a> {
     status: Status,
     /// A pasta da cópia que o comando usou.
     used: Option<PathBuf>,
+    /// Toda a espera até aqui, mesmo a que não serve de medida para a origem.
+    waited: Duration,
 }
 
 /// Como o comando divide a máquina com os outros.
 struct Sharing {
     place: Place,
-    /// Onde guardar a memória que ele usou. `None`: o script da cópia é de antes disto e abre outro escopo, fora da medida.
+    /// Onde guardar a memória que ele usou e quanto durou. `None`: o script da cópia é de antes disto e abre outro escopo, fora da medida.
     key: Option<String>,
     /// A trava só deste trabalho que o `cargo-pinned` segura enquanto compila: solta, a vez da máquina também sai.
     script_turn: Option<PathBuf>,
@@ -147,29 +155,47 @@ impl Work<'_> {
     /// A vez de usar algo que outro comando segura.
     fn turn_for<T>(&mut self, mut ready: impl FnMut() -> io::Result<Option<T>>) -> Result<T, Stop> {
         self.enter(RunState::Waiting)?;
-        let since = Instant::now();
+        let (since, limit) = (Instant::now(), self.patience());
         let mut asked: Option<Instant> = None;
-        self.wait_for(|| {
+        let turn = self.wait_for(|| {
             if asked.is_some_and(|at| at.elapsed() < TURN_EVERY) { return Ok(None); }
             let turn = ready()?;
             asked = Some(Instant::now());
             Ok(match turn {
                 Some(value) => Some(Ok(value)),
-                None => (since.elapsed() > WAIT_LIMIT).then(|| Err(Stop(FailReason::Busy, BUSY.into()))),
+                None => (since.elapsed() > limit).then(|| Err(Stop(FailReason::Busy, BUSY.into()))),
             })
-        })?
+        });
+        let waited = since.elapsed();
+        self.waited += waited;
+        if let Some(measured) = &mut self.status.measured {
+            // Sem a pasta da cópia ainda, a espera foi por ela.
+            *(if self.status.copy.is_empty() { &mut measured.copy_wait } else { &mut measured.turn_wait }) += waited.as_secs_f64();
+        }
+        turn?
+    }
+
+    /// O que resta do que a origem aceitou esperar: ela escolheu esta máquina contando com isso.
+    fn patience(&self) -> Duration {
+        let Some(promised) = self.order.request.max_wait_secs else { return WAIT_LIMIT };
+        Duration::from_secs(promised.into()).saturating_sub(self.waited)
     }
 
     fn go(&mut self) -> Result<i32, Stop> {
         let request = self.order.request.clone();
         let tool = eligible::portable(&request.argv).map_err(|stay| Stop(FailReason::Prepare, stay.to_string()))?;
         let home = self.home;
-        let copy = self.turn_for(|| copies::take(home, &request, || hangar_status::host::free_bytes(home)))?;
+        let by_files = self.order.source.is_none();
+        let copy = self.turn_for(|| copies::take(home, &request, by_files, || hangar_status::host::free_bytes(home)))?;
         self.enter(RunState::Preparing)?;
         self.used = Some(copy.folder.clone());
         if let Some(last) = copy.begin(&command_unit(&request.id), &request)? { systemctl(&["stop", &last]); }
         self.make_room(&copy)?;
-        self.fill(&copy)?;
+        match self.order.source.clone() {
+            Some(source) => self.fill(&copy, &source)?,
+            None => self.fill_by_files(&copy)?,
+        }
+        if let Some(measured) = &mut self.status.measured { measured.cold = copy.cold(); }
 
         let folder = fs::canonicalize(&copy.folder)?;
         self.status.copy = folder.to_string_lossy().into_owned();
@@ -179,7 +205,7 @@ impl Work<'_> {
         let script = if tool == Tool::Pinned { Some(fs::canonicalize(cwd.join(&request.argv[0]))?) } else { None };
         if let Some(script) = &script { inside(script)?; }
         let path = eligible::cargo_path(self.home);
-        let here = eligible::cargo_version(&request.argv, &tool.folder(&folder, &cwd), &path).map_err(|error| Stop(FailReason::NoTool, error.to_string()))?;
+        let here = eligible::cargo_version(eligible::toolchain_arg(&request.argv), &tool.folder(&folder, &cwd), &path, true).map_err(|error| Stop(FailReason::NoTool, error.to_string()))?;
         if here != request.toolchain { return Err(Stop(FailReason::NoTool, format!("esta máquina tem {here}; a origem, {}", request.toolchain))); }
         // A cópia chega limpa: dentro dela só há a configuração que veio com o código.
         let cargo_home = eligible::cargo_home(self.home);
@@ -188,10 +214,14 @@ impl Work<'_> {
         }
 
         let mut sharing = self.share(&request, tool, script.as_deref(), &folder, copy.cold(), SystemTime::now())?;
+        // O script de antes espera a vez por conta própria.
+        if sharing.key.is_none() { self.status.measured = None; }
         if eligible::shares_build_folder(&cargo_home, &folder) {
             // Na raiz da cópia, e não na pasta padrão do projeto: nela o `cargo-pinned` desliga o cache dele.
             for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] { sharing.env.push((name, folder.join("target").into())); }
         }
+        // Sem o `.git` da cópia, o git subiria até um repositório desta máquina que não é o do projeto.
+        if let Some(above) = folder.parent().filter(|_| by_files) { sharing.env.push(("GIT_CEILING_DIRECTORIES", above.into())); }
         self.turn_for(|| sharing.place.enter(crate::uptime()))?;
         self.enter(RunState::Running)?;
         let code = self.attempts(&copy, &request, tool, &cwd, &path, &sharing)?;
@@ -202,13 +232,14 @@ impl Work<'_> {
     /// Entra na fila da memória. O `cargo-pinned` que não segue o chamador vai como um comando grande e pega a vez da
     /// máquina sozinho, com o prazo de `HANGAR_BUILD_WAIT`. Numa cópia nova (`cold`) todo comando é grande.
     fn share(&self, request: &RunRequest, tool: Tool, script: Option<&Path>, folder: &Path, cold: bool, now: SystemTime) -> Result<Sharing, Stop> {
-        let machine = machine_lock();
-        let place = |need, holds| Place::new(self.home, &request.id, machine.clone(), need, holds, crate::uptime());
+        let machine = turn::machine_lock();
+        let place = |need, takes, holds| Place::new(self.home, &request.id, machine.clone(), need, takes, holds, crate::uptime());
         if script.is_some_and(|script| !eligible::follows_caller(script, folder)) {
-            return Ok(Sharing { place: place(None, false)?, key: None, script_turn: None, env: Vec::new() });
+            return Ok(Sharing { place: place(None, None, false)?, key: None, script_turn: None, env: Vec::new() });
         }
-        let key = turn::usage_key(request, tool);
-        let place = place(if cold { None } else { turn::needed(self.home, &key, now)? }, true)?;
+        let key = command_key(request, tool);
+        let (need, takes) = if cold { (None, None) } else { (turn::needed(self.home, &key, now)?, turn::usual_secs(self.home, &key, now)?) };
+        let place = place(need, takes, true)?;
         let script_turn = script.map(|_| self.run.dir().join("build.lock"));
         let env = script_turn.iter().flat_map(|own| {
             let mut server = machine.clone().into_os_string();
@@ -246,13 +277,36 @@ impl Work<'_> {
         self.wait_for(|| Ok((sync.try_wait()?.is_some() || since.elapsed() > SYNC_LIMIT).then_some(())))
     }
 
-    /// Deixa a cópia igual ao checkout da origem.
-    fn fill(&mut self, copy: &Copy) -> Result<(), Stop> {
-        let (source, folder) = (self.order.source.clone(), copy.folder.as_path());
-        if !folder.join(".git").exists() || git_copy::refresh(&source, folder).is_err() {
+    /// Deixa a cópia igual à lista de arquivos da origem.
+    fn fill_by_files(&mut self, copy: &Copy) -> Result<(), Stop> {
+        if !copy.folder.exists() { copy.set_cold()?; }
+        self.enter(RunState::AwaitingList)?;
+        let files = self.wait_for(|| self.run.list())?;
+        self.enter(RunState::Preparing)?;
+        manifest::check(&files).map_err(|why| Stop(FailReason::Prepare, why))?;
+        // O que falha no disco da cópia é defeito dela, e a próxima vez cria outra.
+        let broken = |error: io::Error| match copy.discard() { Ok(()) => Stop::from(error), Err(error) => Stop::from(error) };
+        let mirror = Mirror::begin(copy, &files, SystemTime::now()).map_err(broken)?;
+        let arrived = self.run.arrived();
+        if !mirror.missing.is_empty() {
+            self.enter(RunState::AwaitingFiles { missing: mirror.missing.clone() })?;
+            let sent = self.wait_for(|| self.run.sent())?;
+            self.enter(RunState::Preparing)?;
+            let transfer = |why: String| Stop(FailReason::Transfer, why);
+            archive::unpack_parts(&self.run.parts(), sent.parts, &sent.sha256, &arrived).map_err(|error| transfer(error.to_string()))?;
+            mirror.arrived(&arrived).map_err(transfer)?;
+        }
+        mirror.finish(&arrived, SystemTime::now()).map_err(broken)
+    }
+
+    /// Deixa a cópia igual ao checkout da origem, pelo pacote do git.
+    fn fill(&mut self, copy: &Copy, source: &Path) -> Result<(), Stop> {
+        let folder = copy.folder.as_path();
+        copy.set_source(source)?;
+        if !folder.join(".git").exists() || git_copy::refresh(source, folder).is_err() {
             if folder.exists() { hangar_core::fs::remove_tree(folder)?; }
             copy.set_cold()?;
-            git_copy::create(&source, folder).map_err(git_stop(FailReason::Prepare))?;
+            git_copy::create(source, folder).map_err(git_stop(FailReason::Prepare))?;
         }
         let have = git_copy::tips(folder).map_err(git_stop(FailReason::Prepare))?;
         self.enter(RunState::AwaitingPackage { have })?;
@@ -279,7 +333,7 @@ impl Work<'_> {
             let ceiling = if sharing.script_turn.is_some() { Some(sharing.place.ceiling()?) } else { None };
             let mut command = scoped(&request.id, &argv, ceiling);
             command.current_dir(cwd).env_clear().envs(env.iter().map(|(name, value)| (name, value))).env("PATH", path)
-                .env("HANGAR_BUILD_WAIT", WAIT_LIMIT.as_secs().to_string()).envs(sharing.env.iter().map(|(name, value)| (name, value)));
+                .env("HANGAR_BUILD_WAIT", self.patience().as_secs().to_string()).envs(sharing.env.iter().map(|(name, value)| (name, value)));
             let (code, seen) = self.execute(command, &log, tool, sharing)?;
             if code == 0 { return Ok(code); }
             if tool == Tool::Pinned && code == PINNED_BUSY { return Err(Stop(FailReason::Busy, BUSY.into())); }
@@ -310,6 +364,7 @@ impl Work<'_> {
     /// que chama o cargo mais de uma vez, quem diz é a trava dele.
     fn execute(&self, mut command: Command, log: &Log, tool: Tool, sharing: &Sharing) -> Result<(i32, Seen), Stop> {
         let unit = command_unit(&self.order.request.id);
+        let began = Instant::now();
         let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let (out, err) = (child.stdout.take(), child.stderr.take());
         let docs_only = self.order.request.argv.iter().take_while(|arg| *arg != "--").any(|arg| arg == "--doc");
@@ -345,7 +400,8 @@ impl Work<'_> {
         systemctl(&["reset-failed", &unit]);
         if let (Some(key), Some(peak)) = (&sharing.key, peak) {
             let green = ended.as_ref().is_ok_and(|status| status.success());
-            if let Err(error) = turn::learn(self.home, key, peak, green, SystemTime::now()) { eprintln!("a memória usada não foi anotada: {error}"); }
+            let whole = (!filtered(&self.order.request.argv)).then(|| began.elapsed().as_secs_f64());
+            if let Err(error) = turn::learn(self.home, key, peak, whole, green, SystemTime::now()) { eprintln!("a memória usada não foi anotada: {error}"); }
         }
         let status = ended?;
         copied?;
@@ -417,9 +473,6 @@ fn copy_all(log: &Log, channel: Channel, from: Option<impl Read>, seen: impl FnM
     from.map_or(Ok(()), |from| log.drain(channel, from, seen))
 }
 
-/// A vez de compilar, a mesma trava do `cargo-pinned`.
-fn machine_lock() -> PathBuf { std::env::var_os("HANGAR_BUILD_LOCK").map_or_else(|| PathBuf::from("/tmp/hangar-build.lock"), PathBuf::from) }
-
 /// O cgroup do escopo, que o systemd só diz enquanto ele vive.
 fn control_group(unit: &str) -> Option<String> {
     systemctl(&["show", "-p", "ControlGroup", "--value", unit]).map(|path| path.trim().to_owned()).filter(|path| path.len() > 1 && path.starts_with('/'))
@@ -460,6 +513,58 @@ fn environment(here: impl Iterator<Item = (String, String)>, carried: &[(String,
 mod tests {
     use super::*;
 
+    /// O código de `checkout` por lista de arquivos até a cópia, e o que viajou. O teste faz o papel da origem.
+    fn sent_by_files(home: &Path, checkout: &Path, id: char) -> Vec<String> {
+        let request = RunRequest {
+            id: id.to_string().repeat(32), from: "nb".into(), origin: String::new(), checkout: "/h/b".into(), argv: vec!["cargo".into(), "check".into()],
+            cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None, project: Some("/h/b".into()),
+        };
+        let files = manifest::snapshot(checkout, &mut manifest::Seen::default(), SystemTime::UNIX_EPOCH, |_| false).unwrap().files;
+        let order = Order { request: request.clone(), source: None };
+        let run = Run::create(home, &order).unwrap().unwrap();
+        let _alive = run.supervise().unwrap().unwrap();
+        let copy = copies::take(home, &request, true, || Some(u64::MAX)).unwrap().unwrap();
+        let status = Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None };
+        let mut work = Work { home, run: &run, order, status, used: None, waited: Duration::ZERO };
+        let sent = thread::scope(|scope| {
+            let filling = scope.spawn(|| work.fill_by_files(&copy).map_err(|Stop(_, why)| why));
+            let list = run.dir().join("list.part");
+            fs::write(&list, serde_json::to_vec(&files).unwrap()).unwrap();
+            run.receive_list(&list).unwrap();
+            let missing = loop {
+                if let RunState::AwaitingFiles { missing } = run.status().unwrap().state { break missing; }
+                if filling.is_finished() { break Vec::new(); }
+                thread::yield_now();
+            };
+            let wanted = manifest::at(&files, &missing);
+            if !wanted.is_empty() {
+                let named: Vec<(String, PathBuf)> = wanted.iter().map(|(at, path, _)| (at.to_string(), checkout.join(path))).collect();
+                let entries: Vec<(&str, &Path)> = named.iter().map(|(name, path)| (name.as_str(), path.as_path())).collect();
+                fs::create_dir_all(run.parts()).unwrap();
+                let packed = archive::pack_compressed(&archive::part_path(&run.parts(), 0), &entries).unwrap();
+                run.receive_files(&crate::protocol::Sent { sha256: packed.sha256, bytes: packed.bytes, parts: 1 }).unwrap();
+            }
+            filling.join().unwrap().unwrap();
+            wanted.iter().map(|(_, path, _)| (*path).to_owned()).collect()
+        });
+        for path in files.keys() { assert_eq!(fs::read(copy.folder.join(path)).unwrap(), fs::read(checkout.join(path)).unwrap(), "{path}"); }
+        sent
+    }
+
+    #[test]
+    fn listed_code_reaches_the_copy_and_only_what_changed_travels_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, checkout) = (dir.path().join("home"), dir.path().join("work"));
+        fs::create_dir_all(checkout.join("src")).unwrap();
+        let out = Command::new("git").arg("-C").arg(&checkout).args(["init", "-q"]).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        assert!(out.status.success());
+        for (path, text) in [("Cargo.toml", "[package]"), ("src/lib.rs", "um")] { fs::write(checkout.join(path), text).unwrap(); }
+        assert_eq!(sent_by_files(&home, &checkout, 'a'), ["Cargo.toml", "src/lib.rs"]);
+        assert!(sent_by_files(&home, &checkout, 'b').is_empty());
+        fs::write(checkout.join("src/lib.rs"), "dois").unwrap();
+        assert_eq!(sent_by_files(&home, &checkout, 'c'), ["src/lib.rs"]);
+    }
+
     #[test]
     fn the_command_sees_the_origin_settings_and_never_the_server_secrets() {
         let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
@@ -492,17 +597,21 @@ mod tests {
         let home = home.path();
         let request = RunRequest {
             id: "a".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-            argv: vec!["scripts/cargo-pinned".into(), "check".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(),
+            argv: vec!["scripts/cargo-pinned".into(), "check".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None, project: None,
         };
-        let order = Order { request: request.clone(), source: "/h/b".into() };
+        let order = Order { request: request.clone(), source: Some("/h/b".into()) };
         let run = Run::create(home, &order).unwrap().unwrap();
-        let work = Work { home, run: &run, order, status: Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new() }, used: None };
+        let mut work = Work { home, run: &run, order, status: Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None }, used: None, waited: Duration::ZERO };
+        assert_eq!(work.patience(), WAIT_LIMIT);
+        work.order.request.max_wait_secs = Some(40);
+        work.waited = Duration::from_secs(30);
+        assert_eq!(work.patience(), Duration::from_secs(10), "sem medida para a origem, o prazo conta do mesmo jeito");
         let script = home.join("scripts/cargo-pinned");
         fs::create_dir_all(home.join("scripts")).unwrap();
         fs::write(&script, "HANGAR_BUILD_SCOPED").unwrap();
         fs::write(home.join("scripts/cargo-worktree-rustc"), "").unwrap();
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        for tool in [Tool::Cargo, Tool::Pinned] { turn::learn(home, &turn::usage_key(&request, tool), 400, true, now).unwrap(); }
+        for tool in [Tool::Cargo, Tool::Pinned] { turn::learn(home, &command_key(&request, tool), 400, Some(60.0), true, now).unwrap(); }
         let share = |tool: Tool, cold: bool| work.share(&request, tool, (tool == Tool::Pinned).then_some(&*script), home, cold, now).ok().unwrap();
         let ticket = || serde_json::from_slice::<serde_json::Value>(&fs::read(crate::base_dir(home).join(format!("turn/{}.json", request.id))).unwrap()).unwrap();
 
@@ -513,12 +622,12 @@ mod tests {
 
         fs::write(home.join("scripts/cargo-worktree-rustc"), "HANGAR_BUILD_SERVER_LOCK").unwrap();
         let own = run.dir().join("build.lock");
-        let mut server = machine_lock().into_os_string();
+        let mut server = turn::machine_lock().into_os_string();
         server.push(".server");
         let followed = share(Tool::Pinned, false);
         assert_eq!(followed.env, [("HANGAR_BUILD_SCOPED", "1".into()), ("HANGAR_BUILD_LOCK", own.clone().into()), ("HANGAR_BUILD_SERVER_LOCK", server)]);
         assert_eq!((followed.script_turn.as_deref(), followed.key.is_some()), (Some(&*own), true));
-        assert_eq!((&ticket()["need"], &ticket()["by_script"]), (&500.into(), &false.into()));
+        assert_eq!((&ticket()["need"], ticket()["takes"].as_f64(), &ticket()["by_script"]), (&500.into(), Some(60.0), &false.into()));
         drop(followed);
 
         let cargo = share(Tool::Cargo, true);
