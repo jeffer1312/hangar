@@ -74,6 +74,15 @@ describe('settingsCatalog', () => {
     expect(first.hint?.()).toBe(m.mobile_project_folders_hint());
   });
 
+  it('a busca acha Hangar em outros apps pelo nome de cada app, e a dica aponta a linha dela', () => {
+    const available = availablePages(true, true);
+    for (const app of ['Muse', 'chatgpt', 'grok']) expect(searchSettings(app, available).some((h) => h.destination.page === 'outside_apps')).toBe(true);
+    // Passa pela máquina principal, não pela ativa.
+    expect(available.get('outside_apps')?.scope).toBe('own_machines');
+    expect(available.get('outside_apps')?.anchor).toBe(MOBILE_TIPS.find((t) => t.id === 'outside_apps')?.anchor);
+    expect(groupPages('integrations', available).map((p) => p.page).slice(0, 2)).toEqual(['integrations', 'outside_apps']);
+  });
+
   it('devolve o grupo Sistema como fallback para Sobre', () => {
     expect(groupOfPage('about')).toBe('system');
     expect(groupOfPage('memory')).toBe('agents');

@@ -288,7 +288,7 @@ function Question() {
 }
 
 /** Enche a coluna e troca de conteúdo desbotando. */
-function Fade({ still, children }: { still: boolean; children: ReactNode }) {
+export function Fade({ still, children }: { still: boolean; children: ReactNode }) {
   return <Animated.View entering={still ? undefined : FadeIn.duration(220).delay(150)} exiting={still ? undefined : FadeOut.duration(200)}>{children}</Animated.View>;
 }
 
@@ -337,13 +337,17 @@ const stepText = (step: MainMachineStep, state: MainMachineStepState): string =>
   : state === 'failed' ? m.main_machine_step_failed() : STEPS[step].hint());
 
 function StepRow({ step, index, state }: { step: MainMachineStep; index: number; state: MainMachineStepState }) {
+  const { icon, title } = STEPS[step];
+  return <StepLine icon={icon} title={title()} text={stepText(step, state)} index={index} last={index === MAIN_MACHINE_STEPS.length - 1} state={state} />;
+}
+
+/** Um passo ligado ao seguinte: acende na vez dele, e a linha enche quando termina. */
+export function StepLine({ icon, title, text, index, last, state }: { icon: IconName; title: string; text: string; index: number; last: boolean; state: MainMachineStepState }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const still = useReducedMotion();
-  const { icon, title } = STEPS[step];
   const { success, warning } = theme.tokens.status;
-  const text = stepText(step, state);
-  return <Animated.View accessible accessibilityLabel={`${title()}, ${text}`} style={styles.step}
+  return <Animated.View accessible accessibilityLabel={`${title}, ${text}`} style={styles.step}
     entering={still ? undefined : FadeInDown.duration(450).delay(250 + index * 70).easing(OUT).withInitialValues({ transform: [{ translateY: 14 }] })}>
     <View style={[styles.stepIcon, { backgroundColor: theme.tokens.bg.elevated, borderColor: theme.tokens.border.default }]}>
       <Icon name={icon} size={20} color={c.faint} />
@@ -359,12 +363,12 @@ function StepRow({ step, index, state }: { step: MainMachineStep; index: number;
         <Icon name="TriangleAlert" size={20} color={warning} />
       </Reveal>
     </View>
-    {index < MAIN_MACHINE_STEPS.length - 1 ? <View style={[styles.link, { backgroundColor: theme.tokens.border.strong }]}>
+    {!last ? <View style={[styles.link, { backgroundColor: theme.tokens.border.strong }]}>
       <Reveal on={state === 'done'} from={1} duration={250} delay={50} style={[StyleSheet.absoluteFill, { backgroundColor: success }]} />
     </View> : null}
     <View style={styles.rowText}>
-      <Text style={[styles.stepTitle, { color: c.text }]}>{title()}</Text>
-      <Animated.Text key={state} entering={still ? undefined : FadeIn.duration(200)}
+      <Text style={[styles.stepTitle, { color: c.text }]}>{title}</Text>
+      <Animated.Text key={text} entering={still ? undefined : FadeIn.duration(200)}
         style={[styles.stepText, { color: state === 'done' ? success : state === 'failed' ? warning : c.muted }]}>{text}</Animated.Text>
     </View>
   </Animated.View>;

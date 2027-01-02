@@ -19,6 +19,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   BadgeCheck: 'checkmark.seal',
   Bell: 'bell',
   BookOpen: 'book',
+  Bookmark: 'bookmark',
   Brain: 'brain',
   Briefcase: 'briefcase',
   Building2: 'building.2',

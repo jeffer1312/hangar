@@ -161,6 +161,11 @@ describe('texto das dicas do celular', () => {
     expect(tourText('bench')).toEqual({ title: m.native_tour_tip_bench_title(), body: m.mobile_tour_tip_bench_body() });
   });
 
+  it('a dos outros apps aponta a linha dela em Integrações e extensões', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'outside_apps', anchor: 'settings-outside-apps', need: 'none', screen: 'settings' });
+    expect(tourText('outside_apps')).toEqual({ title: m.outside_apps_intro_title(), body: m.outside_apps_hint() });
+  });
+
   it('a da máquina principal aponta a lista de Máquinas', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'main-machine', anchor: 'settings-main-machine', need: 'none', screen: 'settings' });
     expect(tourText('main-machine')).toEqual({ title: m.mobile_tour_tip_main_machine_title(), body: m.mobile_tour_tip_main_machine_body() });

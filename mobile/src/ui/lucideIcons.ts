@@ -17,6 +17,7 @@ import Bell from 'lucide-react-native/icons/bell';
 import Blocks from 'lucide-react-native/icons/blocks';
 import BookMarked from 'lucide-react-native/icons/book-marked';
 import BookOpen from 'lucide-react-native/icons/book-open';
+import Bookmark from 'lucide-react-native/icons/bookmark';
 import Bot from 'lucide-react-native/icons/bot';
 import Box from 'lucide-react-native/icons/box';
 import Boxes from 'lucide-react-native/icons/boxes';
@@ -248,6 +249,7 @@ export const LUCIDE_ICONS = {
   Blocks,
   BookMarked,
   BookOpen,
+  Bookmark,
   Bot,
   Box,
   Boxes,

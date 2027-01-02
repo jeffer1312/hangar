@@ -1,4 +1,4 @@
-import { fold } from '@hangar/core';
+import { fold, OUTSIDE_APPS, outsideAppName } from '@hangar/core';
 import settings from '@hangar/core/src/settings-pages.json';
 import * as m from '@hangar/core/src/paraglide/messages';
 import type { SettingsPageId } from './settingsPages';
@@ -123,6 +123,9 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
     rows: [m.plugins_tab_installed, m.plugins_tab_discover, m.plugins_tab_marketplaces, m.plugins_check] },
   { route: '/config/integrations', page: 'integrations', scope: 'server', title: m.integrations_title,
     rows: [m.integrations_search_row_catalog, m.integrations_search_row_custom, m.integrations_search_row_configured] },
+  // Quem procura digita o nome do app.
+  { route: '/config/outside-apps', page: 'outside_apps', scope: 'own_machines', anchor: 'settings-outside-apps', title: m.outside_apps_title,
+    hint: m.outside_apps_hint, rows: OUTSIDE_APPS.map((app) => () => outsideAppName(app)) },
   { route: '/config/api-keys', page: 'api_keys', scope: 'server', anchor: 'settings-api-keys', title: m.api_keys_title,
     rows: [m.api_keys_new, m.api_keys_migration_title] },
   { route: '/config/cofre', page: 'vault', scope: 'server', title: m.vault_app_title,

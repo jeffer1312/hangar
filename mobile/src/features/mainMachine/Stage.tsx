@@ -31,7 +31,7 @@ export function bump(x: number) { 'worklet'; return x <= 0 || x >= 1 ? 0 : Math.
 export interface Point { x: number; y: number }
 export type Curve = [Point, Point, Point, Point];
 /** A linha que sai para baixo e chega por cima. */
-function drop(p: Point, q: Point): Curve {
+export function drop(p: Point, q: Point): Curve {
   'worklet';
   const y = (p.y + q.y) / 2;
   return [p, { x: p.x, y }, { x: q.x, y }, q];
@@ -119,12 +119,12 @@ export function useAccentRamp(): [string, string] {
 // ---- Cenário ----
 
 export const STAGE_HEIGHT = 318;
-const CHOOSE_Y = 202;
-const MAIN_Y = 150;
-const RECEIVER_Y = 256;
-const MARK_SIZE = 92;
-const MARK_TOP = 18;
-const WIRE_TOP = 96;
+export const CHOOSE_Y = 202;
+export const MAIN_Y = 150;
+export const RECEIVER_Y = 256;
+export const MARK_SIZE = 92;
+export const MARK_TOP = 18;
+export const WIRE_TOP = 96;
 export const TILE = 54;
 const TILE_RADIUS = 16;
 // ponytail: mais que isto não cabe na largura do celular; as outras aparecem só na lista.
@@ -259,7 +259,7 @@ function JoinWire({ from, to, index, off, on, flowing, clock }: {
 }
 
 /** Onda que sai da principal quando a etapa parte. */
-function Ring({ ring, beats, at }: { ring: number; beats: number; at: Point }) {
+export function Ring({ ring, beats, at }: { ring: number; beats: number; at: Point }) {
   const { theme } = useUnistyles();
   const time = usePulse(beats, 1.4);
   const { x, y } = at;
@@ -361,19 +361,19 @@ export function TileBack() {
   </View>;
 }
 
-/** `steady`: já nasce acesa, sem a entrada. */
-function Tile({ icon, lit, steady = false, children }: { icon: IconName; lit: boolean; steady?: boolean; children?: ReactNode }) {
+/** `steady`: já nasce acesa, sem a entrada. `face`: o desenho no lugar do ícone. */
+export function Tile({ icon, face, lit, steady = false, children }: { icon: IconName; face?: ReactNode; lit: boolean; steady?: boolean; children?: ReactNode }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   return <View style={[styles.tile, styles.center]}>
     <TileBack />
     {steady ? <TileLight /> : <Reveal on={lit} from={1} duration={400} delay={80} style={StyleSheet.absoluteFill}><TileLight /></Reveal>}
     {children}
-    <Icon name={icon} size={25} color={lit ? theme.ink.onAction : c.text} />
+    {face ?? <Icon name={icon} size={25} color={lit ? theme.ink.onAction : c.text} />}
   </View>;
 }
 
-function NodeBadge({ kind, delay, ring }: { kind: Exclude<StageBadge, null>; delay: number; ring: string }) {
+export function NodeBadge({ kind, delay, ring }: { kind: Exclude<StageBadge, null>; delay: number; ring: string }) {
   const { theme } = useUnistyles();
   const { status, text, bg } = theme.tokens;
   const back = kind === 'ok' ? status.success : kind === 'warn' ? status.warning : misturar(bg.elevated, text.primary, 0.2);
@@ -385,7 +385,7 @@ function NodeBadge({ kind, delay, ring }: { kind: Exclude<StageBadge, null>; del
 // ---- Marca ----
 
 /** A marca da ConnectMark, que respira enquanto espera, ondula enquanto envia e assenta no fim. */
-function Mark({ clock, phase, style }: { clock: SharedValue<number>; phase: StagePhase; style: ViewStyle }) {
+export function Mark({ clock, phase, style }: { clock: SharedValue<number>; phase: StagePhase; style: ViewStyle }) {
   const end = usePulse(phase === 'done' ? 1 : 0, 0.6);
   const anim = useAnimatedStyle(() => ({ transform: [{ scale: 1 + 0.09 * bump(end.value / 0.6) }] }));
   return <Animated.View style={[styles.mark, style, anim]}>
@@ -430,7 +430,7 @@ export const TRIP_MS = SECOND_LEG_MS + FLIGHT_MS + 140;
 /** No teto o ícone para, para um envio parado não animar para sempre. */
 const MAX_TRIPS = 30;
 
-export interface DecideStop { id: string; name: string; icon: IconName; badge: StageBadge }
+export interface DecideStop { id: string; name: string; icon: IconName; face?: ReactNode; badge: StageBadge }
 /** `from`: a parada de onde sai; sem ela, da principal. */
 export interface DecideCargo { icon: IconName; from: string | null }
 
@@ -463,9 +463,9 @@ export function sidePlaces(others: number, width: number, y: number, outward = f
   };
 }
 
-/** A principal no meio e as outras aos lados. `shrink`: 0 é o fim da escolha, 1 o palco compacto. `outward`: tudo sai dela para uma só, da esquerda para a direita. */
-export function DecideStage({ main, others, cargo, moving, width, shrink, outward = false }: {
-  main: DecideStop; others: readonly DecideStop[]; cargo: readonly DecideCargo[]; moving: boolean; width: number; shrink: SharedValue<number>; outward?: boolean;
+/** A principal no meio e as outras aos lados. `shrink`: 0 é o fim da escolha, 1 o palco compacto. `outward`: tudo sai dela para uma só, da esquerda para a direita. `idle`: nada passou pelas linhas ainda. */
+export function DecideStage({ main, others, cargo, moving, width, shrink, outward = false, idle = false }: {
+  main: DecideStop; others: readonly DecideStop[]; cargo: readonly DecideCargo[]; moving: boolean; width: number; shrink: SharedValue<number>; outward?: boolean; idle?: boolean;
 }) {
   const { theme } = useUnistyles();
   const trip = useTrip(moving && cargo.length > 0);
@@ -478,7 +478,7 @@ export function DecideStage({ main, others, cargo, moving, width, shrink, outwar
   return <View style={{ width, height: DECIDE_HEIGHT }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
     <FadingMark shrink={shrink} left={(width - MARK_SIZE) / 2} />
     <Svg width={width} height={STAGE_HEIGHT} style={styles.layer} fill="none" strokeLinecap="round">
-      {others.map((stop, index) => <Link key={stop.id} from={[before, after[index]]} to={[hub, spots[index]]} shrink={shrink} />)}
+      {others.map((stop, index) => <Link key={`${stop.id}:${idle}`} from={[before, after[index]]} to={[hub, spots[index]]} shrink={shrink} idle={idle} />)}
     </Svg>
     {others.map((stop, index) => <DecideNode key={stop.id} stop={stop} picked={outward} from={after[index]} to={spots[index]} gap={gap} order={index + 1} shrink={shrink} ring={theme.tokens.bg.base}
       trip={load && index !== source ? trip : 0} arrives={start + FLIGHT_MS * 0.8} />)}
@@ -504,15 +504,17 @@ function FadingMark({ shrink, left }: { shrink: SharedValue<number>; left: numbe
   </Animated.View>;
 }
 
-function Link({ from, to, shrink }: { from: readonly [Point, Point]; to: readonly [Point, Point]; shrink: SharedValue<number> }) {
+function Link({ from, to, shrink, idle }: { from: readonly [Point, Point]; to: readonly [Point, Point]; shrink: SharedValue<number>; idle: boolean }) {
   const { theme } = useUnistyles();
+  const c = useSettingsColors();
   const open = drop({ x: from[0].x, y: from[0].y + 28 }, { x: from[1].x, y: from[1].y - 28 });
   const small = arc(to[0], to[1]);
   const props = useAnimatedProps(() => {
     const at = (index: number): Point => ({ x: mix(open[index].x, small[index].x, shrink.value), y: mix(open[index].y, small[index].y, shrink.value) });
     return { d: pathOf([at(0), at(1), at(2), at(3)]) };
   });
-  return <AnimatedPath stroke={theme.tokens.accent.base} strokeWidth={2.6} animatedProps={props} />;
+  return idle ? <AnimatedPath stroke={c.accentText} strokeWidth={1.8} strokeOpacity={0.5} strokeDasharray={DASH} animatedProps={props} />
+    : <AnimatedPath stroke={theme.tokens.accent.base} strokeWidth={2.6} animatedProps={props} />;
 }
 
 function DecideNode({ stop, lit = false, picked = false, from, to, gap, order, shrink, ring, trip, arrives }: {
@@ -533,7 +535,7 @@ function DecideNode({ stop, lit = false, picked = false, from, to, gap, order, s
   // Na escolha o nome da principal fica ao lado dela; aqui, embaixo como os outros.
   const name = useAnimatedStyle(() => ({ opacity: lit ? clamp(shrink.value * 2 - 1) : 1 }));
   return <Animated.View style={[styles.node, anim]}>
-    <Tile icon={stop.icon} lit={lit} steady={lit}>{picked ? <View style={[StyleSheet.absoluteFill, styles.tile, styles.picked, { borderColor: c.accent, boxShadow: `0px 0px 0px 5px ${withAlpha(c.accent, 0.14)}` }]} /> : null}</Tile>
+    <Tile icon={stop.icon} face={stop.face} lit={lit} steady={lit}>{picked ? <View style={[StyleSheet.absoluteFill, styles.tile, styles.picked, { borderColor: c.accent, boxShadow: `0px 0px 0px 5px ${withAlpha(c.accent, 0.14)}` }]} /> : null}</Tile>
     <Animated.Text numberOfLines={1} style={[styles.under, { color: c.text, width: label, left: (TILE - label) / 2 }, name]}>{stop.name}</Animated.Text>
     {stop.badge ? <NodeBadge kind={stop.badge} delay={order * 100} ring={ring} /> : null}
   </Animated.View>;
