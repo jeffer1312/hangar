@@ -196,7 +196,7 @@ impl Work<'_> {
             Some(source) => self.fill(&copy, &source)?,
             None => self.fill_by_files(&copy)?,
         }
-        if let Some(measured) = &mut self.status.measured { measured.cold = copy.cold(&key); }
+        if let Some(measured) = &mut self.status.measured { (measured.cold, measured.empty) = (copy.cold(&key), copy.empty()); }
 
         let folder = fs::canonicalize(&copy.folder)?;
         self.status.copy = folder.to_string_lossy().into_owned();
@@ -225,13 +225,11 @@ impl Work<'_> {
         if let Some(above) = folder.parent().filter(|_| by_files) { sharing.env.push(("GIT_CEILING_DIRECTORIES", above.into())); }
         self.turn_for(|| sharing.place.enter(crate::uptime()))?;
         self.enter(RunState::Running)?;
-        let code = self.attempts(&copy, &request, tool, &cwd, &path, &sharing)?;
-        if code == 0 && let Err(error) = copy.set_warm(&key) { eprintln!("a cópia continua contando como nova para este comando: {error}"); }
-        Ok(code)
+        self.attempts(&copy, &request, tool, &cwd, &path, &sharing)
     }
 
     /// Entra na fila da memória. O `cargo-pinned` que não segue o chamador vai como um comando grande e pega a vez da
-    /// máquina sozinho, com o prazo de `HANGAR_BUILD_WAIT`. Numa cópia onde ele nunca terminou bem (`cold`), todo comando é grande.
+    /// máquina sozinho, com o prazo de `HANGAR_BUILD_WAIT`. Numa cópia onde ele nunca compilou inteiro (`cold`), todo comando é grande.
     fn share(&self, request: &RunRequest, tool: Tool, script: Option<&Path>, folder: &Path, cold: bool, now: SystemTime) -> Result<Sharing, Stop> {
         let machine = turn::machine_lock();
         let place = |need, takes, holds| Place::new(self.home, &request.id, machine.clone(), need, takes, holds, crate::uptime());
@@ -305,8 +303,8 @@ impl Work<'_> {
         let folder = copy.folder.as_path();
         copy.set_source(source)?;
         if !folder.join(".git").exists() || git_copy::refresh(source, folder).is_err() {
-            if folder.exists() { hangar_core::fs::remove_tree(folder)?; }
             copy.set_cold()?;
+            if folder.exists() { hangar_core::fs::remove_tree(folder)?; }
             git_copy::create(source, folder).map_err(git_stop(FailReason::Prepare))?;
         }
         let have = git_copy::tips(folder).map_err(git_stop(FailReason::Prepare))?;
@@ -336,6 +334,10 @@ impl Work<'_> {
             command.current_dir(cwd).env_clear().envs(env.iter().map(|(name, value)| (name, value))).env("PATH", path)
                 .env("HANGAR_BUILD_WAIT", self.patience().as_secs().to_string()).envs(sharing.env.iter().map(|(name, value)| (name, value)));
             let (code, seen) = self.execute(command, &log, tool, sharing)?;
+            // O teste vermelho também compilou tudo.
+            if (code == 0 || (seen.tested && !seen.stale)) && let Err(error) = copy.set_warm(&command_key(request, tool)) {
+                eprintln!("a cópia continua contando como nova para este comando: {error}");
+            }
             if code == 0 { return Ok(code); }
             if tool == Tool::Pinned && code == PINNED_BUSY { return Err(Stop(FailReason::Busy, BUSY.into())); }
             if !repeated && role::load(self.home)?.role.installs() {
@@ -376,7 +378,9 @@ impl Work<'_> {
             let line = &*plain(line);
             let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
             // Com `-q` o cargo não diz que terminou: o começo dos testes conta, menos o dos doctests, que vem antes de compilar.
-            if by_line && (line.starts_with("Finished `") || (!seen.doctests && tests_begin(line))) { place.release_turn(); }
+            let testing = !seen.doctests && tests_begin(line);
+            seen.tested |= testing;
+            if by_line && (line.starts_with("Finished `") || testing) { place.release_turn(); }
             // Os doctests compilam no fim: a vez volta se estiver livre, sem esperar, porque o cargo já começou.
             if by_line && line.starts_with("Doc-tests ") {
                 seen.doctests = true;
@@ -453,6 +457,8 @@ struct Seen {
     lacks: Option<String>,
     stale: bool,
     doctests: bool,
+    /// Os testes começaram, e por isso a compilação acabou.
+    tested: bool,
 }
 
 impl Seen {

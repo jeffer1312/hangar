@@ -136,6 +136,8 @@ pub struct Next {
     /// Há uma livre, ou dá para criar.
     pub free: bool,
     pub warm: bool,
+    /// Nada foi compilado nela ainda, ou ela vai ser criada.
+    pub empty: bool,
     /// Há disco para ela sem apagar nada.
     pub fits: bool,
 }
@@ -154,22 +156,24 @@ fn next_in(base: &Path, first: &str, owner: &str, command: &str, free: Option<u6
     let has = |needed: u64| free.is_none_or(|free| free >= needed);
     for name in &ready {
         if !held(&note(base, name, "lock"))? {
-            return Ok(Next { exists: true, free: true, warm: built(base, name, command), fits: has(DISK_TO_REUSE) });
+            return Ok(Next { exists: true, free: true, warm: built(base, name, command), empty: empty(base, name), fits: has(DISK_TO_REUSE) });
         }
     }
     let exists = !ready.is_empty();
     for (at, name) in missing.iter().enumerate() {
         if may_create(base, name, !exists && at == 0, || free) && !held(&note(base, name, "lock"))? {
-            return Ok(Next { exists, free: true, warm: false, fits: has(DISK_TO_START + largest(base, name)) });
+            return Ok(Next { exists, free: true, warm: false, empty: true, fits: has(DISK_TO_START + largest(base, name)) });
         }
     }
-    Ok(Next { exists, free: false, warm: ready.iter().any(|name| built(base, name, command)), fits: has(DISK_TO_REUSE) })
+    Ok(Next { exists, free: false, warm: ready.iter().any(|name| built(base, name, command)), empty: ready.iter().all(|name| empty(base, name)), fits: has(DISK_TO_REUSE) })
 }
 
-/// O comando já terminou bem nesta cópia. O `check` de um pacote não compila os testes de outro: a anotação é por comando.
+/// O comando já compilou inteiro nesta cópia. O `check` de um pacote não compila os testes de outro: a anotação é por comando.
 fn built(base: &Path, name: &str, command: &str) -> bool {
     fs::read_to_string(note(base, name, "built")).is_ok_and(|text| text.lines().any(|line| line == command))
 }
+
+fn empty(base: &Path, name: &str) -> bool { !note(base, name, "built").exists() }
 
 fn take_named(base: &Path, name: &str) -> io::Result<Option<Copy>> {
     fs::create_dir_all(base.join(".notes"))?;
@@ -194,7 +198,8 @@ impl Copy {
     /// O disco livre que ela pede para começar: a que ainda não existe vai crescer até o tamanho das outras.
     pub fn disk_needed(&self) -> u64 { if self.folder.exists() { DISK_TO_REUSE } else { DISK_TO_START + largest(&self.base, &self.name) } }
 
-    /// O comando ainda não terminou bem nela: ela compila tudo, e a memória medida numa quente não vale.
+    pub fn empty(&self) -> bool { empty(&self.base, &self.name) }
+    /// O comando ainda não compilou inteiro nela: a memória medida numa quente não vale.
     pub fn cold(&self, command: &str) -> bool { !built(&self.base, &self.name, command) }
     pub fn set_cold(&self) -> io::Result<()> { self.forget("built") }
     pub fn set_warm(&self, command: &str) -> io::Result<()> {
@@ -212,6 +217,8 @@ impl Copy {
 
     /// Apaga a cópia e o que se sabe dos arquivos dela.
     fn clear(&self) -> io::Result<()> {
+        // Antes da pasta: apagada pela metade, ela não pode parecer compilada.
+        self.set_cold()?;
         if self.folder.exists() { hangar_core::fs::remove_tree(&self.folder)?; }
         ["seen", "list"].into_iter().try_for_each(|kind| self.forget(kind))
     }
@@ -371,11 +378,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("copies");
         let next = |free: u64| next_in(&base, "app", "x", "k", Some(free)).unwrap();
-        let of = |exists: bool, free: bool, warm: bool, fits: bool| Next { exists, free, warm, fits };
+        let of = |exists: bool, free: bool, warm: bool, fits: bool| Next { exists, free, warm, empty: !warm, fits };
         assert_eq!((next(LOTS), next(0)), (of(false, true, false, true), of(false, true, false, false)));
         assert!(!base.exists());
         ready(&base, "app", "/h/um", 100);
-        assert_eq!(next(LOTS), of(true, true, false, true), "outro comando pode ter terminado bem nela, este não");
+        assert_eq!(next(LOTS), of(true, true, false, true), "nada compilado nela");
+        take_named(&base, "app").unwrap().unwrap().set_warm("outro").unwrap();
+        assert_eq!(next(LOTS), Next { empty: false, ..of(true, true, false, true) }, "pronta, mas não para este comando");
         take_named(&base, "app").unwrap().unwrap().set_warm("k").unwrap();
         assert_eq!((next(DISK_TO_REUSE), next(DISK_TO_REUSE - 1)), (of(true, true, true, true), of(true, true, true, false)));
         let held = take_named(&base, "app").unwrap().unwrap();
@@ -419,14 +428,17 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_is_cold_for_each_command_until_it_ends_well_there() {
+    fn a_copy_is_cold_for_each_command_until_it_builds_there() {
         let dir = tempfile::tempdir().unwrap();
         let take = || take_named(dir.path(), "app").unwrap().unwrap();
-        assert!(take().cold("check"));
+        assert!(take().cold("check") && take().empty());
         for command in ["check", "test", "check"] { take().set_warm(command).unwrap(); }
-        assert!(!take().cold("check") && !take().cold("test") && take().cold("tes"));
+        assert!(!take().cold("check") && !take().cold("test") && take().cold("tes") && !take().empty());
         take().set_cold().unwrap();
-        assert!(take().cold("check") && take().cold("test"));
+        assert!(take().cold("check") && take().empty());
+        take().set_warm("check").unwrap();
+        take().discard().unwrap();
+        assert!(take().empty(), "a apagada não parece compilada");
     }
 
     #[test]

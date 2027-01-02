@@ -82,17 +82,20 @@ impl<'a> Past<'a> {
 
     fn same(&self, entry: &Entry) -> bool { entry.command == self.asked.command && entry.filtered == self.asked.filtered }
 
-    /// A mediana da máquina; sem amostra nela, a das outras. Cópia fria e quente não se misturam enquanto houver escolha.
-    fn usual(&self, about: impl Fn(&Entry) -> bool, secs: impl Fn(&Entry) -> f64, machine: &str, cold: bool) -> Option<f64> {
+    /// A mediana da máquina; sem amostra nela, a das outras. Só entra a rodada parecida (`alike`) enquanto houver escolha.
+    fn usual(&self, about: impl Fn(&Entry) -> bool, secs: impl Fn(&Entry) -> f64, machine: &str, alike: impl Fn(&Entry) -> bool) -> Option<f64> {
         let of = |own: bool, same: bool| median(self.recent.iter()
-            .filter(|entry| clean(entry) && about(entry) && (entry.machine == machine) == own && (!same || entry.cold == cold)).map(|entry| secs(entry)).collect());
+            .filter(|entry| clean(entry) && about(entry) && (entry.machine == machine) == own && (!same || alike(entry))).map(|entry| secs(entry)).collect());
         of(true, true).or_else(|| of(false, true)).or_else(|| of(true, false)).or_else(|| of(false, false))
     }
 
-    fn run(&self, machine: &str, cold: bool) -> Option<f64> { self.usual(|entry| self.same(entry), |entry| entry.ran_secs, machine, cold) }
+    fn run(&self, machine: &str, warm: bool, empty: bool) -> Option<f64> {
+        self.usual(|entry| self.same(entry), |entry| entry.ran_secs, machine, |entry| entry.cold != warm && entry.empty == empty)
+    }
 
-    fn send(&self, machine: &str, cold: bool) -> f64 {
-        self.usual(|entry| !entry.machine.is_empty(), |entry| entry.sent_secs, machine, cold).unwrap_or(FIRST_SEND_SECS)
+    /// O envio não depende do comando: só a cópia nova recebe o código inteiro.
+    fn send(&self, machine: &str, empty: bool) -> f64 {
+        self.usual(|entry| !entry.machine.is_empty(), |entry| entry.sent_secs, machine, |entry| entry.empty == empty).unwrap_or(FIRST_SEND_SECS)
     }
 
     /// A parte das vezes em que o comando não sai verde na máquina, e por isso se repete em casa. As de casa contam: erro do
@@ -114,7 +117,7 @@ impl<'a> Past<'a> {
 
 /// O comando que fica sem precisar perguntar a ninguém. `now`: segundos desde 1970. `home`: se ele começaria na hora aqui.
 pub fn stays(history: &[Entry], asked: Asked, now: f64, home: &Slot) -> Option<Stay> {
-    match Past::new(history, asked, now).run("", false) {
+    match Past::new(history, asked, now).run("", true, false) {
         None if home.now => Some(Stay::Unmeasured),
         Some(secs) if secs < SHORT_SECS => Some(Stay::Short),
         _ => None,
@@ -130,13 +133,13 @@ pub fn choose(history: &[Entry], asked: Asked, now: f64, home: &Slot, answers: &
     }).collect();
     let away = |machine: &str, wait: f64, expected| Away { machine: machine.to_owned(), max_wait_secs: (wait + GRACE_SECS).ceil() as u32, expected };
     let nobody = || Stay::Nobody(answers.iter().map(why_not).collect::<Vec<_>>().join(", "));
-    let Some(run_here) = past.run("", false) else {
+    let Some(run_here) = past.run("", true, false) else {
         return able.iter().filter(|(_, offer, _)| offer.slot.now).max_by_key(|(_, offer, _)| offer.free_memory)
             .map(|(machine, _, wait)| away(machine, *wait, None)).ok_or_else(nobody);
     };
     let here = past.home_wait(home) + run_here;
     let total = |machine: &str, offer: &Offer, wait: f64| {
-        Some(wait + past.send(machine, !offer.warm) + past.run(machine, !offer.warm)? + past.repeats(machine) * run_here)
+        Some(wait + past.send(machine, offer.empty) + past.run(machine, offer.warm, offer.empty)? + past.repeats(machine) * run_here)
     };
     let (machine, wait, there) = able.iter().filter_map(|(machine, offer, wait)| Some((*machine, *wait, total(machine, offer, *wait)?)))
         .min_by(|a, b| a.2.total_cmp(&b.2)).ok_or_else(nobody)?;
@@ -168,7 +171,7 @@ mod tests {
         let (there, here) = if machine.is_empty() { (None, Some(0)) } else { (Some(0), None) };
         Entry { at: NOW - 60.0, machine: machine.into(), command: "k".into(), waited_secs: Some(0.0), ran_secs: secs, sent_secs: if machine.is_empty() { 0.0 } else { 10.0 }, there, here, ..Entry::default() }
     }
-    fn offer(now: bool, left_secs: Option<f64>) -> Offer { Offer { refused: None, warm: true, slot: Slot { now, left_secs }, free_memory: 1 } }
+    fn offer(now: bool, left_secs: Option<f64>) -> Offer { Offer { refused: None, warm: true, empty: false, slot: Slot { now, left_secs }, free_memory: 1 } }
     fn answer(machine: &str, offer: Offer) -> Answer { Answer { machine: machine.into(), offer: Some(offer) } }
     fn free(machine: &str) -> Answer { answer(machine, offer(true, Some(0.0))) }
     fn pick(history: &[Entry], home: &Slot, answers: &[Answer]) -> Result<Away, Stay> { choose(history, K, NOW, home, answers) }
@@ -253,12 +256,21 @@ mod tests {
 
     #[test]
     fn a_new_copy_is_compared_with_new_copies() {
-        let cold = Entry { cold: true, sent_secs: 30.0, ..ran("a", 300.0) };
+        let cold = Entry { cold: true, empty: true, sent_secs: 30.0, ..ran("a", 300.0) };
         let history = [ran("", 400.0), ran("a", 100.0), cold.clone()];
-        let new = answer("a", Offer { warm: false, ..offer(true, None) });
+        let new = answer("a", Offer { warm: false, empty: true, ..offer(true, None) });
         assert_eq!((sums(&history, &FREE, &[new.clone()]).0, sums(&history, &FREE, &[free("a")]).0), (330.0, 110.0));
         assert_eq!(sums(&[ran("", 400.0), cold], &FREE, &[free("a")]).0, 430.0, "o tempo da fria não é o da quente: vale o de casa");
-        assert_eq!(sums(&[ran("", 400.0), ran("b", 100.0)], &FREE, &[answer("b", Offer { warm: false, ..offer(true, None) })]).0, 110.0);
+        assert_eq!(sums(&[ran("", 400.0), ran("b", 100.0)], &FREE, &[answer("b", Offer { warm: false, empty: true, ..offer(true, None) })]).0, 110.0);
+    }
+
+    #[test]
+    fn a_command_new_to_a_ready_copy_is_neither_warm_nor_a_whole_send() {
+        let created = Entry { command: "outro".into(), cold: true, empty: true, sent_secs: 180.0, ..ran("a", 20.0) };
+        let first = Entry { cold: true, ..ran("a", 300.0) };
+        let history = [ran("", 400.0), ran("a", 100.0), created, first];
+        let ready = answer("a", Offer { warm: false, ..offer(true, None) });
+        assert_eq!((sums(&history, &FREE, &[ready]).0, sums(&history, &FREE, &[free("a")]).0), (310.0, 110.0));
     }
 
     #[test]

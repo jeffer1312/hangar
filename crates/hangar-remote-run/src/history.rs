@@ -29,8 +29,10 @@ pub struct Entry {
     pub sent_secs: f64,
     /// Do pacote ao resultado; em casa, o comando inteiro.
     pub ran_secs: f64,
-    /// O comando nunca tinha terminado bem na cópia de lá.
+    /// O comando nunca tinha compilado inteiro na cópia de lá.
     pub cold: bool,
+    /// Nenhum comando tinha.
+    pub empty: bool,
     pub there: Option<i32>,
     /// Quando o comando ficou em casa ou se repetiu aqui.
     pub here: Option<i32>,

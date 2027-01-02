@@ -406,7 +406,7 @@ async fn remote(outgoing: &Outgoing, server: &Server, entry: &mut Entry) -> End 
     };
     entry.ran_secs = sent.elapsed().as_secs_f64();
     if let Some(measured) = measured {
-        entry.cold = measured.cold;
+        (entry.cold, entry.empty) = (measured.cold, measured.empty);
         entry.waited_secs = Some(measured.copy_wait + measured.turn_wait);
         entry.sent_secs = (entry.sent_secs - measured.copy_wait).max(0.0);
         entry.ran_secs = (entry.ran_secs - measured.turn_wait).max(0.0);

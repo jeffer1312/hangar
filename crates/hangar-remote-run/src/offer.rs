@@ -27,7 +27,7 @@ pub fn offer(home: &Path, request: &RunRequest, next: &Next, now: SystemTime) ->
     let slot = turn::vacancy(home, &turn::machine_lock(), need, crate::uptime())?;
     // Com vaga mas sem cópia livre, quem falta acabar é quem usa a cópia; ainda fora da fila, não se sabe quando.
     let slot = if next.free { slot } else { Slot { now: false, left_secs: slot.left_secs.filter(|left| *left > 0.0) } };
-    Ok(Offer { refused: None, warm: next.warm, slot, free_memory: hangar_status::host::placement_load().mem_available })
+    Ok(Offer { refused: None, warm: next.warm, empty: next.empty, slot, free_memory: hangar_status::host::placement_load().mem_available })
 }
 
 /// O `+canal` com que o comando rodaria aqui. O arquivo do projeto que está na cópia pode ser o de antes de uma troca de versão.
@@ -91,7 +91,7 @@ mod tests {
     fn a_machine_without_disk_or_with_another_cargo_refuses() {
         let home = tempfile::tempdir().unwrap();
         let refused = |fits: bool| {
-            let next = Next { exists: false, free: true, warm: false, fits };
+            let next = Next { exists: false, free: true, warm: false, empty: true, fits };
             offer(home.path(), &request(), &next, SystemTime::UNIX_EPOCH).unwrap().refused
         };
         assert_eq!((refused(false), refused(true)), (Some(Refused::NoDisk), Some(Refused::Toolchain)));
