@@ -62,7 +62,7 @@ pub enum RunState {
     Preparing,
     /// A cópia está pronta; `have` são os commits que ela tem.
     AwaitingPackage { have: Vec<String> },
-    /// Outro comando usa a cópia ou a vez de compilar.
+    /// Outro comando usa a cópia, a memória ou a vez de compilar.
     Waiting,
     Running,
     Exited { code: i32 },

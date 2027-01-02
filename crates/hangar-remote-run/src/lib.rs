@@ -17,9 +17,11 @@ pub mod role;
 pub mod runs;
 #[cfg(target_os = "linux")]
 pub mod supervise;
+#[cfg(target_os = "linux")]
+pub mod turn;
 pub mod verdict;
 
-/// `~/.hangar/remote-runs`: cópias, trabalhos em andamento e o histórico.
+/// `~/.hangar/remote-runs`: cópias, trabalhos em andamento, a fila da memória e o histórico.
 pub fn base_dir(home: &Path) -> PathBuf { home.join(".hangar").join("remote-runs") }
 
 /// Cria a pasta e fecha `~/.hangar/remote-runs` às outras pessoas da máquina: há código e saída de projeto ali.
