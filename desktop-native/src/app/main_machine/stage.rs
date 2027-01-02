@@ -7,17 +7,17 @@ use rules::{MachineRole, MachineState, Progress, StepState};
 use std::f32::consts::PI;
 
 /// A altura do palco na janela inteira, e as alturas onde as máquinas pousam nele.
-pub(super) const HEIGHT: f32 = 338.;
-const CHOOSE_Y: f32 = 212.;
-pub(super) const MAIN_Y: f32 = 158.;
-pub(super) const OTHERS_Y: f32 = 272.;
+pub(in crate::app) const HEIGHT: f32 = 338.;
+pub(in crate::app) const CHOOSE_Y: f32 = 212.;
+pub(in crate::app) const MAIN_Y: f32 = 158.;
+pub(in crate::app) const OTHERS_Y: f32 = 272.;
 /// A marca, do desenho de 200: topo, lado e a altura de onde saem as linhas.
 const MARK_TOP: f32 = 18.;
 const MARK: f32 = 92.;
-const MOUTH_Y: f32 = 96.;
+pub(in crate::app) const MOUTH_Y: f32 = 96.;
 /// Raio, começo e volta de cada arco da marca, de fora para dentro.
 const ARCS: [(f32, f32, f32); 3] = [(76., 150., 240.), (53., 162., 216.), (30., 174., 192.)];
-pub(super) const TILE: f32 = 54.;
+pub(in crate::app) const TILE: f32 = 54.;
 pub(super) const STEP_ICONS: [IconName; 3] = [IconName::SlidersHorizontal, IconName::Key, IconName::FileText];
 /// Quanto uma etapa fica à vista, no mínimo, e o respiro antes da seguinte.
 const STEP: f32 = 1.;
@@ -56,21 +56,21 @@ impl Clock {
 
 /// Algo que liga e desliga, com a hora da última troca.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Turn { pub on: bool, at: f32 }
+pub(in crate::app) struct Turn { pub on: bool, pub at: f32 }
 
 impl Default for Turn {
     fn default() -> Self { Self { on: false, at: LONG_AGO } }
 }
 
 impl Turn {
-    pub(super) fn set(&mut self, on: bool, now: f32) { if self.on != on { *self = Self { on, at: now }; } }
+    pub(in crate::app) fn set(&mut self, on: bool, now: f32) { if self.on != on { *self = Self { on, at: now }; } }
 
     /// De 0 (desligado) a 1. A espera só vale para ligar: voltar atrás responde na hora.
-    pub(super) fn value(self, clock: Clock, delay: u64, spec: Spec) -> f32 {
+    pub(in crate::app) fn value(self, clock: Clock, delay: u64, spec: Spec) -> f32 {
         if self.on { clock.run(self.at, spec.after(delay)) } else { 1. - clock.run(self.at, spec) }
     }
 
-    pub(super) fn spring(self, clock: Clock, delay: f32, secs: f32) -> f32 {
+    pub(in crate::app) fn spring(self, clock: Clock, delay: f32, secs: f32) -> f32 {
         if self.on { clock.spring(self.at + delay, secs) } else { 1. - clock.run(self.at, SHOW.lasting(200)) }
     }
 }
@@ -168,7 +168,7 @@ impl Flow {
 // ---- Traços ----
 
 /// De `from` a `to`, descendo reto nas duas pontas.
-pub(super) fn hang(from: Spot, to: Spot) -> Curve {
+pub(in crate::app) fn hang(from: Spot, to: Spot) -> Curve {
     let middle = (from.1 + to.1) / 2.;
     [from, (from.0, middle), (to.0, middle), to]
 }
@@ -235,7 +235,7 @@ pub(in crate::app) fn drawing(rings: Vec<Ring>, strokes: Vec<Stroke>) -> impl In
 // ---- Máquina e ícone ----
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Badge { Done, Later, Trouble }
+pub(in crate::app) enum Badge { Done, Later, Trouble }
 
 /// Uma máquina desenhada em volta do ponto `at`.
 pub(super) struct Node {
@@ -282,16 +282,28 @@ pub(in crate::app) fn plate(at: Spot, side: f32, opacity: f32, lit: f32, ring: f
 }
 
 pub(super) fn node(node: Node) -> Div {
-    let Node { at, size: side_px, icon, opacity, lit, ring, label, side, badge } = node;
+    let Node { at, size, icon, opacity, lit, ring, label, side, badge } = node;
+    let mark = chrome::small_icon(icon, 25. * size / TILE, if lit > 0.5 { theme::on_accent() } else { theme::body_text() });
+    let side = side.map(|(name, width, shown)| (name, tr_shared("main_machine_badge", &[]), width, shown));
+    dress(plate(at, size, opacity, lit, ring, mark), size, Dress { label, side, badge })
+}
+
+/// O que vai em volta de um quadrado: o nome embaixo, o nome ao lado com uma linha menor, e o selo. Os números são a largura e a
+/// opacidade de cada texto e quanto da mola do selo já passou.
+#[derive(Default)]
+pub(in crate::app) struct Dress { pub label: Option<(String, f32, f32)>, pub side: Option<(String, String, f32, f32)>, pub badge: Option<(Badge, f32)> }
+
+pub(in crate::app) fn dress(tile: Div, side_px: f32, around: Dress) -> Div {
+    let Dress { label, side, badge } = around;
     let (half, scale) = (side_px / 2., side_px / TILE);
-    plate(at, side_px, opacity, lit, ring, chrome::small_icon(icon, 25. * scale, if lit > 0.5 { theme::on_accent() } else { theme::body_text() }))
+    tile
         .children(label.filter(|(_, _, shown)| *shown > 0.01).map(|(text, width, shown)| div().absolute().top(px(half + 35. * scale.max(0.8) - 1.))
             .left(px(half - width / 2.)).w(px(width)).opacity(shown).truncate().text_center().text_size(px(13.)).font_weight(FontWeight::MEDIUM)
             .text_color(theme::body_text()).child(text)))
-        .children(side.filter(|(_, _, shown)| *shown > 0.01).map(|(text, width, shown)| div().absolute().left(px(half + 38.)).top(px(half - 20.)).w(px(width))
+        .children(side.filter(|(.., shown)| *shown > 0.01).map(|(text, note, width, shown)| div().absolute().left(px(half + 38.)).top(px(half - 20.)).w(px(width))
             .opacity(shown).flex().flex_col()
             .child(div().w_full().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(text))
-            .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::accent_text()).child(tr_shared("main_machine_badge", &[])))))
+            .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::accent_text()).child(note))))
         .children(badge.filter(|(_, spring)| *spring > 0.01).map(|(kind, spring)| {
             // 22 px de selo e o contorno de 3 que o separa da máquina.
             let side = (22. * mix(0.6, 1., spring) + 6.) * scale.max(0.7);
@@ -308,7 +320,7 @@ pub(super) fn node(node: Node) -> Div {
 }
 
 /// O ícone que viaja.
-pub(super) fn parcel(at: Spot, scale: f32, opacity: f32, icon: IconName) -> Div {
+pub(in crate::app) fn parcel(at: Spot, scale: f32, opacity: f32, icon: IconName) -> Div {
     carrier(at, scale, opacity, chrome::small_icon(icon, 16. * scale, theme::raised()))
 }
 
@@ -351,7 +363,7 @@ pub(super) struct Scene<'a> {
 }
 
 /// Onde `count` máquinas ficam na largura, de 0 a 1. Poucas ficam mais perto do meio.
-pub(super) fn spread(count: usize) -> Vec<f32> {
+pub(in crate::app) fn spread(count: usize) -> Vec<f32> {
     match count {
         0 => Vec::new(),
         1 => vec![0.5],
@@ -362,7 +374,7 @@ pub(super) fn spread(count: usize) -> Vec<f32> {
 }
 
 /// O espaço de cada uma na fila.
-fn room(width: f32, count: usize) -> f32 {
+pub(in crate::app) fn room(width: f32, count: usize) -> f32 {
     let row = spread(count);
     if row.len() > 1 { (row[1] - row[0]) * width } else { width * 0.6 }
 }
@@ -378,17 +390,26 @@ pub(in crate::app) fn arc(center: Spot, radius: f32, start: f32, sweep: f32) -> 
 /// A marca se desenhando de dentro do arco de fora para o de dentro, respirando parada e pulsando durante o envio.
 fn mark(scene: &Scene) -> Vec<Stroke> {
     let Scene { clock, ambient, flow, .. } = *scene;
-    let unit = MARK / 200. * scene.squeeze;
-    let flash = flow.end.map_or(1., |end| 1. + 0.09 * clock.bump(end, 0.6));
-    let center = (scene.width / 2., MARK_TOP * scene.squeeze + 116. * unit);
+    let mood = match (flow.go, flow.end) { (_, Some(end)) => Mood::Lit(end), (Some(_), None) => Mood::Busy, (None, None) => Mood::Calm };
+    mark_strokes(scene.width, scene.squeeze, clock, ambient, flow.end.map_or(1., |end| 1. + 0.09 * clock.bump(end, 0.6)), mood)
+}
+
+/// Como a marca está: parada, trabalhando ou acesa desde uma hora.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::app) enum Mood { Calm, Busy, Lit(f32) }
+
+/// Os três arcos no alto do palco; `flash` é quanto eles crescem.
+pub(in crate::app) fn mark_strokes(width: f32, squeeze: f32, clock: Clock, ambient: f32, flash: f32, mood: Mood) -> Vec<Stroke> {
+    let unit = MARK / 200. * squeeze;
+    let center = (width / 2., MARK_TOP * squeeze + 116. * unit);
     ARCS.into_iter().enumerate().filter_map(|(i, (radius, start, sweep))| {
         let order = i as f32;
         let drawn = clock.run(0.35 + order * 0.16, SHOW.lasting(520 - 40 * i as u64));
-        let glow = match (flow.go, flow.end) {
+        let glow = match mood {
             _ if clock.still => 1.,
-            (_, Some(end)) => mix(0.5, 1., clock.run(end + (2. - order) * 0.11, SHOW)),
-            (Some(_), None) => 0.42 + 0.58 * (0.5 + 0.5 * (ambient * 5.4 + order * 1.25).sin()).powf(1.6),
-            (None, None) => mix(1., 0.82 + 0.18 * (ambient * 2.6 - order * 0.7).cos(), clock.run(1.55, SHOW)),
+            Mood::Lit(at) => mix(0.5, 1., clock.run(at + (2. - order) * 0.11, SHOW)),
+            Mood::Busy => 0.42 + 0.58 * (0.5 + 0.5 * (ambient * 5.4 + order * 1.25).sin()).powf(1.6),
+            Mood::Calm => mix(1., 0.82 + 0.18 * (ambient * 2.6 - order * 0.7).cos(), clock.run(1.55, SHOW)),
         };
         (drawn > 0.002).then(|| Stroke { parts: vec![arc(center, radius * unit * flash, start, sweep * drawn)], width: 13. * unit,
             color: theme::accent().opacity(glow) })

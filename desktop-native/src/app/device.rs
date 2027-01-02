@@ -440,6 +440,7 @@ impl Hangar {
             Page::Company => self.company_opened(cx),
             Page::Status => self.status_opened(cx),
             Page::WhatsApp => self.whatsapp_opened(cx),
+            Page::OutsideApps => self.outside_apps_opened(cx),
             _ => {}
         }
     }

@@ -306,6 +306,43 @@ pub(crate) fn choice_to_remember(servers: &[ServerEntry], reads: &Reads, remembe
     current_choice(servers, reads, remembered).or(remembered).cloned()
 }
 
+/// A máquina por onde os apps de fora entram: sempre a principal, e não a que está ativa na tela.
+#[derive(Clone, Copy)]
+pub(crate) enum MainHost<'a> {
+    /// Falta uma máquina responder, e é ela que pode ser a principal ou saber qual é.
+    Reading,
+    Choose,
+    /// A principal não está neste app.
+    Missing,
+    Off(&'a ServerEntry),
+    Ready(&'a ServerEntry),
+}
+
+/// Com uma máquina só é ela, sem escolha nenhuma.
+pub(crate) fn main_host<'a>(servers: &'a [ServerEntry], reads: &'a Reads, remembered: Option<&'a Choice>) -> MainHost<'a> {
+    let machines = machines_of(servers, reads);
+    let choice = current_choice(servers, reads, remembered);
+    let host = match (machines.as_slice(), choice) {
+        ([only], _) => Some(only),
+        (all, Some(choice)) => all.iter().find(|machine| machine.id == choice.main),
+        _ => None,
+    };
+    if let Some(host) = host { return if matches!(host.read, Some(Read::Offline)) { MainHost::Off(host.entry) } else { MainHost::Ready(host.entry) }; }
+    if machines.iter().any(|machine| machine.read.is_none()) { return MainHost::Reading; }
+    if choice.is_some() { MainHost::Missing } else { MainHost::Choose }
+}
+
+/// Quantas máquinas a pessoa tem neste app, sem contar duas vezes a de dois endereços.
+pub(crate) fn machine_count(servers: &[ServerEntry], reads: &Reads) -> usize { machines_of(servers, reads).len() }
+
+/// As outras máquinas da pessoa. `None` enquanto alguma não respondeu; a sem identificador fica de fora, porque pode ser outro
+/// endereço da própria `host`.
+pub(crate) fn other_machines(servers: &[ServerEntry], reads: &Reads, host: &ServerEntry) -> Option<Vec<ServerEntry>> {
+    let machines = machines_of(servers, reads);
+    (machines.len() < 2 || machines.iter().all(|machine| machine.read.is_some())).then(|| machines.iter()
+        .filter(|machine| machine.entry.id != host.id && !machine.id.is_empty()).map(|machine| machine.entry.clone()).collect())
+}
+
 // ---- Quando perguntar ----
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1452,6 +1489,32 @@ pub(super) mod tests {
             if !machine["read"].is_null() { reads.insert(server, read_of(&machine["read"])); }
         }
         (servers, reads)
+    }
+
+    #[test]
+    fn outside_apps_always_enter_by_the_main_machine_as_in_core() {
+        for case in list(&fixtures()["hosts"]) {
+            let (servers, reads) = setup(&case["machines"]);
+            let (state, host) = match main_host(&servers, &reads, None) {
+                MainHost::Reading => ("reading", None),
+                MainHost::Choose => ("choose", None),
+                MainHost::Missing => ("missing", None),
+                MainHost::Off(entry) => ("off", Some(&entry.id)),
+                MainHost::Ready(entry) => ("ready", Some(&entry.id)),
+            };
+            assert_eq!(json!([state, host]), json!([case["state"], case["host"]]), "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn the_other_machines_wait_for_every_answer_and_leave_out_the_unknown_one() {
+        let (servers, mut reads) = setup(&json!([
+            { "server": "a", "id": "id-a", "read": "offline" }, { "server": "b", "id": "id-b" }, { "server": "c", "read": "outdated" },
+        ]));
+        let others = |reads: &Reads| other_machines(&servers, reads, &servers[0]).map(|others| others.into_iter().map(|entry| entry.id).collect::<Vec<_>>());
+        assert_eq!(others(&reads), None, "a que falta responder ainda pode ser a própria principal");
+        reads.insert("b".into(), Read::Offline);
+        assert_eq!(others(&reads), Some(vec!["b".to_owned()]));
     }
 
     fn status_name(status: Status) -> &'static str {

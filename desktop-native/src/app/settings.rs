@@ -52,13 +52,14 @@ pub(super) enum PageScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     General, Appearance, Sessions, Assistant, Beta, Updates, Manual, Diary, About,
-    Servers, Guests, Connect, Webhooks, Company, Devices, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, ProjectFolders, Worktrees, Placement, Advanced, Bench,
+    Servers, Guests, Connect, Webhooks, Company, Devices, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, OutsideApps, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, ProjectFolders, Worktrees, Placement, Advanced, Bench,
 }
 
 impl Page {
     // Sessões fica no geral: a configuração vale para todas as máquinas, sem seletor.
     // O Assistente e a Memória também: o interruptor de cada um vale para todas as máquinas.
-    const DEVICE: [Page; 9] = [Page::General, Page::Appearance, Page::Sessions, Page::Assistant, Page::Memory, Page::Beta, Page::Updates, Page::Manual, Page::About];
+    // Os apps de fora entram pela principal e, por ela, usam todas.
+    const DEVICE: [Page; 10] = [Page::General, Page::Appearance, Page::Sessions, Page::Assistant, Page::Memory, Page::OutsideApps, Page::Beta, Page::Updates, Page::Manual, Page::About];
     // O diário é do servidor escolhido no seletor ("O registro de uso de <servidor>"), não do aparelho.
     const SERVER: [Page; 30] = [Page::Diary, Page::Servers, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
         Page::Voice, Page::Jev, Page::Bench, Page::Windows, Page::Notifications, Page::Shortcuts, Page::ProjectFolders, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
@@ -67,7 +68,7 @@ impl Page {
     pub(super) fn scope(self) -> PageScope {
         match self {
             Page::General | Page::Appearance | Page::Beta | Page::Updates | Page::Manual | Page::About => PageScope::App,
-            Page::Sessions | Page::Assistant | Page::Memory => PageScope::Fleet,
+            Page::Sessions | Page::Assistant | Page::Memory | Page::OutsideApps => PageScope::Fleet,
             _ => PageScope::Server,
         }
     }
@@ -83,7 +84,7 @@ impl Page {
     pub(super) fn key(self) -> &'static str {
         match self {
             Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Assistant => "assistant", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
-            Page::Servers => "servers", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
+            Page::Servers => "servers", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::OutsideApps => "outside_apps", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
             Page::Harnesses => "harnesses", Page::Voice => "voice", Page::Jev => "jev", Page::Windows => "windows", Page::Notifications => "notifications",
             Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::ProjectFolders => "project_folders", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced", Page::Bench => "bench",
         }
@@ -106,7 +107,7 @@ impl Page {
             Page::General | Page::Manual | Page::About | Page::Advanced => SealArea::Graphite,
             Page::Assistant | Page::Orchestration | Page::Harnesses | Page::Voice | Page::Jev | Page::Bench => SealArea::Violet,
             Page::Memory | Page::Diary => SealArea::Teal,
-            Page::Webhooks | Page::Plugins | Page::ResourceCatalog | Page::Integrations => SealArea::Amber,
+            Page::Webhooks | Page::Plugins | Page::ResourceCatalog | Page::Integrations | Page::OutsideApps => SealArea::Amber,
             Page::Updates | Page::Servers | Page::Guests | Page::Connect | Page::Company | Page::Devices => SealArea::Blue,
             Page::Appearance | Page::ApiKeys | Page::Vault | Page::Notifications => SealArea::Rose,
             Page::Accounts | Page::LimitSwitch | Page::Status | Page::WhatsApp => SealArea::Green,
@@ -128,7 +129,7 @@ impl Page {
             Page::Plugins => Glyph::Icon(IconName::Puzzle), Page::ResourceCatalog => Glyph::Icon(IconName::Boxes), Page::Scheduled => Glyph::Icon(IconName::CalendarClock),
             Page::ApiKeys => Glyph::Icon(IconName::KeyRound), Page::Vault => Glyph::Icon(IconName::LockKeyhole), Page::WhatsApp => Glyph::Icon(IconName::MessageCircle),
             Page::Orchestration => Glyph::Icon(IconName::Workflow), Page::Harnesses => Glyph::Icon(IconName::SquareTerminal), Page::Voice => Glyph::Icon(IconName::Mic),
-            Page::Jev => Glyph::Icon(IconName::Zap), Page::Windows => Glyph::Icon(IconName::AppWindow), Page::Notifications => Glyph::Icon(IconName::Bell),
+            Page::Jev => Glyph::Icon(IconName::Zap), Page::Windows | Page::OutsideApps => Glyph::Icon(IconName::AppWindow), Page::Notifications => Glyph::Icon(IconName::Bell),
             Page::Shortcuts => Glyph::Icon(IconName::Keyboard), Page::Attachments => Glyph::Icon(IconName::Paperclip), Page::Worktrees => Glyph::Icon(IconName::GitBranch),
             Page::ProjectFolders => Glyph::Icon(IconName::Folder), Page::Placement => Glyph::Icon(IconName::PanelsTopLeft), Page::Advanced => Glyph::Icon(IconName::SlidersHorizontal),
             Page::Bench => Glyph::Icon(IconName::FlaskConical),
@@ -148,6 +149,7 @@ impl Page {
             Page::Status => tr("status_title"),
             Page::Guests => tr_shared("convidados_titulo", &[]),
             Page::Integrations => tr_shared("integrations_title", &[]),
+            Page::OutsideApps => tr_shared("outside_apps_title", &[]),
             Page::LimitSwitch => tr_shared("settings_limit_switch", &[]),
             _ => tr(&format!("settings_page_{}", self.key())),
         }
@@ -241,6 +243,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("vault_backup", Some("vault_backup_hint")), ("vault_recovery", None)]),
     (Page::Integrations, &[("integrations_search_row_catalog", Some("integrations_catalog_hint")),
         ("integrations_search_row_custom", None), ("integrations_search_row_configured", None)]),
+    (Page::OutsideApps, &[("outside_apps_intro_title", Some("outside_apps_hint"))]),
     (Page::WhatsApp, &[("whatsapp_intro_title", Some("whatsapp_intro")), ("whatsapp_risk_title", Some("whatsapp_risk_unofficial")),
         ("whatsapp_media_title", Some("whatsapp_media_desc")), ("whatsapp_usage_title", Some("whatsapp_usage_skill_hint")),
         ("whatsapp_remove", Some("whatsapp_remove_body"))]),
@@ -891,6 +894,7 @@ impl Hangar {
         if left(Page::Webhooks) { self.webhooks_page_left(); }
         if left(Page::Status) { self.status_left(); }
         if left(Page::WhatsApp) { self.whatsapp_page_left(); }
+        if left(Page::OutsideApps) && let Some((_, page)) = self.outside_apps_page.clone() { page.update(cx, |page, _| page.left()); }
         if left(Page::Bench) { self.bench_page_left(cx); }
     }
 
@@ -906,6 +910,7 @@ impl Hangar {
         match page {
             Page::Plugins => if let Some((_, page)) = self.plugins_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
             Page::Integrations => if let Some((_, page)) = self.integrations_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
+            Page::OutsideApps => if let Some((_, page)) = self.outside_apps_page.clone() { page.update(cx, |page, cx| page.entered(cx)); },
             Page::Vault => if let Some((_, page)) = self.vault_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
             Page::Memory => self.memory_dream_reopened(window, cx),
             _ => {}
@@ -1435,6 +1440,7 @@ impl Hangar {
             Page::ApiKeys => self.render_api_keys(window, cx),
             Page::Vault => self.render_vault(window, cx),
             Page::Integrations => self.render_integrations(window, cx),
+            Page::OutsideApps => self.render_outside_apps(window, cx),
             Page::WhatsApp => self.render_whatsapp(window, cx),
             Page::Plugins => self.render_plugins(window, cx),
             Page::Scheduled => self.render_scheduled(window, cx),

@@ -25,6 +25,7 @@ Telas disponíveis:
   new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
   sidebar          Lista de sessões (Conversas e Barra lateral), editor das linhas e a cena ao vivo (sidebar_fixture.py)
   main-machine     Máquina principal: escolha, marcadas, enviando, pronto, falha, ao vivo, a página com o que falta decidir e com a última mudança, e a tela de decidir em cada passo (sidebar_fixture.py)
+  outside-apps     Hangar em outros apps: escolha, passos, autorizar, mais de um pedido, conectado, a página sem app, com um em uso, com um que ficou noutra máquina e com o que ele fez, os avisos da máquina principal, e a novidade (sidebar_fixture.py)
   sheet            Moldura da janela: folha única e com divisórias, na Central e na conversa, em painéis colados, soltos e abas (sidebar_fixture.py)
   work-blocks      Conversa com o trabalho do agente em blocos e a faixa atrás da caixa de mensagem: claro, escuros, Claude, solta, rodando e grupo (sidebar_fixture.py)
   composer-footer  Rodapé da conversa e caixa de mensagem: normal, com tudo ligado, estreito, sem git, escuro e o cartão de contexto (sidebar_fixture.py)
@@ -46,7 +47,7 @@ Variáveis de ambiente:
   GALERIA_MONITOR     Monitor alvo (padrão: primeiro monitor com scale 1)
   GALERIA_VIDEO_SECS  Duração do vídeo curto em segundos (padrão: 1.8)
   GALERIA_WIDTH       Largura da janela (padrão: 1280; dictation: 964, a do mock)
-  GALERIA_HEIGHT      Altura da janela (padrão: 760; dictation: 480; transcription-models e voice: 860; main-machine: 960)
+  GALERIA_HEIGHT      Altura da janela (padrão: 760; dictation: 480; transcription-models e voice: 860; main-machine e outside-apps: 960)
   GALERIA_LOOK        Pasta de configuração do app de onde copiar o tema (new-chat, sidebar, dictation, transcription-models e voice)
 EOF
 }
@@ -690,6 +691,20 @@ run_sidebar() {
     run_fixture_screen sidebar_fixture.py "${specs[@]}"
 }
 
+run_outside_apps() {
+    local PREVIEW_WAIT=2.5
+    # O mock é a janela de 1280 × 960: na padrão, o palco do diálogo encolhe.
+    [[ -n ${GALERIA_HEIGHT:-} ]] || WIN_H=960
+    local fixture_args=() specs=() st
+    [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
+    # A prévia abre 3 s depois de o app subir.
+    for st in choose steps allow many done intro page stray history choose-main off missing; do
+        specs+=("$st|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-conversas' HANGAR_NATIVE_PREVIEW=outside-apps-$st|4200")
+    done
+    specs+=("news|XDG_CONFIG_HOME='$TMP_ROOT/$SCREEN-fixture/config-conversas' HANGAR_NATIVE_PREVIEW=apps-de-fora|4200")
+    run_fixture_screen sidebar_fixture.py "${specs[@]}"
+}
+
 run_sheet() {
     # A prévia da novidade abre 3 s depois de o app subir.
     local PREVIEW_WAIT=3
@@ -936,6 +951,7 @@ case "$SCREEN" in
     new-chat) run_new_chat ;;
     sidebar) run_sidebar ;;
     main-machine) run_main_machine ;;
+    outside-apps) run_outside_apps ;;
     sheet) run_sheet ;;
     work-blocks) run_work_blocks ;;
     composer-footer) run_composer_footer ;;
@@ -945,6 +961,6 @@ case "$SCREEN" in
     transcription-models) run_transcription_models ;;
     voice) run_voice ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, assistant-board, computer-steps, costs, new-chat, sidebar, sheet, work-blocks, composer-footer, side-panel, main-machine, music-player, dictation, transcription-models, voice)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, assistant-board, computer-steps, costs, new-chat, sidebar, sheet, work-blocks, composer-footer, side-panel, main-machine, outside-apps, music-player, dictation, transcription-models, voice)" >&2
         exit 2 ;;
 esac

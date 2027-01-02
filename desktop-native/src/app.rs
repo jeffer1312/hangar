@@ -69,6 +69,7 @@ mod harness;
 mod keyring;
 mod login_expiring;
 pub(crate) mod ext_float;
+pub(crate) mod outside_apps;
 mod plugins;
 mod integrations;
 mod integration_requests;
@@ -1427,6 +1428,8 @@ pub struct Hangar {
     integrations_page: Option<(u64, Entity<integrations::IntegrationsPage>)>,
     /// Página Plugins aberta, com a conexão em que nasceu.
     plugins_page: Option<(u64, Entity<plugins::PluginsPage>)>,
+    /// Página Hangar em outros apps aberta, com o endereço e o token da máquina principal em que nasceu.
+    outside_apps_page: Option<((String, String), Entity<outside_apps::OutsidePage>)>,
     /// Atualizações e Manual das Configurações: o que foi lido e onde a pessoa está nas duas páginas.
     guide: settings::Guide,
     rename_suggest: rename_suggest::RenameSuggest,
@@ -2044,6 +2047,7 @@ impl Hangar {
                         "telemetry-notice" => machines::telemetry_notice::open_preview(window, cx),
                         "machine-move" => this.machine_move_preview(window, cx),
                         n if n.starts_with("main-machine-") => this.main_machine_preview(n, window, cx),
+                        n if n.starts_with("outside-apps-") => this.outside_apps_preview(n, window, cx),
                         "company-pair" => this.company_pair_preview(None, window, cx),
                         "company-pair-folder" => this.company_pair_preview(Some(create::Menu::Folder), window, cx),
                         "company-pair-model" => this.company_pair_preview(Some(create::Menu::Model), window, cx),
@@ -2118,7 +2122,7 @@ impl Hangar {
             history_limit: 400, has_older: false, history_fallback: None, revalidate_after_online: false, etag: None, tail_etag: None, history_req_id: 0, cached_bytes: None, sse_cursor: None, session_cache: session_cache::SessionCache::default(), error: None, list_error: None, list_down_since: None,
             delivery: DeliveryTracker::default(), owner_ask_answered: HashMap::new(), owner_ask_armed: None, owner_ask_typed: HashMap::new(), enter_repeat: false, enter_down: false, stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
-            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), login_expiring: HashMap::new(), login_expiring_redraw: None, vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, api_keys: Default::default(), integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), hide_children: Default::default(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
+            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), login_expiring: HashMap::new(), login_expiring_redraw: None, vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, api_keys: Default::default(), integrations_page: None, plugins_page: None, outside_apps_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), hide_children: Default::default(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, rail_rows: Vec::new(), follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), open_subagents: None, row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), computer_runs: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
@@ -13051,6 +13055,7 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::STATUS_TABS { self.open_settings(settings::Page::Status, window, cx); }
         if note.anchor == crate::tour::anchors::COMPANY { self.open_settings(settings::Page::Company, window, cx); }
         if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
+        if note.anchor == crate::tour::anchors::OUTSIDE_APPS { self.open_settings(settings::Page::OutsideApps, window, cx); }
         if note.anchor == crate::tour::anchors::API_KEYS { self.open_settings(settings::Page::ApiKeys, window, cx); }
         if note.anchor == crate::tour::anchors::TRANSCRIPTION_MODELS { self.open_settings(settings::Page::Voice, window, cx); }
         if note.anchor == crate::tour::anchors::VOICE_PROVIDERS && !self.show_voice_providers(window, cx) { return; }

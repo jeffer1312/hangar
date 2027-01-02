@@ -313,6 +313,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "modelo-com-arroba" => Some(model_mention::render),
         "modelos-transcricao" => Some(transcription_models::render),
         "maquina-principal" => Some(crate::app::main_machine::news::render),
+        "apps-de-fora" => Some(crate::app::outside_apps::news::render),
         "player-do-pc" => Some(music_player::render),
         _ => None,
     }
