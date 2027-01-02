@@ -13,8 +13,11 @@ pub struct RunRequest {
     pub id: String,
     /// A máquina que pede, como esta a conhece.
     pub from: String,
-    /// O `origin` sem usuário e senha.
+    /// O `origin` sem usuário e senha. Vazio: o código só pode ir por lista de arquivos, e a versão anterior recusa o pedido.
     pub origin: String,
+    /// O projeto, quando o código pode ir por lista de arquivos: o `origin` ou, sem ele, a pasta do repositório na máquina que pede.
+    #[serde(default)]
+    pub project: Option<String>,
     /// A pasta do checkout na origem, para trocar os caminhos.
     pub checkout: String,
     pub argv: Vec<String>,
@@ -23,16 +26,32 @@ pub struct RunRequest {
     pub env: Vec<(String, String)>,
     /// Versão e arquitetura do cargo na origem: outra dá outro resultado.
     pub toolchain: String,
+    /// O canal do rustup que o projeto pede na origem: lá o arquivo dele ainda pode ser o de antes.
+    #[serde(default)]
+    pub channel: Option<String>,
+    /// Quanto a origem aceita esperar, pelo que a oferta prometeu. `None`: a pessoa escolheu a máquina.
+    #[serde(default)]
+    pub max_wait_secs: Option<u32>,
 }
 
 impl RunRequest {
     /// O que chega de outra máquina é conferido antes de virar pasta ou argumento.
     pub fn valid(&self) -> bool {
-        valid_id(&self.id) && !self.argv.is_empty() && self.checkout.starts_with('/') && !self.origin.is_empty()
+        let named = !self.origin.is_empty() || self.project.as_ref().is_some_and(|project| !project.is_empty());
+        valid_id(&self.id) && !self.argv.is_empty() && self.checkout.starts_with('/') && named
             && crate::paths::inside(&self.cwd_rel)
             && self.env.iter().all(|(name, _)| crate::carried::travels(name))
             && self.argv.iter().chain(self.env.iter().map(|(_, value)| value)).all(|text| !text.contains('\0'))
             && crate::eligible::portable(&self.argv).is_ok()
+    }
+
+    /// O que separa um projeto dos outros. A mesma pasta em duas máquinas são dois projetos.
+    pub fn project_id(&self) -> String {
+        match &self.project {
+            Some(folder) if self.origin.is_empty() && folder.starts_with('/') => format!("/{}{folder}", self.from),
+            Some(project) if self.origin.is_empty() => project.clone(),
+            _ => self.origin.clone(),
+        }
     }
 }
 
@@ -62,7 +81,11 @@ pub enum RunState {
     Preparing,
     /// A cópia está pronta; `have` são os commits que ela tem.
     AwaitingPackage { have: Vec<String> },
-    /// Outro comando usa a cópia ou a vez de compilar.
+    /// A cópia é por lista de arquivos, e a lista ainda não chegou.
+    AwaitingList,
+    /// Os arquivos da lista que a cópia não tem iguais, pela posição.
+    AwaitingFiles { missing: Vec<u32> },
+    /// Outro comando usa a cópia, a memória ou a vez de compilar.
     Waiting,
     Running,
     Exited { code: i32 },
@@ -71,9 +94,22 @@ pub enum RunState {
 
 impl RunState {
     pub fn finished(&self) -> bool { matches!(self, Self::Exited { .. } | Self::Failed { .. }) }
+    /// Parado à espera de algo da origem.
+    pub fn awaits(&self) -> bool { matches!(self, Self::AwaitingPackage { .. } | Self::AwaitingList | Self::AwaitingFiles { .. }) }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// O que a executora mediu e a origem não vê.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Measured {
+    /// A espera por uma cópia livre, em segundos: fica dentro do envio.
+    pub copy_wait: f64,
+    /// A espera pela memória e pela vez de compilar: fica dentro da execução.
+    pub turn_wait: f64,
+    /// Nenhum comando tinha terminado bem nesta cópia.
+    pub cold: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub state: RunState,
     /// A pasta da cópia lá, para trocar os caminhos da saída.
@@ -82,6 +118,9 @@ pub struct Status {
     /// O que foi instalado para o comando rodar.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub installed: Vec<String>,
+    /// `None`: não deu para separar a espera.
+    #[serde(default)]
+    pub measured: Option<Measured>,
 }
 
 /// O estado e a saída a partir de onde a origem parou.
@@ -118,11 +157,69 @@ impl Package {
     }
 }
 
+/// O fim do envio dos arquivos da lista: quantas partes foram, e o pacote inteiro.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Sent {
+    pub sha256: String,
+    pub bytes: u64,
+    pub parts: u32,
+}
+
 /// O que o comando pede ao servidor da própria máquina.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Outgoing {
     pub machine: String,
     pub request: RunRequest,
+}
+
+/// Se há vaga para mais um comando.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Slot {
+    pub now: bool,
+    /// Quanto falta para os de agora acabarem. `None`: não se sabe.
+    pub left_secs: Option<f64>,
+}
+
+/// Por que uma máquina não roda o comando.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refused { Off, System, NoRepo, NoDisk, Toolchain, Settings, Battery, Outdated }
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Off => "não roda comandos das outras",
+            Self::System => "não é Linux",
+            Self::NoRepo => "não tem o repositório",
+            Self::NoDisk => "está com pouco espaço em disco",
+            Self::Toolchain => "tem outra versão do cargo",
+            Self::Settings => "tem uma configuração do cargo que muda o resultado",
+            Self::Battery => "está na bateria",
+            Self::Outdated => "precisa de uma versão mais nova do Hangar para este projeto",
+        })
+    }
+}
+
+/// O que uma máquina responde a quem procura onde rodar. Nada fica reservado.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Offer {
+    /// `None`: aceita.
+    pub refused: Option<Refused>,
+    /// A cópia que o comando usaria já tem o projeto compilado.
+    pub warm: bool,
+    pub slot: Slot,
+    pub free_memory: u64,
+}
+
+impl Offer {
+    pub fn refusing(why: Refused) -> Self { Self { refused: Some(why), ..Self::default() } }
+}
+
+/// A resposta de uma máquina. `offer` vazio: ela não respondeu a tempo, ou a versão dela não conhece a pergunta.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Answer {
+    pub machine: String,
+    pub offer: Option<Offer>,
 }
 
 #[cfg(test)]
@@ -133,7 +230,7 @@ mod tests {
         RunRequest {
             id: "a".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
             argv: vec!["cargo".into(), "test".into()], cwd_rel: "crates".into(), env: vec![("RUST_BACKTRACE".into(), "1".into())],
-            toolchain: "cargo 1".into(),
+            toolchain: "cargo 1".into(), max_wait_secs: None, channel: None, project: None,
         }
     }
 
@@ -152,11 +249,24 @@ mod tests {
     }
 
     #[test]
+    fn a_project_without_an_origin_says_its_name_and_the_previous_version_refuses_it() {
+        let listed = RunRequest { origin: String::new(), project: Some("/h/b".into()), ..request() };
+        assert!(listed.valid());
+        // Sem o campo novo, é o que a versão anterior lê.
+        assert!(!RunRequest { project: None, ..listed.clone() }.valid());
+        assert_eq!((listed.project_id(), request().project_id()), ("/nb/h/b".into(), request().origin));
+    }
+
+    #[test]
     fn state_and_output_survive_the_trip() {
-        let status = Status { state: RunState::Exited { code: 101 }, copy: "/c".into(), installed: Vec::new() };
+        let measured = Some(Measured { copy_wait: 1.5, turn_wait: 0.0, cold: true });
+        let status = Status { state: RunState::Exited { code: 101 }, copy: "/c".into(), installed: Vec::new(), measured };
         let text = serde_json::to_string(&Chunk::new(status.clone(), 7, b"\x01ok\xff")).unwrap();
         let back: Chunk = serde_json::from_str(&text).unwrap();
         assert_eq!((back.raw().unwrap().as_slice(), back.next), (&b"\x01ok\xff"[..], 7));
         assert_eq!(back.status, status);
+        // A máquina com a versão anterior não mede.
+        let old: Status = serde_json::from_str(r#"{"state":"running","copy":"/c"}"#).unwrap();
+        assert_eq!((old.state, old.measured), (RunState::Running, None));
     }
 }

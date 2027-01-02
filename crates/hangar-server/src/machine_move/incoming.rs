@@ -298,10 +298,7 @@ pub async fn package(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
 /// `PUT …/{id}/package/{part}?sha256=`: um pedaço do pacote compactado, conferido e guardado; repetido, troca o anterior.
 pub async fn package_part(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, UrlPath((id, part)): UrlPath<(String, u32)>, request: Request) -> Response {
     if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
-    if let Some(response) = crate::http_body_limit::precheck_with_limit(request.headers(), PART_BYTES as usize) { return response; }
-    let Some(expected) = crate::auth::query_param(request.uri().query(), "sha256").as_deref().and_then(sha_of) else {
-        return reply(Err(OpenError::new(422, "machine_move_package_hash_missing", "falta o sha256 da parte")));
-    };
+    let (request, expected) = match one_part(request) { Ok(part) => part, Err(response) => return response };
     if u64::from(part) >= MAX_WHOLE_BYTES / PART_BYTES {
         return reply(Err(OpenError::new(413, "machine_move_package_too_big", "o pacote passa do que esta máquina recebe")));
     }
@@ -310,8 +307,6 @@ pub async fn package_part(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
     // O registro lido primeiro: só um id que existe vira pasta.
     let checked = blocking(move || { closed_cache(&h)?; receiving(&load(&h, &i)?.ok_or_else(|| unknown(&i))?, None) }).await;
     if let Err(error) = checked { return reply(Err(error)); }
-    // Sem tamanho declarado, só o corpo diz que passou.
-    let request = request.map(|body| axum::body::Body::new(http_body_util::Limited::new(body, PART_BYTES as usize)));
     let dir = parts_dir(&home, &id);
     let arriving = dir.join(format!("{part:05}.{}.part", hangar_core::ids::random_hex(8)));
     if let Err(response) = receive_checked(request, &dir, &arriving, &expected).await { return response; }
@@ -343,14 +338,23 @@ pub async fn seal(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
     reply(blocking(move || change(&home, &id, |record| {
         if !receiving(record, Some(&sha256))? { return Ok((StatusCode::OK, view(record))); }
         let dir = parts_dir(&home, &id);
-        let arrived = (0..body.parts).try_fold(0u64, |total, part| std::fs::metadata(archive::part_path(&dir, part)).map(|meta| total + meta.len()));
-        if arrived.ok() != Some(body.bytes) || body.parts == 0 {
+        if !archive::parts_arrived(&dir, body.parts, body.bytes) {
             return Err(OpenError::new(409, "machine_move_package_missing", "faltam partes do pacote"));
         }
         record.package = Some(Received { sha256, bytes: body.bytes, parts: Some(body.parts) });
         if record.record.phase == IncomingPhase::Offered { advance(record, IncomingPhase::Received)?; }
         Ok((StatusCode::OK, view(record)))
     })?.ok_or_else(|| unknown(&id))).await)
+}
+
+/// O pedido que traz uma parte: o corpo para em `PART_BYTES`, e o endereço diz o sha256 dele.
+pub(crate) fn one_part(request: Request) -> Result<(Request, String), Response> {
+    if let Some(response) = crate::http_body_limit::precheck_with_limit(request.headers(), PART_BYTES as usize) { return Err(response); }
+    let Some(sha256) = crate::auth::query_param(request.uri().query(), "sha256").as_deref().and_then(sha_of) else {
+        return Err(reply(Err(OpenError::new(422, "machine_move_package_hash_missing", "falta o sha256 da parte"))));
+    };
+    // Sem tamanho declarado, só o corpo diz que passou.
+    Ok((request.map(|body| axum::body::Body::new(http_body_util::Limited::new(body, PART_BYTES as usize))), sha256))
 }
 
 /// O corpo em `temp`, conferido pelo sha256; a recusa apaga o arquivo.

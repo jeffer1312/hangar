@@ -237,8 +237,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Conversa grande](#conversa-grande-na-mudança-de-máquina-30122026) ·
   [Grupo e arquivos](#grupo-e-arquivos-escolhidos-na-mudança-de-máquina-30122026) ·
   [Envio por SSH](#envio-por-ssh-na-mudança-de-máquina-30122026).
-- **Comando em outra máquina: na dúvida, roda aqui.** `hangar-server remote-run --machine <id> -- cargo …`, regras no crate
-  `hangar-remote-run`, rotas em `remote_run/`. Só `check`, `clippy`, `test` e `nextest run`, Linux para Linux, com a mesma versão do
+- **Comando em outra máquina: na dúvida, roda aqui.** `hangar-server remote-run [--machine <id>] -- cargo …`, regras no crate
+  `hangar-remote-run`, rotas em `remote_run/`. Sem `--machine`, vai para quem termina antes (`choose.rs`), e erro na escolha nunca impede
+  o comando. A oferta (`/api/remote-runs/offer`) não cria cópia, não reserva e não pega a vez nem a trava das cópias. Tempo só entra na
+  conta com a espera separada, e rodada com filtro de teste nunca se mistura com a inteira. Só `check`, `clippy`, `test` e `nextest run`, Linux para Linux, com a mesma versão do
   cargo. Verde de lá vale; vermelho e falha de máquina repetem aqui, e nenhuma falha de máquina sai como teste reprovado. Quem roda é um
   supervisor fora do servidor, e o comando morre com ele. Sem contato, lá encerra em `EXECUTOR_PATIENCE` e aqui recomeça em
   `ORIGIN_PATIENCE`, que é maior: mude as duas juntas. Pedido sem resposta só se repete aqui cancelado lá ou vencido o prazo. A máquina só
@@ -246,7 +248,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   de senha não viaja. Variável posta para o comando (diferente
   da que o shell acima recebeu) que não viaja e que o projeto lê o mantém aqui, como a configuração
   do cargo que muda o resultado e não vai com o código (de fora do checkout ou ignorada pelo git): o teste que depende dela passaria lá
-  sem testar. A executora recusa a dela pelo mesmo critério. [Decisão](#comando-em-outra-máquina-01012027).
+  sem testar. A executora recusa a dela pelo mesmo critério. Lá, até duas cópias por projeto, e a memória se reserva pelo uso medido (`turn.rs`): comando sem medida,
+  em cópia nova ou de script antigo é grande e espera a vez única. O código vai no pacote do git; com submódulo, sem `origin` ou sem o repositório lá, vai por lista
+  de arquivos (`manifest.rs`, `mirror.rs`), numa cópia à parte e sem `.git`: o projeto que pode ler o próprio repositório (`reads_git`) fica aqui. Lá, a lista é
+  conferida como coisa de fora, anotada antes de gravar, e tudo se compara com o disco antes de rodar. [Decisão](#comando-em-outra-máquina-01012027) ·
+  [Duas cópias e fila](#duas-cópias-e-fila-por-memória-no-comando-em-outra-máquina-02012027) ·
+  [Quem termina antes](#quem-termina-antes-no-comando-em-outra-máquina-02012027) ·
+  [Lista de arquivos](#código-por-lista-de-arquivos-no-comando-em-outra-máquina-02012027).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
@@ -2095,6 +2103,89 @@ O dono aprovou uma tela única com todas as máquinas, no lugar de uma escolha d
 - **Erro da máquina não é máquina desligada.** Com 401 ou 500 a tela diz que ela respondeu com erro. Uma leitura perdida não tira o cartão do
   lugar: compilando, a máquina pode demorar mais que o prazo.
 
+## Código por lista de arquivos no comando em outra máquina (02/01/2027)
+
+O pacote do git recusa submódulo e precisa de um commit em comum. O projeto com submódulo, sem `origin`, ou que a outra máquina não tem ficava sempre em casa.
+
+- **Vai o que está no disco.** Versionados e novos que o git não ignora, entrando em cada submódulo pelos arquivos da pasta, e não pelo commit anotado. Tipo, bit
+  de execução e SHA-256 de cada um; a data não viaja, e o que não mudou não é regravado. O segredo fica pela regra do pacote do git: só o que nenhum commit tem.
+- **Repositório solto dentro do projeto vai com aviso.** Nenhum commit do projeto o anota, e a pessoa pode nem lembrar que ele está ali: o comando diz quais vão, e
+  tudo neles conta como novo, então o que parece ter senha fica e aparece na lista. Outra worktree do mesmo repositório não vai.
+- **A cópia não tem `.git`, e por isso nem todo projeto vai.** Um `git describe || echo unknown` no `build.rs` sairia verde com outro valor. Fica em casa quem
+  usa pacote que grava o commit no programa ou cita `git` em qualquer arquivo que não seja `*.md`, `*.lock`, `Cargo.toml`, configuração do próprio git ou `yml` de
+  `.github`. Não se procura quem chama o script: `xshell`, `duct` e um `package.json` também chamam. Barra projeto que só tem um endereço `.git` num comentário: na
+  dúvida, fica. Lá, `GIT_CEILING_DIRECTORIES` impede o git de achar um repositório acima da cópia.
+- **Sem `.git`, o cargo deixa de olhar arquivo com ponto no começo.** O `build.rs` que não diz o que lê roda de novo quando um arquivo do pacote muda, e para esses
+  (e para uma pasta `target` com arquivos do projeto) ele não veria a mudança. Quando um deles muda ou sai, a cópia renova a data de todos os `Cargo.toml`, que o
+  cargo sempre olha.
+- **Link que muda de destino renova a data do destino,** porque é ela que o cargo lê. Limite: link para pasta não renova os arquivos de dentro, e a cópia pelo git
+  não renova nenhum.
+- **Duas anotações por cópia.** A lista pretendida é gravada antes de mexer nos arquivos, junto com a de antes, e os resumos já calculados saem nesse instante: quem cai no
+  meio deixa a cópia sem eles, e a próxima vez lê tudo. A lista também diz qual pasta `target` é do projeto e não do cargo.
+- **O resumo guardado vale enquanto tamanho, datas, inode e o boot forem os mesmos.** Arquivo mexido há menos de 2 s se relê, porque pode mudar de novo com a mesma data. Numa
+  queda de energia o arquivo pode ficar vazio com a data certa; por isso o boot.
+- **Link só para dentro, nunca para um `.git`, com `..` só no começo.** Depois de um nome, que pode ser outro link, o `..` subiria de outro lugar. Antes de gravar, a cópia fica sem nenhum link no
+  caminho de um arquivo da lista.
+- **O que falta volta como posições na lista,** que cabem na resposta de 1 MiB até 100 mil arquivos. O pacote usa a posição como nome, e nenhum caminho viaja no `tar`.
+- **O projeto sem `origin` se chama pela pasta do repositório e pela máquina que pede.** As worktrees dividem a cópia; a mesma pasta em duas máquinas, não.
+- **A oferta e o trabalho decidem pela mesma função (`code_of`).** Vale o repositório anotado na cópia do git, se ainda existe; depois a cópia por lista já pronta, mesmo
+  que o repositório tenha chegado depois; só então se procura em todos.
+- **A versão anterior recusa.** O pedido que só serve por lista vai com o `origin` vazio, que ela já recusava; sem isso, prepararia a cópia do git à toa.
+
+## Quem termina antes no comando em outra máquina (02/01/2027)
+
+Do notebook para a máquina mais forte, o mesmo comando caiu de 387 s (notebook livre) e 538 s (ocupado) para 277 e 261 s. No sentido contrário, com a mais
+forte livre, a viagem perde. Por isso a escolha é uma conta, feita na origem com o histórico dela.
+
+- **Espera + envio + mediana do mesmo comando na máquina em 14 dias, mais a chance de repetir em casa.** O comando é o mesmo pela chave da memória
+  medida (subcomando, pacotes, alvos, perfil e features), mais se houve filtro de teste: cinco testes de 8 s fariam a suíte de 10 min parecer curta. O
+  histórico guarda só que houve, nunca qual. Erro do código também conta como chance de repetir: aparece em qualquer máquina, e lá custa as duas rodadas.
+  O que foi encerrado de fora e o que o `cargo-pinned` recusou sem rodar não contam.
+- **Sem amostra na máquina, vale a mediana das outras, e casa livre continua em casa.** Uma máquina mais rápida só mostra isso depois da primeira ida, com
+  casa ocupada ou com `--machine`.
+- **Cópia fria e quente não se misturam enquanto houver amostra da mesma.** Senão a primeira ida, que compila tudo, condenaria a máquina por duas semanas.
+- **Comando com mediana abaixo de 10 s não pergunta a ninguém.** A máquina desligada custa o prazo inteiro da pergunta, 3 s.
+- **A oferta lê as travas em `/proc/locks`.** Pegar uma só para olhar faria outro comando achar a cópia ocupada e criar a segunda. Compara também o dispositivo, pela
+  montagem: os tmpfs repetem números de inode baixos, e no btrfs o `stat` diz outro. Só a trava da fila (`decide.lock`) ela segura, por instantes.
+- **A versão do cargo se mede com o canal que a origem manda.** O `rust-toolchain.toml` da cópia só muda quando um comando roda nela: depois de uma troca de versão, a
+  máquina recusaria para sempre. Com `RUSTUP_AUTO_INSTALL=0` o rustup 1.29 responde que falta, sem baixar, também para `cargo +canal`.
+- **Casa tem vaga quando o comando começaria na hora.** O `cargo-pinned` só espera a trava da máquina, e não a memória que a fila das outras reservou; o cargo puro, só
+  outro cargo na mesma pasta `target`. O cargo puro com a pasta livre conta como casa livre mesmo com a máquina compilando outra coisa.
+- **Quanto falta vem da última rodada verde e sem filtro do mesmo comando naquela máquina.** Build fora desta fila, cópia nova e rodada que passou do previsto deixam o prazo
+  desconhecido, e a máquina sem vaga e sem prazo fica fora.
+- **Em casa a espera se mede por fora.** Ler a saída do cargo tiraria as cores e o terminal; o kernel diz se ele está parado na trava da pasta ou na vez da
+  máquina. Suspenso com Ctrl+Z, o tempo não serve de medida. O comando vira filho, na primeira rodada e na repetição, e este processo morre do mesmo sinal que
+  ele. O que não pode sair daqui continua no lugar deste processo e sem anotação.
+- **O sinal só se repassa se o comando continuar vivo 1 s depois.** Mandado ao grupo inteiro, ele já chegou ao comando, e o segundo cortaria os testes à força.
+- **A espera prometida vai no pedido, com 15 s de folga, e quem a cobra é a executora.** Ela também espera a cópia antes de o código chegar, quando a origem ainda não
+  lê a saída.
+
+## Duas cópias e fila por memória no comando em outra máquina (02/01/2027)
+
+Com uma cópia e a vez única, dois comandos do mesmo projeto esperavam um pelo outro mesmo com memória sobrando.
+
+- **Duas cópias, e a do mesmo checkout primeiro.** Trocar de checkout regrava arquivos e recompila. A segunda só nasce com 15 GB livres mais o maior
+  tamanho anotado do projeto, e nunca apaga outra para isso: trocaria uma espera por uma compilação inteira.
+- **Falta de disco tira primeiro os pacotes baixados e depois uma cópia por vez, da parada há mais tempo.** Uma cópia chegou a 27 GB, e a regra de apagar tudo
+  abaixo de 15 GB levou a própria cópia quente. Pronta, ela agora segue com 10 GB sem apagar as outras; a nova, sem mais o que apagar, aceita os 15 GB, porque
+  o tamanho anotado é só previsão. O `sync` entre uma e outra é do btrfs, que só mostra o espaço livre depois de gravar, e tem prazo de 30 s.
+- **Pasta de compilação própria quando a máquina define uma comum.** O cargo trava a pasta, e todos os projetos esperavam uns pelos outros. Fica em
+  `<cópia>/target`: em `crates/target` o `cargo-pinned` desliga o cache dele.
+- **Um escopo só.** O `cargo-pinned` abria o dele, e o pico lido no do comando era de 100 MB em vez de 10 GB. Com `HANGAR_BUILD_SCOPED=1` ele não abre; o
+  script da cópia que não conhece a variável vai como comando grande, pelo caminho de antes, e sem medida guardada. O teto do script passa para o escopo do
+  comando: `MemoryHigh` igual ao livre menos o que os outros ainda podem pedir e menos 2 GB, no mínimo 4 GB, e sem limite de swap.
+- **O uso é lido enquanto o comando roda.** Depois do fim o systemd não diz mais nada. Conta `anon`, `shmem` e swap, sem o cache de arquivos. A chave tem
+  `--lib`, `--test` e as features, mas não o filtro do teste, e um vermelho só entra quando pediu mais que as outras rodadas: o que para cedo faria o comando
+  parecer leve.
+- **Reserva-se o maior uso de 7 dias, e a cópia nova não tem medida.** Cinco `check` quentes de 1 GB esconderiam a compilação do zero, que passa de 10 GB. A
+  cópia conta como nova até um comando terminar bem nela.
+- **A reserva conta o que o outro ainda pode pedir.** Logo depois de abrir, um comando de 10 GB ainda usa quase nada, e a memória livre enganaria o próximo. A decisão é uma
+  por vez, e a reserva vale enquanto o supervisor viver. Build local na vez e comando sem medida contam 12 GB; a vez na mão de um script
+  antigo da fila não é build local, e não conta de novo.
+- **Sozinho, o comando passa sem conta.** Senão uma máquina pequena nunca teria a memória para a primeira medida.
+- **Com o `cargo-pinned`, quem segura a vez da máquina é o supervisor.** O script recebe uma trava só dele, e quando ela se solta a vez sai também: por isso a fila
+  sabe se quem compila é daqui ou de fora. A fila do `hangar_server` continua da máquina (`HANGAR_BUILD_SERVER_LOCK`).
+
 ## Comando em outra máquina (01/01/2027)
 
 O dono abre várias tarefas na mesma máquina, e elas esperam umas pelas outras para compilar. Mudar a sessão de máquina não resolve: a
@@ -2102,8 +2193,8 @@ conversa ocupa pouco, quem pesa é o comando. Aqui só o comando viaja.
 
 - **Medição (notebook, 30 dias, comandos de 30 s ou mais esperados na hora).** 34 h de espera: 22,4 h de cargo, 3,5 h de checagem de tipos,
   3,4 h de testes JS, 2,4 h de `dotnet` e 1,1 h de pytest. Por isso a primeira fase é só cargo.
-- **Uma cópia por projeto, com o índice igual aos arquivos.** Worktree nova recompilaria tudo. O git só regrava o que mudou de conteúdo, e o
-  cargo decide pela data do arquivo. O pacote parte dos commits que a cópia tem, e não do que o origin publicou.
+- **Até duas cópias por projeto ([entrada de 02/01](#duas-cópias-e-fila-por-memória-no-comando-em-outra-máquina-02012027)), com o índice igual aos
+  arquivos.** Worktree nova recompilaria tudo. O git só regrava o que mudou de conteúdo, e o cargo decide pela data do arquivo. O pacote parte dos commits que a cópia tem, e não do que o origin publicou.
 - **Cada comando apaga os ignorados da cópia, menos o `target`.** Um arquivo que um teste anterior gerou lá faria passar o que aqui falha.
   Limite aceito: o `build.rs` que grava código ignorado fora do `OUT_DIR` não roda de novo, e o comando sai vermelho lá e se repete aqui.
 - **As duas máquinas comparam o que está no disco, e não o que o git diz.** Filtro (`filter=`), quebra de linha e `$Id$` são convertidos pela
