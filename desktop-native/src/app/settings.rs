@@ -1559,6 +1559,8 @@ impl Hangar {
         el.relative().when(hit, |el| el.bg(theme::accent_dim())).child(reveal_marked(self.settings_ui.scroll.clone(), self.settings_ui.reveal.clone(), target))
     }
 
+    pub(super) fn clear_settings_hit(&mut self) { self.settings_ui.hit = None; }
+
     /// O destaque da busca para o que mora no cabeçalho fixo: não há o que rolar até ela; o corpo volta ao topo, onde a página
     /// começa logo abaixo dela.
     pub(super) fn mark_fixed(&self, el: Div, key: &str) -> Div {
