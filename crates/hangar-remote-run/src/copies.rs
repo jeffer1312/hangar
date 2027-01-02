@@ -89,19 +89,64 @@ pub fn take(home: &Path, request: &RunRequest, free: impl Fn() -> Option<u64>) -
 }
 
 fn take_in(base: &Path, first: &str, owner: &str, free: impl Fn() -> Option<u64>) -> io::Result<Option<Copy>> {
-    let (mut ready, missing): (Vec<_>, Vec<_>) = [first.to_owned(), format!("{first}{SECOND}")].into_iter().partition(|name| base.join(name).exists());
-    ready.sort_by_key(|name| last_used(base, name));
-    let (own, others): (Vec<_>, Vec<_>) = ready.iter().partition(|name| fs::read_to_string(note(base, name, "owner")).ok().as_deref() == Some(owner));
-    for name in own.into_iter().rev().chain(others) {
+    let (ready, missing) = in_order(base, first, owner);
+    for name in &ready {
         if let Some(copy) = take_named(base, name)? { return Ok(Some(copy)); }
     }
     for (at, name) in missing.iter().enumerate() {
-        let only = ready.is_empty() && at == 0;
-        if (only || free().is_some_and(|free| free >= DISK_TO_START + largest(base, name))) && let Some(copy) = take_named(base, name)? {
-            return Ok(Some(copy));
-        }
+        if may_create(base, name, ready.is_empty() && at == 0, &free) && let Some(copy) = take_named(base, name)? { return Ok(Some(copy)); }
     }
     Ok(None)
+}
+
+/// As que existem, na ordem em que o pedido as quer, e as que faltam.
+fn in_order(base: &Path, first: &str, owner: &str) -> (Vec<String>, Vec<String>) {
+    let (mut ready, missing): (Vec<_>, Vec<_>) = [first.to_owned(), format!("{first}{SECOND}")].into_iter().partition(|name| base.join(name).exists());
+    ready.sort_by_key(|name| last_used(base, name));
+    let (own, others): (Vec<_>, Vec<_>) = ready.into_iter().partition(|name| fs::read_to_string(note(base, name, "owner")).ok().as_deref() == Some(owner));
+    (own.into_iter().rev().chain(others).collect(), missing)
+}
+
+fn may_create(base: &Path, name: &str, only: bool, free: impl Fn() -> Option<u64>) -> bool {
+    only || free().is_some_and(|free| free >= DISK_TO_START + largest(base, name))
+}
+
+/// A cópia que o pedido pegaria agora.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct Next {
+    /// Há alguma cópia do projeto.
+    pub exists: bool,
+    /// Há uma livre, ou dá para criar.
+    pub free: bool,
+    pub warm: bool,
+    /// Há disco para ela sem apagar nada.
+    pub fits: bool,
+}
+
+/// Como `take`, sem pegar nada.
+#[cfg(target_os = "linux")]
+pub fn next(home: &Path, request: &RunRequest, free: Option<u64>) -> io::Result<Next> {
+    next_in(&base(home), &name_of(&request.origin), &owner_of(request), free)
+}
+
+#[cfg(target_os = "linux")]
+fn next_in(base: &Path, first: &str, owner: &str, free: Option<u64>) -> io::Result<Next> {
+    use hangar_core::file_locks::held;
+    let (ready, missing) = in_order(base, first, owner);
+    let has = |needed: u64| free.is_none_or(|free| free >= needed);
+    for name in &ready {
+        if !held(&note(base, name, "lock"))? {
+            return Ok(Next { exists: true, free: true, warm: !note(base, name, "cold").exists(), fits: has(DISK_TO_REUSE) });
+        }
+    }
+    let exists = !ready.is_empty();
+    for (at, name) in missing.iter().enumerate() {
+        if may_create(base, name, !exists && at == 0, || free) && !held(&note(base, name, "lock"))? {
+            return Ok(Next { exists, free: true, warm: false, fits: has(DISK_TO_START + largest(base, name)) });
+        }
+    }
+    Ok(Next { exists, free: false, warm: ready.iter().any(|name| !note(base, name, "cold").exists()), fits: has(DISK_TO_REUSE) })
 }
 
 fn take_named(base: &Path, name: &str) -> io::Result<Option<Copy>> {
@@ -215,7 +260,7 @@ mod tests {
     fn request(origin: &str, checkout: &str) -> RunRequest {
         RunRequest {
             id: "a".repeat(32), from: "nb".into(), origin: origin.into(), checkout: checkout.into(),
-            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(),
+            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None,
         }
     }
 
@@ -265,6 +310,29 @@ mod tests {
         drop((held, other));
         ready(base, "app", "/h/dois", 100);
         assert_eq!(name(&take("/h/dois")).as_deref(), Some("app.2"), "das duas dele, a mais recente");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn looking_at_the_next_copy_creates_and_holds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("copies");
+        let next = |free: u64| next_in(&base, "app", "x", Some(free)).unwrap();
+        let of = |exists: bool, free: bool, warm: bool, fits: bool| Next { exists, free, warm, fits };
+        assert_eq!((next(LOTS), next(0)), (of(false, true, false, true), of(false, true, false, false)));
+        assert!(!base.exists());
+        ready(&base, "app", "/h/um", 100);
+        assert_eq!((next(DISK_TO_REUSE), next(DISK_TO_REUSE - 1)), (of(true, true, true, true), of(true, true, true, false)));
+        let held = take_named(&base, "app").unwrap().unwrap();
+        assert_eq!(next(LOTS), of(true, true, false, true), "criaria a segunda");
+        assert_eq!(next(DISK_TO_REUSE), of(true, false, true, true), "espera a que existe");
+        held.set_cold().unwrap();
+        drop(held);
+        assert_eq!(next(LOTS), of(true, true, false, true));
+        // Saiu do disco e deixou o tamanho: a nova vai crescer até ele, e caber só com menos apagaria as dos outros projetos.
+        fs::remove_dir(base.join("app")).unwrap();
+        fs::write(note(&base, "app", "size"), "1000").unwrap();
+        assert_eq!((next(DISK_TO_START + 999), next(DISK_TO_START + 1000)), (of(false, true, false, false), of(false, true, false, true)));
     }
 
     #[test]

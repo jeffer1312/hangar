@@ -1,16 +1,16 @@
 //! Quem pode rodar agora na executora: cada comando reserva a memória que já o viram usar, e os grandes ainda precisam da
 //! vez única de compilar da máquina. A decisão é uma por vez, e a reserva dura enquanto o supervisor viver.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use hangar_core::file_locks::held;
 use serde::{Deserialize, Serialize};
 
-use crate::eligible::{self, Tool};
-use crate::protocol::{RunRequest, valid_id};
+use crate::protocol::{Slot, valid_id};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 /// Fica livre para o resto da máquina.
@@ -38,6 +38,12 @@ struct Ticket {
     by_script: bool,
     /// Onde ler o que o comando usa agora.
     cgroup: Option<String>,
+    /// Quando passou, em segundos desde o boot.
+    #[serde(default)]
+    began: Option<f64>,
+    /// Quanto o mesmo comando levou da última vez. `None`: não se sabe.
+    #[serde(default)]
+    takes: Option<f64>,
 }
 
 impl Ticket {
@@ -73,6 +79,41 @@ fn passes(total: u64, free: u64, turn_free: bool, running: &[Running], ahead: &[
     fits(need) && !ahead.iter().any(|other| other.waited > PATIENCE_SECS || fits(other.need))
 }
 
+/// Quanto falta para todos os de agora acabarem. `None`: de um deles não se sabe, ou ele já passou do previsto.
+fn time_left(running: &[Ticket], waiting: &[Ticket], now: f64) -> Option<f64> {
+    let running = running.iter().map(|ticket| Some(ticket.takes? - (now - ticket.began?)).filter(|left| *left > 0.0));
+    let last = running.collect::<Option<Vec<_>>>()?.into_iter().fold(0.0, f64::max);
+    Some(last + waiting.iter().map(|ticket| ticket.takes).sum::<Option<f64>>()?)
+}
+
+/// Se um comando passaria agora, e quanto falta se não. Só olha: não entra na fila.
+pub fn vacancy(home: &Path, machine: &Path, need: Option<u64>, now: f64) -> io::Result<Slot> { vacancy_with(home, machine, need, now, memory_now) }
+
+fn vacancy_with(home: &Path, machine: &Path, need: Option<u64>, now: f64, memory: impl FnOnce() -> (u64, u64)) -> io::Result<Slot> {
+    let _deciding = deciding(home)?;
+    let (running, waiting): (Vec<_>, Vec<_>) = others(home, "")?.into_iter().map(|(_, ticket)| ticket).partition(|ticket| ticket.running);
+    let using: Vec<_> = running.iter().map(Ticket::as_running).collect();
+    let ahead: Vec<_> = waiting.iter().map(|ticket| Waiting { need: ticket.need, waited: now - ticket.since }).collect();
+    let turn_free = !held(machine)?;
+    let (total, free) = memory();
+    Ok(Slot {
+        now: passes(total, free, turn_free, &using, &ahead, need),
+        left_secs: if local_build(turn_free, &using) { None } else { time_left(&running, &waiting, now) },
+    })
+}
+
+/// A vez para o `cargo-pinned` da própria máquina, que só espera a trava: memória e fila das outras não o seguram.
+pub fn turn_at_home(home: &Path, machine: &Path, now: f64) -> io::Result<Slot> {
+    if !held(machine)? { return Ok(Slot { now: true, left_secs: Some(0.0) }); }
+    let _deciding = deciding(home)?;
+    let holding: Vec<_> = others(home, "")?.into_iter().map(|(_, ticket)| ticket).filter(|ticket| ticket.running && (ticket.turn || ticket.by_script)).collect();
+    // Ninguém da fila: é um build daqui, e não se sabe quando acaba.
+    Ok(Slot { now: false, left_secs: if holding.is_empty() { None } else { time_left(&holding, &[], now) } })
+}
+
+/// A vez de compilar da máquina, a mesma trava do `cargo-pinned`.
+pub fn machine_lock() -> PathBuf { std::env::var_os("HANGAR_BUILD_LOCK").map_or_else(|| PathBuf::from("/tmp/hangar-build.lock"), PathBuf::from) }
+
 /// A memória total e a livre.
 fn memory_now() -> (u64, u64) {
     let load = hangar_status::host::placement_load();
@@ -83,6 +124,24 @@ fn folder(home: &Path) -> PathBuf { crate::base_dir(home).join("turn") }
 
 /// Quem a tem lê ou muda a fila e as medidas; só se segura por instantes.
 fn deciding(home: &Path) -> io::Result<File> { hangar_core::fs::lock_file_with_parent(&folder(home).join("decide.lock")) }
+
+/// Os da fila, menos `id`. O supervisor que morreu não segura lugar; o bilhete que não se lê conta como um grande rodando.
+fn others(home: &Path, id: &str) -> io::Result<Vec<(String, Ticket)>> {
+    let unreadable = Ticket { since: 0.0, need: None, running: true, turn: false, by_script: false, cgroup: None, began: None, takes: None };
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder(home))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(other) = name.to_str().and_then(|name| name.strip_suffix(".json")).filter(|other| valid_id(other) && *other != id) else { continue };
+        if !crate::runs::alive(home, other) { let _ = fs::remove_file(entry.path()); continue; }
+        let ticket = match fs::read(entry.path()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            raw => raw.ok().and_then(|raw| serde_json::from_slice(&raw).ok()),
+        };
+        found.push((other.to_owned(), ticket.unwrap_or_else(|| unreadable.clone())));
+    }
+    Ok(found)
+}
 
 /// O lugar deste comando; a reserva e a vez saem com ele.
 pub struct Place {
@@ -96,9 +155,10 @@ pub struct Place {
 struct State { ticket: Ticket, large: bool, turn: Option<File> }
 
 impl Place {
-    /// Entra na fila. `holds`: o supervisor segura a vez, e não o script. `now`: segundos desde o boot.
-    pub fn new(home: &Path, id: &str, machine: PathBuf, need: Option<u64>, holds: bool, now: f64) -> io::Result<Self> {
-        let ticket = Ticket { since: now, need, running: false, turn: false, by_script: !holds, cgroup: None };
+    /// Entra na fila. `takes`: quanto ele costuma levar. `holds`: o supervisor segura a vez, e não o script. `now`: segundos
+    /// desde o boot.
+    pub fn new(home: &Path, id: &str, machine: PathBuf, need: Option<u64>, takes: Option<f64>, holds: bool, now: f64) -> io::Result<Self> {
+        let ticket = Ticket { since: now, need, running: false, turn: false, by_script: !holds, cgroup: None, began: None, takes };
         let place = Self { home: home.to_owned(), id: id.to_owned(), machine, state: Mutex::new(State { ticket: ticket.clone(), large: true, turn: None }) };
         let _deciding = deciding(home)?;
         place.write(&ticket)?;
@@ -117,7 +177,7 @@ impl Place {
         let mut state = self.state();
         let _deciding = deciding(&self.home)?;
         let (mut running, mut ahead) = (Vec::new(), Vec::new());
-        for (id, other) in self.others()? {
+        for (id, other) in others(&self.home, &self.id)? {
             if other.running {
                 running.push(other.as_running());
             } else if (other.since, id.as_str()) < (state.ticket.since, self.id.as_str()) {
@@ -130,7 +190,7 @@ impl Place {
         if !passes(total, free, turn.is_some(), &running, &ahead, state.ticket.need) { return Ok(None); }
         let large = large(state.ticket.need, total);
         let turn = turn.filter(|_| large && !state.ticket.by_script);
-        let ticket = Ticket { running: true, turn: turn.is_some(), ..state.ticket.clone() };
+        let ticket = Ticket { running: true, turn: turn.is_some(), began: Some(now), ..state.ticket.clone() };
         self.write(&ticket)?;
         *state = State { ticket, large, turn };
         Ok(Some(()))
@@ -142,27 +202,10 @@ impl Place {
     fn ceiling_with(&self, memory: impl FnOnce() -> (u64, u64)) -> io::Result<u64> {
         let state = self.state();
         let _deciding = deciding(&self.home)?;
-        let running: Vec<_> = self.others()?.iter().filter(|(_, other)| other.running).map(|(_, other)| other.as_running()).collect();
+        let running: Vec<_> = others(&self.home, &self.id)?.iter().filter(|(_, other)| other.running).map(|(_, other)| other.as_running()).collect();
         let local = local_build(state.turn.is_some() || crate::try_lock(&self.machine)?.is_some(), &running);
         let (_, free) = memory();
         Ok(free.saturating_sub(claimed(local, &running)).saturating_sub(SPARE).max(LEAST_CEILING))
-    }
-
-    /// Os outros da fila. O supervisor que morreu não segura lugar; o bilhete que não se lê conta como um grande rodando.
-    fn others(&self) -> io::Result<Vec<(String, Ticket)>> {
-        let mut found = Vec::new();
-        for entry in fs::read_dir(folder(&self.home))? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json")).filter(|id| valid_id(id) && *id != self.id) else { continue };
-            if !crate::runs::alive(&self.home, id) { let _ = fs::remove_file(entry.path()); continue; }
-            let ticket = match fs::read(entry.path()) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                raw => raw.ok().and_then(|raw| serde_json::from_slice(&raw).ok()),
-            };
-            found.push((id.to_owned(), ticket.unwrap_or(Ticket { since: 0.0, need: None, running: true, turn: false, by_script: false, cgroup: None })));
-        }
-        Ok(found)
     }
 
     /// Precisa da vez da máquina para compilar.
@@ -217,40 +260,15 @@ fn in_use(stat: &str, swap: &str) -> Option<u64> {
     Some(field("anon")? + field("shmem")? + swap.trim().parse::<u64>().ok()?)
 }
 
-/// O mesmo valor para os comandos que pedem a mesma memória: projeto, pasta, subcomando, pacotes, perfil, features e alvos.
-/// O filtro de teste e o que vem depois do `--` não contam.
-pub fn usage_key(request: &RunRequest, tool: Tool) -> String {
-    let skip = 1 + usize::from(eligible::toolchain_arg(&request.argv).is_some());
-    let mut args = request.argv.iter().skip(skip).map(String::as_str).take_while(|arg| *arg != "--");
-    let command = match args.next().unwrap_or_default() { "c" => "check", "t" => "test", other => other };
-    let mut parts = BTreeSet::new();
-    while let Some(arg) = args.next() {
-        let (name, value) = arg.split_once('=').map_or((arg, None), |(name, value)| (name, Some(value)));
-        let part = match name {
-            "-p" | "--package" => "-p",
-            "-F" | "--features" => "--features",
-            "--exclude" | "--manifest-path" | "--test" | "--bin" | "--example" | "--bench" | "--target" => name,
-            "--profile" | "--cargo-profile" => "--profile",
-            "-r" | "--release" => { parts.insert(("--profile", "release")); continue; }
-            "--workspace" | "--all" => { parts.insert(("--workspace", "")); continue; }
-            // Mudam o que se compila do pacote.
-            "--lib" | "--bins" | "--examples" | "--benches" | "--tests" | "--all-targets" | "--all-features" | "--no-default-features" => { parts.insert((name, "")); continue; }
-            _ => {
-                if let Some(package) = arg.strip_prefix("-p") { parts.insert(("-p", package)); }
-                if let Some(features) = arg.strip_prefix("-F") { parts.insert(("--features", features)); }
-                continue;
-            }
-        };
-        parts.insert((part, value.or_else(|| args.next()).unwrap_or_default()));
-    }
-    let folder = tool.folder(Path::new(""), Path::new(&request.cwd_rel));
-    let text = serde_json::to_string(&(crate::copies::name_of(&request.origin), folder, command, parts)).unwrap_or_default();
-    hangar_core::ids::sha256_hex(text.as_bytes())[..16].to_owned()
-}
-
 /// O maior uso de uma rodada, e quando: segundos desde 1970.
 #[derive(Serialize, Deserialize)]
-struct Peak { at: u64, bytes: u64 }
+struct Peak {
+    at: u64,
+    bytes: u64,
+    /// Quanto durou, até ali, a última rodada que acabou bem e sem filtro de teste.
+    #[serde(default)]
+    secs: Option<f64>,
+}
 
 type Peaks = BTreeMap<String, Vec<Peak>>;
 
@@ -274,17 +292,24 @@ pub fn needed(home: &Path, key: &str, now: SystemTime) -> io::Result<Option<u64>
     Ok(peaks(home, seconds(now)).get(key).and_then(|peaks| peaks.iter().map(|peak| peak.bytes).max()).map(|most| most.saturating_add(most / 4)))
 }
 
-/// Guarda o maior uso de uma rodada. Vermelho só conta quando pediu mais que as outras: o que parou cedo faria o comando
-/// parecer leve.
-pub fn learn(home: &Path, key: &str, bytes: u64, green: bool, now: SystemTime) -> io::Result<()> {
+/// Quanto a última rodada inteira que acabou bem durou, em segundos.
+pub fn usual_secs(home: &Path, key: &str, now: SystemTime) -> io::Result<Option<f64>> {
+    let _deciding = deciding(home)?;
+    Ok(peaks(home, seconds(now)).get(key).and_then(|peaks| peaks.iter().rev().find_map(|peak| peak.secs)))
+}
+
+/// Guarda o maior uso de uma rodada e, com `secs`, quanto ela durou. Vermelho só conta quando pediu mais que as outras: o que parou cedo faria o
+/// comando parecer leve.
+pub fn learn(home: &Path, key: &str, bytes: u64, secs: Option<f64>, green: bool, now: SystemTime) -> io::Result<()> {
     let _deciding = deciding(home)?;
     let at = seconds(now);
     let mut all = peaks(home, at);
     let known = all.entry(key.to_owned()).or_default();
     if bytes == 0 || (!green && known.iter().map(|peak| peak.bytes).max().is_none_or(|most| bytes <= most)) { return Ok(()); }
+    let secs = secs.filter(|_| green).or_else(|| known.iter().rev().find_map(|peak| peak.secs));
     // As menores saem: mais velhas que esta, nunca mais seriam a maior.
     known.retain(|peak| peak.bytes > bytes);
-    known.push(Peak { at, bytes });
+    known.push(Peak { at, bytes, secs });
     let part = folder(home).join("memory.part");
     fs::write(&part, serde_json::to_vec(&all).map_err(io::Error::other)?)?;
     fs::rename(part, peaks_path(home))
@@ -293,6 +318,7 @@ pub fn learn(home: &Path, key: &str, bytes: u64, green: bool, now: SystemTime) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::RunRequest;
     use crate::runs::{Order, Run};
 
     const TOTAL: u64 = 30 * GIB;
@@ -347,16 +373,13 @@ mod tests {
         assert!(!go(&[waiting(20, 60.1)]));
     }
 
-    fn request(id: char, argv: &str, cwd_rel: &str) -> RunRequest {
-        RunRequest {
-            id: id.to_string().repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-            argv: argv.split(' ').map(str::to_owned).collect(), cwd_rel: cwd_rel.into(), env: Vec::new(), toolchain: String::new(),
-        }
-    }
-
     /// Um trabalho com o supervisor vivo enquanto o arquivo existir.
     fn supervised(home: &Path, id: char) -> File {
-        let run = Run::create(home, &Order { request: request(id, "cargo test", ""), source: "/h/b".into() }).unwrap().unwrap();
+        let request = RunRequest {
+            id: id.to_string().repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
+            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None,
+        };
+        let run = Run::create(home, &Order { request, source: "/h/b".into() }).unwrap().unwrap();
         run.supervise().unwrap().unwrap()
     }
 
@@ -365,7 +388,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
         let machine = home.join("machine.lock");
-        let place = |id: char, need: Option<u64>, since: f64| Place::new(home, &id.to_string().repeat(32), machine.clone(), need, true, since).unwrap();
+        let place = |id: char, need: Option<u64>, since: f64| Place::new(home, &id.to_string().repeat(32), machine.clone(), need, None, true, since).unwrap();
         let enter = |place: &Place, free: u64| place.enter_with(10.0, || (TOTAL, free * GIB)).unwrap().is_some();
         let first_alive = supervised(home, 'a');
         let _others = ['b', 'c'].map(|id| supervised(home, id));
@@ -398,16 +421,16 @@ mod tests {
         let home = home.path();
         let machine = home.join("machine.lock");
         let _alive = ['a', 'b'].map(|id| supervised(home, id));
-        let old = Place::new(home, &"a".repeat(32), machine.clone(), None, false, 1.0).unwrap();
+        let old = Place::new(home, &"a".repeat(32), machine.clone(), None, None, false, 1.0).unwrap();
         assert!(old.enter_with(1.0, || (TOTAL, GIB)).unwrap().is_some() && old.large() && !old.holds_turn());
-        let other = Place::new(home, &"b".repeat(32), machine.clone(), Some(GIB), true, 2.0).unwrap();
+        let other = Place::new(home, &"b".repeat(32), machine.clone(), Some(GIB), None, true, 2.0).unwrap();
         // Na mão do script, a vez não é um build daqui: os 12 dele já estão reservados.
         let by_script = crate::try_lock(&machine).unwrap().expect("ficou livre para o script");
         assert!(other.enter_with(2.0, || (TOTAL, 15 * GIB - 1)).unwrap().is_none());
         assert!(other.enter_with(2.0, || (TOTAL, 15 * GIB)).unwrap().is_some());
         drop((by_script, other));
         fs::write(old.path(), "").unwrap();
-        let other = Place::new(home, &"b".repeat(32), machine, Some(GIB), true, 3.0).unwrap();
+        let other = Place::new(home, &"b".repeat(32), machine, Some(GIB), None, true, 3.0).unwrap();
         assert!(other.enter_with(3.0, || (TOTAL, 15 * GIB - 1)).unwrap().is_none());
         assert!(other.enter_with(3.0, || (TOTAL, 15 * GIB)).unwrap().is_some());
     }
@@ -418,7 +441,7 @@ mod tests {
         let home = home.path();
         let machine = home.join("machine.lock");
         let _alive = ['a', 'b'].map(|id| supervised(home, id));
-        let place = |id: char, need: Option<u64>| Place::new(home, &id.to_string().repeat(32), machine.clone(), need, true, 1.0).unwrap();
+        let place = |id: char, need: Option<u64>| Place::new(home, &id.to_string().repeat(32), machine.clone(), need, None, true, 1.0).unwrap();
         let enter = |place: &Place| place.enter_with(1.0, || (TOTAL, TOTAL)).unwrap().is_some();
         let ceiling = |place: &Place, free: u64| place.ceiling_with(|| (TOTAL, free * GIB)).unwrap() / GIB;
         let first = place('a', None);
@@ -434,17 +457,62 @@ mod tests {
     }
 
     #[test]
+    fn a_look_says_if_there_is_room_and_how_long_until_there_is() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let machine = home.join("machine.lock");
+        let _alive = ['a', 'b', 'c'].map(|id| supervised(home, id));
+        let place = |id: char, takes: Option<f64>| Place::new(home, &id.to_string().repeat(32), machine.clone(), None, takes, true, 1.0).unwrap();
+        let look = |now: f64| vacancy_with(home, &machine, None, now, || (TOTAL, TOTAL)).unwrap();
+        let slot = |now: bool, left_secs: Option<f64>| Slot { now, left_secs };
+        assert_eq!(look(5.0), slot(true, Some(0.0)));
+        let first = place('a', Some(100.0));
+        assert!(first.enter_with(10.0, || (TOTAL, TOTAL)).unwrap().is_some());
+        assert_eq!(look(40.0), slot(false, Some(70.0)));
+        assert_eq!(look(111.0), slot(false, None), "passou do previsto");
+        let second = place('b', Some(30.0));
+        assert_eq!(look(40.0), slot(false, Some(100.0)));
+        let third = place('c', None);
+        assert_eq!(look(40.0), slot(false, None), "de um deles não se sabe");
+        drop((first, second, third));
+        let _local = crate::try_lock(&machine).unwrap().unwrap();
+        assert_eq!(look(40.0), slot(false, None), "o build daqui não diz quanto falta");
+    }
+
+    #[test]
+    fn at_home_only_who_holds_the_turn_is_waited_for() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let machine = home.join("machine.lock");
+        let _alive = ['a', 'b'].map(|id| supervised(home, id));
+        let place = |id: char, need: Option<u64>, takes: f64| Place::new(home, &id.to_string().repeat(32), machine.clone(), need, Some(takes), true, 1.0).unwrap();
+        let look = || turn_at_home(home, &machine, 40.0).unwrap();
+        let large = place('a', None, 100.0);
+        assert!(large.enter_with(10.0, || (TOTAL, TOTAL)).unwrap().is_some());
+        let small = place('b', Some(GIB), 900.0);
+        assert!(small.enter_with(10.0, || (TOTAL, TOTAL)).unwrap().is_some());
+        assert_eq!(look(), Slot { now: false, left_secs: Some(70.0) }, "o pequeno não tem a vez");
+        // Nos testes, os dois continuam na fila, e a memória que reservaram não segura o build daqui.
+        large.release_turn();
+        assert_eq!(look(), Slot { now: true, left_secs: Some(0.0) });
+        let _local = crate::try_lock(&machine).unwrap().unwrap();
+        assert_eq!(look(), Slot { now: false, left_secs: None });
+    }
+
+    #[test]
     fn the_reservation_is_the_largest_of_the_last_week_with_some_room() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
         let day = |day: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + day * 24 * 3600);
         let need = |on: u64| needed(home, "k", day(on)).unwrap();
-        let after = |on: u64, peak: u64, green: bool| { learn(home, "k", peak, green, day(on)).unwrap(); need(on) };
+        let after = |on: u64, peak: u64, green: bool| { learn(home, "k", peak, Some(peak as f64), green, day(on)).unwrap(); need(on) };
         assert_eq!(need(0), None);
         // Sem medida continua desconhecido, e o que falhou cedo não o faz leve.
         assert_eq!((after(0, 0, true), after(0, 100, false)), (None, None));
         assert_eq!((after(0, 400, true), after(0, 100, true), after(0, 200, false)), (Some(500), Some(500), Some(500)));
         assert_eq!(after(1, 800, false), Some(1000));
+        // O vermelho que pediu mais não diz quanto o comando dura.
+        assert_eq!(usual_secs(home, "k", day(1)).unwrap(), Some(100.0));
         // Muitas rodadas leves não escondem a pesada da mesma semana.
         for _ in 0..20 { assert_eq!(after(2, 40, true), Some(1000)); }
         assert_eq!((need(8), need(9), need(10)), (Some(1000), Some(50), None));
@@ -459,24 +527,5 @@ mod tests {
         assert_eq!(in_use(stat, "3\n"), Some(123));
         assert_eq!((in_use("", "3\n"), in_use(stat, "")), (None, None));
         assert_eq!(used_in("/nao/existe.scope"), None);
-    }
-
-    #[test]
-    fn the_same_work_has_the_same_key_whatever_the_test_filter() {
-        let key = |argv: &str, cwd: &str| usage_key(&request('a', argv, cwd), if argv.starts_with("cargo") { Tool::Cargo } else { Tool::Pinned });
-        let base = key("cargo test -p a", "crates");
-        for same in ["cargo +stable test -p a um::teste", "cargo t --package=a -- --exact x -p z", "cargo test -pa --no-fail-fast"] {
-            assert_eq!(key(same, "crates"), base, "{same}");
-        }
-        for other in ["cargo check -p a", "cargo test -p b", "cargo test -p a -p b", "cargo test", "cargo test -p a --release", "cargo test -p a --manifest-path x/Cargo.toml",
-            "cargo test -p a --lib", "cargo test -p a --test it", "cargo test -p a --features x", "cargo test -p a --all-features",
-            "cargo test -p a --bins", "cargo test -p a --bin x", "cargo test -p a --example x", "cargo test -p a --bench x", "cargo test -p a --target x"] {
-            assert_ne!(key(other, "crates"), base, "{other}");
-        }
-        assert_ne!(key("cargo test", "a"), key("cargo test", "b"));
-        assert_ne!(key("cargo test --test um", ""), key("cargo test --test dois", ""));
-        for same in ["cargo test -F x", "cargo test -Fx", "cargo test --features=x"] { assert_eq!(key(same, ""), key("cargo test --features x", ""), "{same}"); }
-        assert_eq!(key("cargo check -r --all", ""), key("cargo c --profile release --workspace", ""));
-        assert_eq!(key("scripts/cargo-pinned check -p a", ""), key("../scripts/cargo-pinned check -p a", "crates"));
     }
 }

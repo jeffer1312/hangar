@@ -8,10 +8,11 @@ use std::time::Duration;
 use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use futures_util::future::join_all;
 use hangar_machine_move::git;
 use hangar_machine_move::incoming::blocking;
 use hangar_machine_move::outgoing::Remote;
-use hangar_remote_run::protocol::{Chunk, MAX_PACKAGE_BYTES, Outgoing, Package, RunState};
+use hangar_remote_run::protocol::{Answer, Chunk, MAX_PACKAGE_BYTES, Outgoing, Package, RunRequest, RunState};
 use hangar_remote_run::{EXECUTOR_PATIENCE, ORIGIN_PATIENCE, uptime};
 use serde_json::{Value, json};
 
@@ -25,6 +26,8 @@ use crate::session_open::OpenError;
 /// Sem contato por este tempo durante o envio, a origem desiste; com o prazo em que o comando morre lá, dá `ORIGIN_PATIENCE`.
 const SEND_PATIENCE: f64 = ORIGIN_PATIENCE - EXECUTOR_PATIENCE;
 const RETRY: Duration = Duration::from_secs(2);
+/// Quanto cada máquina tem para dizer se roda o comando: ele está parado esperando.
+const OFFER_WAIT: Duration = Duration::from_secs(3);
 
 fn there(id: &str, what: &str) -> String { format!("/api/remote-runs/{id}/{what}") }
 
@@ -43,6 +46,33 @@ fn refused(machine: &str, error: PeerError) -> OpenError {
 async fn call(st: &AppState, machine: &str, method: reqwest::Method, path: &str) -> Result<Value, OpenError> {
     let answer = st.peers.call_status(machine, method, path, None).await.map_err(|error| refused(machine, error))?;
     Ok(answer.1.unwrap_or(Value::Null))
+}
+
+/// `POST /api/remote-runs/outgoing/offers`: o que cada máquina do dono responde sobre o comando, perguntadas juntas.
+pub async fn offers(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
+    if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
+    reply(ask(&st, request).await)
+}
+
+async fn ask(st: &Arc<AppState>, request: Request) -> Result<(StatusCode, Value), OpenError> {
+    unseen(st, request.headers()).await?;
+    let mut wanted: RunRequest = body(request).await?;
+    wanted.from = st.current_server_id();
+    // As variáveis só vão para a máquina escolhida.
+    wanted.env.clear();
+    if !wanted.valid() { return Err(OpenError::new(422, "remote_run_invalid", "este comando não roda em outra máquina")); }
+    let peers = st.peers.clone();
+    let machines = blocking(move || Ok(peers.enabled_ids())).await?;
+    let question = json!(wanted);
+    let answers = join_all(machines.into_iter().filter(|machine| *machine != wanted.from).map(|machine| {
+        let question = &question;
+        async move {
+            let asked = tokio::time::timeout(OFFER_WAIT, st.peers.call(&machine, reqwest::Method::POST, "/api/remote-runs/offer", Some(question))).await;
+            let offer = asked.ok().and_then(Result::ok).flatten().and_then(|offer| serde_json::from_value(offer).ok());
+            Answer { machine, offer }
+        }
+    })).await;
+    Ok((StatusCode::OK, json!(answers)))
 }
 
 /// `POST /api/remote-runs/outgoing`: volta quando a outra máquina já tem o código.

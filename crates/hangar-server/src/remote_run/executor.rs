@@ -10,7 +10,7 @@ use axum::response::Response;
 use hangar_machine_move::incoming::blocking;
 use hangar_remote_run::output;
 use hangar_remote_run::packages;
-use hangar_remote_run::protocol::{CHUNK_BYTES, Chunk, FailReason, Package, RunRequest, RunState, Status};
+use hangar_remote_run::protocol::{CHUNK_BYTES, Chunk, FailReason, Offer, Package, Refused, RunRequest, RunState, Status};
 use hangar_remote_run::role::{self, Config, Role};
 use hangar_remote_run::runs::{self, Order, Run};
 use serde_json::{Value, json};
@@ -54,15 +54,44 @@ pub async fn start(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     reply(accept(&st, request).await)
 }
 
-async fn accept(st: &Arc<AppState>, request: Request) -> Result<(StatusCode, Value), OpenError> {
+/// O token do dono também é o dos aparelhos dele: só vale vindo de uma máquina cadastrada aqui.
+fn from_a_machine(st: &AppState, wanted: &RunRequest) -> Result<(), OpenError> {
+    if wanted.from != st.current_server_id() && st.peers.ids().contains(&wanted.from) { return Ok(()); }
+    Err(OpenError::new(403, "remote_run_stranger", "o pedido não veio de uma máquina sua cadastrada aqui"))
+}
+
+async fn wanted(request: Request) -> Result<RunRequest, OpenError> {
     let wanted: RunRequest = body(request).await?;
-    if !wanted.valid() { return Err(OpenError::new(422, "remote_run_invalid", "este comando não roda em outra máquina")); }
+    if wanted.valid() { Ok(wanted) } else { Err(OpenError::new(422, "remote_run_invalid", "este comando não roda em outra máquina")) }
+}
+
+/// `POST /api/remote-runs/offer`: se o mesmo pedido seria aceito aqui, e quando. Nada fica reservado.
+pub async fn offer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
+    if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
+    let wanted = match wanted(request).await { Ok(wanted) => wanted, Err(error) => return reply(Err(error)) };
+    reply(blocking(move || {
+        from_a_machine(&st, &wanted)?;
+        if role::load(&st.accounts.env.home).map_err(io)?.role == Role::Off { return Ok(Offer::refusing(Refused::Off)); }
+        look(&st, &wanted)
+    }).await.map(|offer| (StatusCode::OK, json!(offer))))
+}
+
+#[cfg(target_os = "linux")]
+fn look(st: &AppState, wanted: &RunRequest) -> Result<Offer, OpenError> {
+    let home = &st.accounts.env.home;
+    let next = hangar_remote_run::copies::next(home, wanted, hangar_status::host::free_bytes(home)).map_err(io)?;
+    // Procurar o repositório lê todos os desta máquina: com a cópia pronta, ela responde por ele.
+    if !next.exists && incoming::repo_with_origin(st, &wanted.origin)?.is_none() { return Ok(Offer::refusing(Refused::NoRepo)); }
+    hangar_remote_run::offer::offer(home, wanted, &next, std::time::SystemTime::now()).map_err(io)
+}
+#[cfg(not(target_os = "linux"))]
+fn look(_: &AppState, _: &RunRequest) -> Result<Offer, OpenError> { Ok(Offer::refusing(Refused::System)) }
+
+async fn accept(st: &Arc<AppState>, request: Request) -> Result<(StatusCode, Value), OpenError> {
+    let wanted = wanted(request).await?;
     let st = st.clone();
     blocking(move || {
-        // O token do dono também é o dos aparelhos dele: só vale vindo de uma máquina cadastrada aqui.
-        if wanted.from == st.current_server_id() || !st.peers.ids().contains(&wanted.from) {
-            return Err(OpenError::new(403, "remote_run_stranger", "o pedido não veio de uma máquina sua cadastrada aqui"));
-        }
+        from_a_machine(&st, &wanted)?;
         let home = st.accounts.env.home.clone();
         if role::load(&home).map_err(io)?.role == Role::Off {
             return Err(OpenError::new(409, "remote_run_off", "esta máquina não roda comandos das outras"));
@@ -78,7 +107,7 @@ async fn accept(st: &Arc<AppState>, request: Request) -> Result<(StatusCode, Val
             // A recusa é um resultado do trabalho: a origem o lê como lê os outros.
             if let Err(error) = launch(&home, &run, &id) {
                 let state = RunState::Failed { reason: FailReason::NoScope, detail: error.to_string() };
-                run.set_status(&Status { state, copy: String::new(), installed: Vec::new() }).map_err(io)?;
+                run.set_status(&Status { state, copy: String::new(), installed: Vec::new(), measured: None }).map_err(io)?;
             }
         }
         Ok((StatusCode::CREATED, accepted))

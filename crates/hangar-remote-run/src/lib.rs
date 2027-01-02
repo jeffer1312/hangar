@@ -6,9 +6,14 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
 pub mod carried;
+pub mod choose;
 pub mod copies;
 pub mod eligible;
 pub mod history;
+#[cfg(target_os = "linux")]
+pub mod locks;
+#[cfg(target_os = "linux")]
+pub mod offer;
 pub mod output;
 pub mod packages;
 pub mod paths;

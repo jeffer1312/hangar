@@ -73,7 +73,7 @@ impl Run {
 
     fn saved_status(&self) -> io::Result<Status> {
         match self.get("status.json") {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new() }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None }),
             read => read,
         }
     }
@@ -142,13 +142,13 @@ mod tests {
         Order {
             request: RunRequest {
                 id: "b".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-                argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(),
+                argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None,
             },
             source: "/h/b".into(),
         }
     }
 
-    fn running() -> Status { Status { state: RunState::Running, copy: "/c".into(), installed: Vec::new() } }
+    fn running() -> Status { Status { state: RunState::Running, copy: "/c".into(), installed: Vec::new(), measured: None } }
 
     #[test]
     fn a_dead_supervisor_is_a_failure_and_a_repeated_request_is_the_same_run() {
