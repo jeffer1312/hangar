@@ -82,20 +82,21 @@ impl<'a> Past<'a> {
 
     fn same(&self, entry: &Entry) -> bool { entry.command == self.asked.command && entry.filtered == self.asked.filtered }
 
-    /// A mediana da máquina; sem amostra nela, a das outras. Só entra a rodada parecida (`alike`) enquanto houver escolha.
-    fn usual(&self, about: impl Fn(&Entry) -> bool, secs: impl Fn(&Entry) -> f64, machine: &str, alike: impl Fn(&Entry) -> bool) -> Option<f64> {
-        let of = |own: bool, same: bool| median(self.recent.iter()
-            .filter(|entry| clean(entry) && about(entry) && (entry.machine == machine) == own && (!same || alike(entry))).map(|entry| secs(entry)).collect());
-        of(true, true).or_else(|| of(false, true)).or_else(|| of(true, false)).or_else(|| of(false, false))
+    /// A mediana da máquina; sem amostra nela, a das outras. Só entra a rodada parecida enquanto houver escolha: `alike` vai
+    /// da mais exigente para a menos.
+    fn usual(&self, about: impl Fn(&Entry) -> bool, secs: impl Fn(&Entry) -> f64, machine: &str, alike: &[&dyn Fn(&Entry) -> bool]) -> Option<f64> {
+        let of = |own: bool, alike: &dyn Fn(&Entry) -> bool| median(self.recent.iter()
+            .filter(|entry| clean(entry) && about(entry) && (entry.machine == machine) == own && alike(entry)).map(|entry| secs(entry)).collect());
+        alike.iter().copied().chain(std::iter::once(&(|_: &Entry| true) as &dyn Fn(&Entry) -> bool)).find_map(|alike| of(true, alike).or_else(|| of(false, alike)))
     }
 
     fn run(&self, machine: &str, warm: bool, empty: bool) -> Option<f64> {
-        self.usual(|entry| self.same(entry), |entry| entry.ran_secs, machine, |entry| entry.cold != warm && entry.empty == empty)
+        self.usual(|entry| self.same(entry), |entry| entry.ran_secs, machine, &[&|entry| entry.cold != warm && entry.empty == empty, &|entry| entry.cold != warm])
     }
 
     /// O envio não depende do comando: só a cópia nova recebe o código inteiro.
     fn send(&self, machine: &str, empty: bool) -> f64 {
-        self.usual(|entry| !entry.machine.is_empty(), |entry| entry.sent_secs, machine, |entry| entry.empty == empty).unwrap_or(FIRST_SEND_SECS)
+        self.usual(|entry| !entry.machine.is_empty(), |entry| entry.sent_secs, machine, &[&|entry| entry.empty == empty]).unwrap_or(FIRST_SEND_SECS)
     }
 
     /// A parte das vezes em que o comando não sai verde na máquina, e por isso se repete em casa. As de casa contam: erro do
@@ -270,7 +271,10 @@ mod tests {
         let first = Entry { cold: true, ..ran("a", 300.0) };
         let history = [ran("", 400.0), ran("a", 100.0), created, first];
         let ready = answer("a", Offer { warm: false, ..offer(true, None) });
-        assert_eq!((sums(&history, &FREE, &[ready]).0, sums(&history, &FREE, &[free("a")]).0), (310.0, 110.0));
+        assert_eq!((sums(&history, &FREE, &[ready.clone()]).0, sums(&history, &FREE, &[free("a")]).0), (310.0, 110.0));
+        // Só com a rodada de uma cópia nova, ela ainda diz mais que a quente.
+        let whole = Entry { cold: true, empty: true, sent_secs: 180.0, ..ran("a", 300.0) };
+        assert_eq!(sums(&[ran("", 400.0), ran("a", 100.0), whole], &FREE, &[ready]).0, 310.0);
     }
 
     #[test]
