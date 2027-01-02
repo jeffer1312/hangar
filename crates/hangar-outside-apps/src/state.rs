@@ -49,7 +49,6 @@ pub(crate) struct App {
     /// Como as sessões o chamam, depois de `app:`.
     pub handle: String,
     pub client_id: String,
-    pub connected_at: u64,
     #[serde(default)]
     pub last_seen: Option<u64>,
     #[serde(skip)]
@@ -59,9 +58,10 @@ pub(crate) struct App {
     pub approved_by: Option<String>,
     pub access: Vec<Access>,
     pub refresh: String,
-    /// A renovação entregue e ainda não usada: a anterior vale até lá, porque a resposta pode ter se perdido.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_refresh: Option<String>,
+    /// As renovações entregues e ainda não usadas: a anterior vale até lá, porque a resposta pode ter se perdido, e dois processos do
+    /// app podem renovar juntos.
+    #[serde(default)]
+    pub next_refresh: Vec<String>,
     #[serde(default)]
     pub notes: Vec<Note>,
     #[serde(default)]
@@ -69,6 +69,9 @@ pub(crate) struct App {
 }
 
 impl App {
+    /// O aparelho que aprovou, revogado, leva o app junto.
+    pub fn valid(&self, device_active: impl Fn(&str) -> bool) -> bool { self.approved_by.as_deref().is_none_or(device_active) }
+
     /// Cabem `MAX_NOTES`: sai primeiro o lido mais antigo.
     pub fn leave(&mut self, note: Note) {
         while self.notes.len() >= MAX_NOTES {

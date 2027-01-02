@@ -10,7 +10,7 @@ pub(super) fn of(tool: &str, raw: &JsonObject) -> Option<(Action, Option<String>
         "sessions" | "machines" => (Action::Listed, None),
         "new_session" => (Action::Opened, text("nome")),
         "send" => (Action::Sent, text("alvo")),
-        "group" => (Action::Sent, None),
+        "group" => (Action::Sent, text("sessao")),
         "session_answer" => (Action::Answered, text("session")),
         "session_interrupt" => (Action::Stopped, text("session")),
         "close_session" => (Action::Closed, text("alvo")),
@@ -27,7 +27,7 @@ pub(super) fn of(tool: &str, raw: &JsonObject) -> Option<(Action, Option<String>
         },
         "integration_call" => (Action::Integration, text("integration")),
         "remote_read" | "remote_list" | "remote_status" => (Action::Files, text("machine").zip(text("path")).map(|(machine, path)| format!("{machine}: {path}")).or_else(|| text("machine"))),
-        "who_am_i" | "hangar_help" | "app_inbox" | "integrations_list" | "integration_tools" | "accounts" | "org_members" => return None,
+        "who_am_i" | "hangar_help" | "app_inbox" | "integration_wait" | "integrations_list" | "integration_tools" | "accounts" | "org_members" => return None,
         name => {
             if let Some(pinned) = name.strip_prefix("int__") { return Some((Action::Integration, pinned.split("__").next().map(str::to_owned))); }
             if name.starts_with("browser") || name == "visual_check" { return Some((Action::Browser, text("url"))); }

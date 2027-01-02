@@ -1388,7 +1388,7 @@ impl Tools {
 
     /// `caller`: a sessão que chamou a tool. Vai no `user-agent`, que o diário grava como `cliente`:
     /// sem ele, fechar ou mandar pelo MCP fica igual a um clique do dono.
-    async fn route_from(&self, caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+    pub(super) async fn route_from(&self, caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
         self.route_marked(caller, method, path, body, false).await
     }
 
@@ -1861,7 +1861,8 @@ impl Tools {
             if let Value::Object(fields) = resp { out.extend(fields); }
             dict(Value::Object(out))
         };
-        if hangar_outside_apps::Service::is_address(&a.alvo) { return self.note_to_app(&me, &a.alvo, &texto).await; }
+        let (app_server, app) = a.alvo.split_once("::").map_or((None, a.alvo.as_str()), |(server, name)| (Some(server), name));
+        if hangar_outside_apps::Service::is_address(app) { return self.note_to_app(&me, app_server, app, &texto).await; }
         let Some((server_id, session)) = a.alvo.split_once("::") else {
             let body = json!({"text": format!("[de: {me}] {texto}"), "steer": true});
             return self.send_here(&me, &a.alvo, body, a.notice).await.map(with_target);
@@ -1914,21 +1915,41 @@ impl Tools {
         }
     }
 
-    /// Recado a um app de fora: ninguém o acorda, ele lê quando se conectar.
-    async fn note_to_app(&self, me: &str, address: &str, text: &str) -> Outcome {
+    /// Recado a um app de fora: ninguém o acorda, ele lê quando se conectar. Sem máquina no endereço e sem o app aqui, vale o da
+    /// principal, que é onde os apps se conectam.
+    async fn note_to_app(&self, me: &str, server: Option<&str>, address: &str, text: &str) -> Outcome {
         guest_stays_here()?;
-        if !me.starts_with("app:") && self.login_guest_of(me).await?.is_some() {
-            return Err("erro_fora_do_convidado: recado a app conectado é só do dono".into());
-        }
         let apps = self.st.outside_apps.clone();
-        let Some((id, name)) = apps.addressed(address) else {
-            let known = apps.addresses();
-            return Err(format!("outside_app_unknown: '{address}' não está conectado; conectados: {}", if known.is_empty() { "nenhum".into() } else { known.join(", ") }));
+        let own = self.st.current_server_id();
+        let here = apps.addressed(address, crate::outside_apps::device_active(&self.st));
+        let server = match server {
+            Some(server) => match self.resolve_peer_target(server).await? { PeerTarget::Local => None, PeerTarget::Remote(id) => Some(id) },
+            None if here.is_some() => None,
+            None => {
+                let home = self.home();
+                let choice = tokio::task::spawn_blocking(move || hangar_main_machine::load_choice(&home)).await.map_err(std::io::Error::other).flatten()
+                    .map_err(|error| format!("outside_app_unknown: não li qual é a máquina principal ({:?})", error.kind()))?;
+                choice.map(|choice| choice.main).filter(|main| !main.is_empty() && *main != own)
+            }
         };
+        let unknown = |known: Vec<String>| format!("outside_app_unknown: '{address}' não está conectado; conectados: {}", if known.is_empty() { "nenhum".into() } else { known.join(", ") });
+        let kept = |name: &str| dict(json!({"alvo": address, "delivered": false, "note": format!("recado guardado: {name} lê quando se conectar ao Hangar")}));
+        if let Some(server) = server {
+            let listed = self.st.peers.call(&server, reqwest::Method::GET, "/api/outside-apps", None).await.map_err(|error| peer_failed(&error, &server))?.unwrap_or_default();
+            let listed = listed["apps"].as_array().cloned().unwrap_or_default();
+            let Some(app) = listed.iter().find(|app| app["address"].as_str().is_some_and(|known| known.eq_ignore_ascii_case(address.trim()))) else {
+                return Err(unknown(listed.iter().filter_map(|app| app["address"].as_str().map(str::to_owned)).collect()));
+            };
+            let from = if own.is_empty() { me.to_owned() } else { format!("{own}::{me}") };
+            let path = format!("/api/outside-apps/{}/notes", segment(app["id"].as_str().unwrap_or_default()));
+            self.st.peers.call(&server, reqwest::Method::POST, &path, Some(&json!({"text": text, "from": from}))).await.map_err(|error| peer_failed(&error, &server))?;
+            return Ok(kept(app["name"].as_str().unwrap_or(address)));
+        }
+        let Some((id, name)) = here else { return Err(unknown(apps.addresses())) };
         let (text, from) = (text.to_owned(), me.to_owned());
         let left = tokio::task::spawn_blocking(move || apps.leave_note(&id, &text, Some(&from))).await.map_err(|_| "outside_apps_write_failed: recado não gravado")?;
         match left {
-            Ok(_) => Ok(dict(json!({"alvo": address, "delivered": false, "note": format!("recado guardado: {name} lê quando se conectar ao Hangar")}))),
+            Ok(_) => Ok(kept(&name)),
             Err(hangar_outside_apps::Refusal::Empty) => Err("recado vazio".into()),
             Err(hangar_outside_apps::Refusal::TooLong) => Err("recado grande demais para a caixa do app (até 4000 caracteres)".into()),
             Err(error) => Err(format!("outside_apps_write_failed: recado não gravado ({error:?})")),
@@ -2352,30 +2373,8 @@ impl Tools {
                         let path = format!("/api/sessions/{}/linked-child-answer", segment(&name));
                         let peers = self.st.peers.with_message_source(MessageContext::current().wire_source());
                         crate::groups::notice_hold::wrote_to(&format!("{server}::{name}"));
-                        return match peers.call_unsent(&server, reqwest::Method::POST, &path, Some(&body)).await {
-                            Ok(answer) => Ok(dict(answer.unwrap_or_else(|| json!({})))),
-                            Err((crate::groups::peers::PeerError::Refused { status, detail }, _)) => {
-                                let wrapped = json!({"detail": detail});
-                                if unconfirmed(status, &wrapped) {
-                                    Ok(dict(answer_unconfirmed()))
-                                } else {
-                                    let sent = detail["params"]["maybe_sent"]
-                                        .as_bool()
-                                        .unwrap_or_else(|| link_return::answer_maybe_sent(status, &wrapped));
-                                    let erro = remote_child_error(&crate::groups::peers::PeerError::Refused { status, detail }, &server);
-                                    if sent {
-                                        Err(format!("{erro} — a resposta pode ter chegado em '{server}'; confira com `child_status` antes de tentar de novo"))
-                                    } else {
-                                        Err(erro)
-                                    }
-                                }
-                            }
-                            Err((error, true)) => Err(remote_child_error(&error, &server)),
-                            Err((error, false)) => Err(format!(
-                                "child_answer_failed: {} — a resposta pode ter chegado em '{server}'; confira com `child_status` antes de tentar de novo",
-                                peer_failed(&error, &server)
-                            )),
-                        };
+                        let sent = peers.call_unsent(&server, reqwest::Method::POST, &path, Some(&body)).await;
+                        return remote_answer_outcome(sent, &server, "child_status");
                     }
                 }
             }
@@ -4242,6 +4241,24 @@ pub(super) fn remote_child_error(error: &crate::groups::peers::PeerError, server
         return format!("{server} está numa versão do Hangar sem suporte remoto para filha ligada; atualize o Hangar lá");
     }
     peer_failed(error, server)
+}
+
+/// O que virou a resposta mandada a uma pergunta de outra máquina. `check`: a tool que mostra se ela chegou.
+pub(super) fn remote_answer_outcome(sent: Result<Option<Value>, (crate::groups::peers::PeerError, bool)>, server: &str, check: &str) -> Outcome {
+    use crate::groups::peers::PeerError;
+    let unsure = |error: String| format!("{error} — a resposta pode ter chegado em '{server}'; confira com `{check}` antes de tentar de novo");
+    match sent {
+        Ok(answer) => Ok(dict(answer.unwrap_or_else(|| json!({})))),
+        Err((PeerError::Refused { status, detail }, _)) => {
+            let wrapped = json!({"detail": detail});
+            if unconfirmed(status, &wrapped) { return Ok(dict(answer_unconfirmed())); }
+            let sent = detail["params"]["maybe_sent"].as_bool().unwrap_or_else(|| link_return::answer_maybe_sent(status, &wrapped));
+            let error = remote_child_error(&PeerError::Refused { status, detail }, server);
+            Err(if sent { unsure(error) } else { error })
+        }
+        Err((error, true)) => Err(remote_child_error(&error, server)),
+        Err((error, false)) => Err(unsure(format!("child_answer_failed: {}", peer_failed(&error, server)))),
+    }
 }
 
 /// O tipo da interação aberta na sessão `alvo`, reutilizado tanto pelo MCP local quanto por `linked-child-answer`.

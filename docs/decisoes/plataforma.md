@@ -773,7 +773,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   vão a ele; o `/mcp` das sessões continua só de loopback. Um pedido de conexão só é aceito com a tela de conectar aberta pela pessoa (15 min), mostra o mesmo código
   de quatro números no app e no Hangar, e só o dono ou um aparelho aprovado o aceita; aparelho revogado leva o app que aprovou. Conectado, o app alcança o que uma
   sessão do dono alcança, sem nível: ficam fora só as tools que agem sobre a própria sessão (`SESSION_ONLY`, em `mcp/outside.rs`). Ele é `Origin::App`, aparece como
-  `[de: app:<nome>]`, e a escrita em integração pede aprovação como a de uma sessão. Nada o acorda: recado fica guardado. Regras puras em `crates/hangar-outside-apps`.
+  `[de: app:<nome>]`, e a escrita em integração pede aprovação como a de uma sessão. Nada o acorda: recado fica guardado, na máquina principal quando o app não está
+  nesta. Integração de app roda em tarefa própria e volta `waiting` aos 45 s, para o app acompanhar por `integration_wait` sem repetir a escrita. Cada tela fecha só a janela
+  do próprio id. Tool nova do catálogo entra em `SESSION_ONLY` ou na lista do teste. Regras puras em `crates/hangar-outside-apps`.
   [Motivo](#apps-de-fora-pelo-mcp-02012027).
 - **Prévia de porta pelo Connect: `127.0.0.1:8769` é um listener próprio (`hangar-connect/src/preview.rs`),
   fora de `hangar_auth`.** O link de uso único abre uma página com botão, e só o `POST` dela o gasta

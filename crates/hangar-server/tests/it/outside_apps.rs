@@ -62,7 +62,7 @@ impl Rig {
 
     /// O caminho inteiro, até a credencial.
     async fn linked(&self) -> String {
-        self.apps.open_window("muse").unwrap();
+        self.apps.open_window("muse", "tela").unwrap();
         let client_id = self.register().await;
         let html = self.authorize(&client_id).await.text().await.unwrap();
         let ticket = html.split("data-ticket=\"").nth(1).unwrap().split('"').next().unwrap().to_owned();
@@ -187,7 +187,7 @@ async fn the_owner_reads_what_the_app_did_and_a_loop_is_held() {
     assert!(!history.to_string().contains("conteudo"), "o texto da mensagem não entra");
 
     let id = view["apps"][0]["id"].as_str().unwrap();
-    while rig.apps.pace(id, hangar_outside_apps::Action::Opened).is_ok() {}
+    while rig.apps.pace(id, Some(hangar_outside_apps::Action::Opened)).is_ok() {}
     let held = rig.call(&token, "new_session", json!({"nome": "mais-uma", "cwd": ""})).await;
     assert!(held["result"]["content"][0]["text"].as_str().unwrap().starts_with("outside_app_paused"), "{held}");
     let (_, history) = rig.owner(reqwest::Method::GET, &path, None).await;
@@ -200,8 +200,30 @@ async fn the_wait_for_changes_returns_when_something_changes() {
     let (_, view) = rig.owner(reqwest::Method::GET, "/api/outside-apps", None).await;
     let path = format!("/api/outside-apps?since={}", view["rev"]);
     let (changed, ()) = tokio::join!(tokio::time::timeout(Duration::from_secs(60), rig.owner(reqwest::Method::GET, &path, None)), async {
-        rig.apps.open_window("grok").unwrap();
+        rig.apps.open_window("grok", "tela").unwrap();
     });
     let changed = changed.expect("a espera não voltou").1;
     assert_eq!((changed["window"]["kind"].as_str(), changed["window"]["stage"].as_str()), (Some("grok"), Some("waiting")));
+}
+
+#[tokio::test]
+async fn a_screen_closes_only_the_window_it_opened() {
+    let rig = Rig::new().await;
+    rig.apps.open_window("muse", "celular").unwrap();
+    for (id, kept) in [("pc", true), ("celular", false)] {
+        assert_eq!(rig.owner(reqwest::Method::DELETE, &format!("/api/outside-apps/window/{id}"), None).await.0, 200);
+        let (_, view) = rig.owner(reqwest::Method::GET, "/api/outside-apps", None).await;
+        assert_eq!(view["window"].is_object(), kept, "{id}: {view}");
+    }
+}
+
+#[tokio::test]
+async fn a_note_from_another_machine_says_who_sent_it() {
+    let rig = Rig::new().await;
+    let token = rig.linked().await;
+    let (_, view) = rig.owner(reqwest::Method::GET, "/api/outside-apps", None).await;
+    let path = format!("/api/outside-apps/{}/notes", view["apps"][0]["id"].as_str().unwrap());
+    assert_eq!(rig.owner(reqwest::Method::POST, &path, Some(json!({"text": "ficou pronto", "from": "casa::api"}))).await.0, 200);
+    let inbox = rig.call(&token, "app_inbox", json!({})).await;
+    assert_eq!(inbox["result"]["structuredContent"]["notes"][0]["from"], "casa::api", "{inbox}");
 }

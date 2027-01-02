@@ -29,6 +29,8 @@ impl Action {
         match self {
             Self::Opened => Pace::Open,
             Self::Sent | Self::Answered | Self::Stopped | Self::Closed | Self::MemorySaved | Self::MemoryRemoved | Self::Scheduled => Pace::Write,
+            // O que não se sabe o que faz conta como escrita.
+            Self::Other => Pace::Write,
             _ => Pace::Call,
         }
     }
@@ -46,7 +48,13 @@ pub struct Deed {
     pub ok: bool,
 }
 
-pub(crate) struct History { path: PathBuf, deeds: VecDeque<Deed>, next: u64 }
+pub(crate) struct History {
+    path: PathBuf,
+    deeds: VecDeque<Deed>,
+    next: u64,
+    /// O arquivo tem linha vencida ou cortada: sai na próxima gravação.
+    stale: bool,
+}
 
 impl History {
     /// Linha ilegível fica de fora: uma gravação cortada não esconde as outras.
@@ -54,7 +62,8 @@ impl History {
         let raw = hangar_core::fs::read_replaced_to_string(&path).unwrap_or_default();
         let deeds: VecDeque<Deed> = raw.lines().filter_map(|line| serde_json::from_str::<Deed>(line).ok()).filter(|deed| deed.at + KEEP_FOR > now).collect();
         let next = deeds.back().map_or(1, |deed| deed.id + 1);
-        Self { path, deeds, next }
+        let stale = raw.lines().count() != deeds.len();
+        Self { path, deeds, next, stale }
     }
 
     /// `false`: a mesma leitura de há pouco, que já está na lista.
@@ -67,10 +76,11 @@ impl History {
         let mut line = serde_json::to_vec(&deed).map_err(io::Error::other)?;
         line.push(b'\n');
         self.deeds.push_back(deed);
-        if self.deeds.len() > KEEP || !self.path.exists() {
+        if self.stale || self.deeds.len() > KEEP || !self.path.exists() {
             // Uma folga a cada corte, para não regravar o arquivo inteiro a cada linha.
             if self.deeds.len() > KEEP { self.deeds.drain(..KEEP / 10); }
             self.rewrite()?;
+            self.stale = false;
         } else {
             std::fs::OpenOptions::new().append(true).open(&self.path)?.write_all(&line)?;
         }
@@ -86,6 +96,8 @@ impl History {
         }
         hangar_core::fs::atomic_write(&self.path, &raw)
     }
+
+    pub fn last(&self, app: &str) -> Option<u64> { self.deeds.iter().rev().find(|deed| deed.app == app).map(|deed| deed.id) }
 
     /// Da mais nova à mais velha, a partir da que vem antes de `before`.
     pub fn page(&self, app: &str, before: Option<u64>, limit: usize, now: u64) -> Vec<Deed> {
@@ -108,8 +120,9 @@ pub(crate) struct Paces(HashMap<(String, Pace), VecDeque<u64>>);
 
 impl Paces {
     /// `Err(segundos)`: quanto falta para caber mais um.
-    pub fn take(&mut self, app: &str, action: Action, now: u64) -> Result<(), u64> {
-        let kinds = if action.pace() == Pace::Call { vec![Pace::Call] } else { vec![Pace::Call, action.pace()] };
+    pub fn take(&mut self, app: &str, action: Option<Action>, now: u64) -> Result<(), u64> {
+        let pace = action.map_or(Pace::Call, Action::pace);
+        let kinds = if pace == Pace::Call { vec![Pace::Call] } else { vec![Pace::Call, pace] };
         for kind in &kinds {
             let (room, span) = kind.room();
             let hits = self.0.entry((app.to_owned(), *kind)).or_default();
@@ -157,6 +170,17 @@ mod tests {
     }
 
     #[test]
+    fn what_expired_leaves_the_disk_on_the_next_line() {
+        let dir = tempfile::tempdir().unwrap();
+        history(&dir).record("muse", Action::Opened, Some("antiga"), true, NOW).unwrap();
+        let later = NOW + KEEP_FOR;
+        let mut again = History::load(dir.path().join("h.jsonl"), later);
+        again.record("muse", Action::Opened, Some("nova"), true, later).unwrap();
+        let raw = std::fs::read_to_string(dir.path().join("h.jsonl")).unwrap();
+        assert!(raw.contains("nova") && !raw.contains("antiga"), "{raw}");
+    }
+
+    #[test]
     fn the_oldest_leave_when_it_is_full() {
         let dir = tempfile::tempdir().unwrap();
         let mut history = history(&dir);
@@ -171,10 +195,10 @@ mod tests {
     fn a_loop_is_held_and_released_and_one_app_does_not_hold_another() {
         let mut paces = Paces::default();
         let (room, span) = Pace::Open.room();
-        for _ in 0..room { paces.take("muse", Action::Opened, NOW).unwrap(); }
-        assert_eq!(paces.take("muse", Action::Opened, NOW + 10), Err(span - 10));
-        assert_eq!(paces.take("muse", Action::ReadSession, NOW + 10), Ok(()), "ler continua");
-        assert_eq!(paces.take("grok-bot", Action::Opened, NOW + 10), Ok(()));
-        assert_eq!(paces.take("muse", Action::Opened, NOW + span), Ok(()));
+        for _ in 0..room { paces.take("muse", Some(Action::Opened), NOW).unwrap(); }
+        assert_eq!(paces.take("muse", Some(Action::Opened), NOW + 10), Err(span - 10));
+        assert_eq!(paces.take("muse", Some(Action::ReadSession), NOW + 10), Ok(()), "ler continua");
+        assert_eq!(paces.take("grok-bot", Some(Action::Opened), NOW + 10), Ok(()));
+        assert_eq!(paces.take("muse", Some(Action::Opened), NOW + span), Ok(()));
     }
 }

@@ -39,6 +39,9 @@ pub async fn as_assistant<F: std::future::Future>(call: F) -> F::Output { ACTING
 /// Roda `call` como o app de fora: `resolve` responde `(address, Origin::App)` lá dentro.
 pub async fn as_app<F: std::future::Future>(address: String, call: F) -> F::Output { ACTING_APP.scope(address, call).await }
 
+/// O mesmo app de quem chama, para uma tarefa nova: o escopo não a acompanha sozinho. Só dentro de `as_app`.
+pub fn same_app<F: std::future::Future>(call: F) -> impl std::future::Future<Output = F::Output> { as_app(ACTING_APP.with(Clone::clone), call) }
+
 pub const HINT: &str = "nenhum cabeçalho de identidade resolveu uma sessão viva — mande X-Hangar-Key \
 (CP_SESSION_KEY), X-Hangar-Pane (TMUX_PANE) ou X-Hangar-Session (CP_SESSION_NAME)";
 
