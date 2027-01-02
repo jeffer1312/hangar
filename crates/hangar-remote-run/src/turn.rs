@@ -376,9 +376,9 @@ mod tests {
     fn supervised(home: &Path, id: char) -> File {
         let request = RunRequest {
             id: id.to_string().repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None,
+            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None, project: None,
         };
-        let run = Run::create(home, &Order { request, source: "/h/b".into() }).unwrap().unwrap();
+        let run = Run::create(home, &Order { request, source: Some("/h/b".into()) }).unwrap().unwrap();
         run.supervise().unwrap().unwrap()
     }
 

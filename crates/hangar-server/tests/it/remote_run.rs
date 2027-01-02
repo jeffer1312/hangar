@@ -67,12 +67,12 @@ impl Machine {
 fn request(from: &str) -> RunRequest {
     RunRequest {
         id: "c".repeat(32), from: from.into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-        argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: "cargo 1".into(), max_wait_secs: None, channel: None,
+        argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: "cargo 1".into(), max_wait_secs: None, channel: None, project: None,
     }
 }
 
 fn accepted(machine: &Machine) -> Run {
-    Run::create(&machine.home, &Order { request: request("nb"), source: "/h/b".into() }).unwrap().unwrap()
+    Run::create(&machine.home, &Order { request: request("nb"), source: Some("/h/b".into()) }).unwrap().unwrap()
 }
 
 fn code(body: &Value) -> &str { body["detail"]["code"].as_str().unwrap_or_default() }
@@ -112,7 +112,38 @@ async fn an_offer_says_why_not_and_leaves_nothing_behind() {
     machine.call(OWNER, reqwest::Method::PUT, "/config", br#"{"role":"help"}"#.to_vec()).await;
     let (status, body) = offer(OWNER, &request("nb")).await;
     assert_eq!((status, body["refused"].as_str()), (200, Some(if cfg!(target_os = "linux") { "no_repo" } else { "system" })));
+    // Com o nome do projeto, o código pode vir por lista de arquivos, e o repositório deixa de fazer falta.
+    let (status, body) = offer(OWNER, &RunRequest { origin: String::new(), project: Some("/h/b".into()), ..request("nb") }).await;
+    assert_eq!(status, 200);
+    assert_ne!(body["refused"].as_str(), Some("no_repo"));
     assert!(!hangar_remote_run::base_dir(&machine.home).exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_and_the_parts_of_its_files_are_kept_only_when_they_arrive_whole() {
+    let machine = Machine::start().await;
+    let run = accepted(&machine);
+    let id = request("nb").id;
+    let sha = |bytes: &[u8]| hangar_core::ids::sha256_hex(bytes);
+    let put = async |path: String, body: &[u8]| machine.call(OWNER, reqwest::Method::PUT, &format!("/{id}/{path}"), body.to_vec()).await.0;
+    let list = format!(r#"{{"src/a.rs":{{"file":"{}"}}}}"#, sha(b"a")).into_bytes();
+    assert_eq!(machine.call("errado", reqwest::Method::PUT, &format!("/{id}/list?sha256={}", sha(&list)), list.clone()).await.0, 401);
+    assert_eq!((put(format!("list?sha256={}", sha(b"x")), &list).await, put("list".into(), &list).await), (422, 422));
+    assert!(run.list().unwrap().is_none());
+    assert_eq!(put(format!("list?sha256={}", sha(&list)), &list).await, 200);
+    assert_eq!(run.list().unwrap().unwrap().keys().collect::<Vec<_>>(), ["src/a.rs"]);
+
+    let end = async |parts: u32| {
+        let body = json!({"sha256": "x", "bytes": 6, "parts": parts}).to_string().into_bytes();
+        machine.call(OWNER, reqwest::Method::POST, &format!("/{id}/files"), body).await.0
+    };
+    assert_eq!(put(format!("files/0?sha256={}", sha(b"abc")), b"abc").await, 200);
+    assert_eq!((end(0).await, end(1).await, end(2).await), (409, 409, 409));
+    assert!(run.sent().unwrap().is_none());
+    assert_eq!(put(format!("files/1?sha256={}", sha(b"def")), b"def").await, 200);
+    assert_eq!((end(2).await, end(2).await), (200, 200));
+    assert_eq!(run.sent().unwrap().unwrap().parts, 2);
+    assert_eq!(put(format!("files/99999?sha256={}", sha(b"a")), b"a").await, 413);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

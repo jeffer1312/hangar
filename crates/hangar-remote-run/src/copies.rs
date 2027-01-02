@@ -65,6 +65,12 @@ pub(crate) fn name_of(origin: &str) -> String {
     format!("{last}-{}", &hangar_core::ids::sha256_hex(id.as_bytes())[..8])
 }
 
+/// A cópia por lista de arquivos é outra pasta: ela não tem `.git`.
+fn copy_name(request: &RunRequest, by_files: bool) -> String {
+    let name = name_of(&request.project_id());
+    if by_files { format!("{name}-files") } else { name }
+}
+
 fn note(base: &Path, name: &str, kind: &str) -> PathBuf { base.join(".notes").join(format!("{name}.{kind}")) }
 
 /// Quem pede, como a cópia o anota: a máquina e o checkout dela.
@@ -84,8 +90,9 @@ fn largest(base: &Path, name: &str) -> u64 {
 
 /// Uma cópia do projeto para o pedido: a livre que o mesmo checkout usou por último, a livre parada há mais tempo ou uma
 /// nova. A segunda só nasce com disco sobrando (`free`): apagar outra para isso trocaria uma espera por uma compilação inteira.
-pub fn take(home: &Path, request: &RunRequest, free: impl Fn() -> Option<u64>) -> io::Result<Option<Copy>> {
-    take_in(&base(home), &name_of(&request.origin), &owner_of(request), free)
+/// `by_files`: a que recebe o código por lista de arquivos.
+pub fn take(home: &Path, request: &RunRequest, by_files: bool, free: impl Fn() -> Option<u64>) -> io::Result<Option<Copy>> {
+    take_in(&base(home), &copy_name(request, by_files), &owner_of(request), free)
 }
 
 fn take_in(base: &Path, first: &str, owner: &str, free: impl Fn() -> Option<u64>) -> io::Result<Option<Copy>> {
@@ -126,8 +133,8 @@ pub struct Next {
 
 /// Como `take`, sem pegar nada.
 #[cfg(target_os = "linux")]
-pub fn next(home: &Path, request: &RunRequest, free: Option<u64>) -> io::Result<Next> {
-    next_in(&base(home), &name_of(&request.origin), &owner_of(request), free)
+pub fn next(home: &Path, request: &RunRequest, by_files: bool, free: Option<u64>) -> io::Result<Next> {
+    next_in(&base(home), &copy_name(request, by_files), &owner_of(request), free)
 }
 
 #[cfg(target_os = "linux")]
@@ -176,11 +183,20 @@ impl Copy {
 
     /// Apaga a cópia e o tamanho anotado: o de uma que inchou ou quebrou não diz o da nova.
     pub fn discard(&self) -> io::Result<()> {
-        if self.folder.exists() { hangar_core::fs::remove_tree(&self.folder)?; }
+        self.clear()?;
         self.forget("size")
     }
 
-    fn forget(&self, kind: &str) -> io::Result<()> {
+    /// Apaga a cópia e o que se sabe dos arquivos dela.
+    fn clear(&self) -> io::Result<()> {
+        if self.folder.exists() { hangar_core::fs::remove_tree(&self.folder)?; }
+        ["seen", "list"].into_iter().try_for_each(|kind| self.forget(kind))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn note(&self, kind: &str) -> PathBuf { note(&self.base, &self.name, kind) }
+
+    pub(crate) fn forget(&self, kind: &str) -> io::Result<()> {
         match fs::remove_file(note(&self.base, &self.name, kind)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
@@ -222,7 +238,7 @@ fn evict_in(base: &Path, enough: impl Fn() -> bool) -> bool {
     drop_unfinished(base);
     oldest_first(base).iter().any(|name| match take_named(base, name) {
         Ok(Some(copy)) => {
-            let _ = hangar_core::fs::remove_tree(&copy.folder);
+            let _ = copy.clear();
             // Conferir o disco pode demorar, e quem quer recriar esta não espera por isso.
             drop(copy);
             enough()
@@ -240,7 +256,7 @@ fn sweep_in(base: &Path, now: SystemTime) {
         let idle = || last_used(base, &name).is_some_and(|at| now.duration_since(at).is_ok_and(|age| age > KEEP));
         // Antes da trava: presa por um instante, a cópia quente pareceria ocupada e quem chega agora criaria outra.
         if !idle() { continue; }
-        if let Ok(Some(copy)) = take_named(base, &name) && idle() { let _ = hangar_core::fs::remove_tree(&copy.folder); }
+        if let Ok(Some(copy)) = take_named(base, &name) && idle() { let _ = copy.clear(); }
     }
     // O tamanho de uma cópia que saiu apagaria as outras à toa e impediria a segunda para sempre num disco menor que ele.
     for entry in fs::read_dir(base.join(".notes")).into_iter().flatten().flatten() {
@@ -260,7 +276,7 @@ mod tests {
     fn request(origin: &str, checkout: &str) -> RunRequest {
         RunRequest {
             id: "a".repeat(32), from: "nb".into(), origin: origin.into(), checkout: checkout.into(),
-            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None,
+            argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None, project: None,
         }
     }
 
@@ -280,7 +296,7 @@ mod tests {
     #[test]
     fn the_same_repository_shares_its_copies_and_the_last_command_is_known() {
         let home = tempfile::tempdir().unwrap();
-        let take = |origin: &str| take(home.path(), &request(origin, "/h/app"), || Some(0)).unwrap();
+        let take = |origin: &str| take(home.path(), &request(origin, "/h/app"), false, || Some(0)).unwrap();
         let first = take("https://example.com/a/app.git").unwrap();
         // O mesmo repositório por ssh é a mesma cópia; outro com o mesmo nome, não.
         assert!(take("git@example.com:a/app.git").is_none());
@@ -289,6 +305,20 @@ mod tests {
         assert_eq!(first.begin("dois", &request("o", "/h/app")).unwrap().as_deref(), Some("um"));
         drop(first);
         assert!(take("git@example.com:a/app.git").is_some());
+    }
+
+    #[test]
+    fn projects_without_an_origin_never_share_a_copy_and_worktrees_do() {
+        let name = |from: &str, folder: &str| copy_name(&RunRequest { from: from.into(), project: Some(folder.into()), ..request("", "/h/w") }, true);
+        let first = name("nb", "/h/app");
+        assert!(first.starts_with("app-") && first.ends_with("-files"), "{first}");
+        assert_eq!(name("nb", "/h/app"), first, "a worktree muda o checkout, e não o repositório");
+        for (from, folder) in [("pc", "/h/app"), ("nb", "/h/App"), ("nb", "/x/app")] { assert_ne!(name(from, folder), first, "{from} {folder}"); }
+        // O mesmo projeto pelo git e por lista não divide a pasta.
+        let both = RunRequest { project: Some("https://example.com/a/app".into()), ..request("https://example.com/a/app", "/h/w") };
+        assert_ne!(copy_name(&both, true), copy_name(&both, false));
+        let listed = RunRequest { origin: String::new(), ..both.clone() };
+        assert_eq!(copy_name(&listed, true), copy_name(&both, true));
     }
 
     #[test]

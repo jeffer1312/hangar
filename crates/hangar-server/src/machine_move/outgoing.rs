@@ -83,22 +83,9 @@ const PART_RETRIES: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs
 
 impl PeerTarget {
     async fn upload_parts(&self, machine: &str, id: &str, package: &Package, part_bytes: u64) -> Result<(), Remote> {
-        use tokio::io::AsyncReadExt;
-        let unread = |error: std::io::Error| Remote::Unreachable(format!("o pacote não foi lido aqui: {error}"));
-        let mut file = tokio::fs::File::open(&package.tar).await.map_err(unread)?;
         let peers = super::ssh::sender(&self.0, machine).await;
-        let mut parts = 0u32;
-        loop {
-            let mut chunk = Vec::new();
-            (&mut file).take(part_bytes).read_to_end(&mut chunk).await.map_err(unread)?;
-            if chunk.is_empty() { break; }
-            let path = format!("{}?sha256={}", incoming(id, &format!("package/{parts}")), hangar_core::ids::sha256_hex(&chunk));
-            send_again(&peers, machine, reqwest::Method::PUT, &path, &chunk, "application/octet-stream").await?;
-            parts += 1;
-            self.show_sent(id, (u64::from(parts) * part_bytes).min(package.bytes));
-        }
-        let end = json!({"sha256": package.sha256, "bytes": package.bytes, "parts": parts}).to_string();
-        send_again(&peers, machine, reqwest::Method::POST, &incoming(id, "package"), end.as_bytes(), "application/json").await
+        let packed = hangar_machine_move::archive::Packed { sha256: package.sha256.clone(), bytes: package.bytes };
+        send_parts(&peers, machine, &incoming(id, "package"), &package.tar, &packed, part_bytes, |sent| self.show_sent(id, sent)).await
     }
 
     /// O andamento do envio na linha da sessão.
@@ -110,6 +97,25 @@ impl PeerTarget {
         runtime.handoff_update(&rec.record.session, generation, view);
         self.0.list.invalidate();
     }
+}
+
+/// O pacote compactado em pedaços, um por vez na memória, para `path/{n}`, e o fecho em `path`. `sent`: quantos bytes já foram.
+pub(crate) async fn send_parts(peers: &crate::groups::peers::PeerClient, machine: &str, path: &str, tar: &Path, packed: &hangar_machine_move::archive::Packed, part_bytes: u64, sent: impl Fn(u64)) -> Result<(), Remote> {
+    use tokio::io::AsyncReadExt;
+    let unread = |error: std::io::Error| Remote::Unreachable(format!("o pacote não foi lido aqui: {error}"));
+    let mut file = tokio::fs::File::open(tar).await.map_err(unread)?;
+    let mut parts = 0u32;
+    loop {
+        let mut chunk = Vec::new();
+        (&mut file).take(part_bytes).read_to_end(&mut chunk).await.map_err(unread)?;
+        if chunk.is_empty() { break; }
+        let part = format!("{path}/{parts}?sha256={}", hangar_core::ids::sha256_hex(&chunk));
+        send_again(peers, machine, reqwest::Method::PUT, &part, &chunk, "application/octet-stream").await?;
+        parts += 1;
+        sent((u64::from(parts) * part_bytes).min(packed.bytes));
+    }
+    let end = json!({"sha256": packed.sha256, "bytes": packed.bytes, "parts": parts}).to_string();
+    send_again(peers, machine, reqwest::Method::POST, path, end.as_bytes(), "application/json").await
 }
 
 /// B aceita repetição: a rede que cai no meio repete só este pedido.

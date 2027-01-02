@@ -10,11 +10,13 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use hangar_machine_move::git::{ALTERED, GitError};
-use hangar_machine_move::git_copy;
+use hangar_machine_move::{archive, git_copy};
 
 use crate::copies::{self, Copy, DISK_TO_GO_ON, DISK_TO_START, Room};
 use crate::eligible::{self, Stay, Tool};
 use crate::history::{command_key, filtered};
+use crate::manifest;
+use crate::mirror::Mirror;
 use crate::output::{Channel, Log};
 use crate::packages::{self, Want};
 use crate::paths::replace_root;
@@ -98,6 +100,7 @@ pub fn supervise(home: &Path, run: &Run) -> io::Result<()> {
         Err(Stop(reason, detail)) => RunState::Failed { reason, detail },
     };
     let _ = fs::remove_file(run.bundle());
+    for folder in [run.parts(), run.arrived()] { let _ = hangar_core::fs::remove_tree(&folder); }
     work.enter(end)?;
     // Depois do resultado: medir e apagar um `target` demora, e a origem não espera por isso.
     if let Some(Err(error)) = work.used.as_deref().map(copies::note_size) { eprintln!("o tamanho da cópia não foi anotado: {error}"); }
@@ -180,12 +183,16 @@ impl Work<'_> {
         let request = self.order.request.clone();
         let tool = eligible::portable(&request.argv).map_err(|stay| Stop(FailReason::Prepare, stay.to_string()))?;
         let home = self.home;
-        let copy = self.turn_for(|| copies::take(home, &request, || hangar_status::host::free_bytes(home)))?;
+        let by_files = self.order.source.is_none();
+        let copy = self.turn_for(|| copies::take(home, &request, by_files, || hangar_status::host::free_bytes(home)))?;
         self.enter(RunState::Preparing)?;
         self.used = Some(copy.folder.clone());
         if let Some(last) = copy.begin(&command_unit(&request.id), &request)? { systemctl(&["stop", &last]); }
         self.make_room(&copy)?;
-        self.fill(&copy)?;
+        match self.order.source.clone() {
+            Some(source) => self.fill(&copy, &source)?,
+            None => self.fill_by_files(&copy)?,
+        }
         if let Some(measured) = &mut self.status.measured { measured.cold = copy.cold(); }
 
         let folder = fs::canonicalize(&copy.folder)?;
@@ -211,6 +218,8 @@ impl Work<'_> {
             // Na raiz da cópia, e não na pasta padrão do projeto: nela o `cargo-pinned` desliga o cache dele.
             for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] { sharing.env.push((name, folder.join("target").into())); }
         }
+        // Sem o `.git` da cópia, o git subiria até um repositório desta máquina que não é o do projeto.
+        if let Some(above) = folder.parent().filter(|_| by_files) { sharing.env.push(("GIT_CEILING_DIRECTORIES", above.into())); }
         self.turn_for(|| sharing.place.enter(crate::uptime()))?;
         self.enter(RunState::Running)?;
         let code = self.attempts(&copy, &request, tool, &cwd, &path, &sharing)?;
@@ -266,13 +275,35 @@ impl Work<'_> {
         self.wait_for(|| Ok((sync.try_wait()?.is_some() || since.elapsed() > SYNC_LIMIT).then_some(())))
     }
 
-    /// Deixa a cópia igual ao checkout da origem.
-    fn fill(&mut self, copy: &Copy) -> Result<(), Stop> {
-        let (source, folder) = (self.order.source.clone(), copy.folder.as_path());
-        if !folder.join(".git").exists() || git_copy::refresh(&source, folder).is_err() {
+    /// Deixa a cópia igual à lista de arquivos da origem.
+    fn fill_by_files(&mut self, copy: &Copy) -> Result<(), Stop> {
+        if !copy.folder.exists() { copy.set_cold()?; }
+        self.enter(RunState::AwaitingList)?;
+        let files = self.wait_for(|| self.run.list())?;
+        self.enter(RunState::Preparing)?;
+        manifest::check(&files).map_err(|why| Stop(FailReason::Prepare, why))?;
+        // O que falha no disco da cópia é defeito dela, e a próxima vez cria outra.
+        let broken = |error: io::Error| match copy.discard() { Ok(()) => Stop::from(error), Err(error) => Stop::from(error) };
+        let mirror = Mirror::begin(copy, &files, SystemTime::now()).map_err(broken)?;
+        let arrived = self.run.arrived();
+        if !mirror.missing.is_empty() {
+            self.enter(RunState::AwaitingFiles { missing: mirror.missing.clone() })?;
+            let sent = self.wait_for(|| self.run.sent())?;
+            self.enter(RunState::Preparing)?;
+            let transfer = |why: String| Stop(FailReason::Transfer, why);
+            archive::unpack_parts(&self.run.parts(), sent.parts, &sent.sha256, &arrived).map_err(|error| transfer(error.to_string()))?;
+            mirror.arrived(&arrived).map_err(transfer)?;
+        }
+        mirror.finish(&arrived, SystemTime::now()).map_err(broken)
+    }
+
+    /// Deixa a cópia igual ao checkout da origem, pelo pacote do git.
+    fn fill(&mut self, copy: &Copy, source: &Path) -> Result<(), Stop> {
+        let folder = copy.folder.as_path();
+        if !folder.join(".git").exists() || git_copy::refresh(source, folder).is_err() {
             if folder.exists() { hangar_core::fs::remove_tree(folder)?; }
             copy.set_cold()?;
-            git_copy::create(&source, folder).map_err(git_stop(FailReason::Prepare))?;
+            git_copy::create(source, folder).map_err(git_stop(FailReason::Prepare))?;
         }
         let have = git_copy::tips(folder).map_err(git_stop(FailReason::Prepare))?;
         self.enter(RunState::AwaitingPackage { have })?;
@@ -511,9 +542,9 @@ mod tests {
         let home = home.path();
         let request = RunRequest {
             id: "a".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-            argv: vec!["scripts/cargo-pinned".into(), "check".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None,
+            argv: vec!["scripts/cargo-pinned".into(), "check".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None, project: None,
         };
-        let order = Order { request: request.clone(), source: "/h/b".into() };
+        let order = Order { request: request.clone(), source: Some("/h/b".into()) };
         let run = Run::create(home, &order).unwrap().unwrap();
         let mut work = Work { home, run: &run, order, status: Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None }, used: None, waited: Duration::ZERO };
         assert_eq!(work.patience(), WAIT_LIMIT);

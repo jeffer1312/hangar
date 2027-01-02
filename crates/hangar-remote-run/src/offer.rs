@@ -65,7 +65,7 @@ mod tests {
     fn request() -> RunRequest {
         RunRequest {
             id: "a".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-            argv: vec!["cargo".into(), "check".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: "cargo 0.0.1".into(), max_wait_secs: None, channel: None,
+            argv: vec!["cargo".into(), "check".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: "cargo 0.0.1".into(), max_wait_secs: None, channel: None, project: None,
         }
     }
 

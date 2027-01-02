@@ -10,6 +10,9 @@ pub mod choose;
 pub mod copies;
 pub mod eligible;
 pub mod history;
+pub mod manifest;
+#[cfg(target_os = "linux")]
+pub mod mirror;
 #[cfg(target_os = "linux")]
 pub mod locks;
 #[cfg(target_os = "linux")]
@@ -44,6 +47,18 @@ pub const EXECUTOR_PATIENCE: f64 = 90.0;
 /// Sem contato com a executora por este tempo, a origem recomeça em casa. Maior que o de lá, para o mesmo teste não
 /// correr nas duas.
 pub const ORIGIN_PATIENCE: f64 = 150.0;
+
+/// As pastas da origem que se refazem ou que só servem durante um envio: os resumos já calculados e os pacotes.
+const PASSING: [&str; 2] = ["seen", "outgoing"];
+
+/// Apaga o que sobrou nelas de um projeto que saiu ou de um envio que caiu.
+pub fn sweep_origin(home: &Path, now: std::time::SystemTime) {
+    const KEEP: std::time::Duration = std::time::Duration::from_secs(14 * 24 * 3600);
+    for entry in PASSING.iter().flat_map(|name| std::fs::read_dir(base_dir(home).join(name))).flatten().flatten() {
+        let old = entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > KEEP));
+        if old { let _ = hangar_core::fs::remove_tree(&entry.path()); }
+    }
+}
 
 /// Segundos desde o boot, contando o tempo suspenso: um notebook que dorme não ganha prazo.
 #[cfg(target_os = "linux")]

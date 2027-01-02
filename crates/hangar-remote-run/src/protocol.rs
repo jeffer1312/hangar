@@ -13,8 +13,11 @@ pub struct RunRequest {
     pub id: String,
     /// A máquina que pede, como esta a conhece.
     pub from: String,
-    /// O `origin` sem usuário e senha.
+    /// O `origin` sem usuário e senha. Vazio: o código só pode ir por lista de arquivos, e a versão anterior recusa o pedido.
     pub origin: String,
+    /// O projeto, quando o código pode ir por lista de arquivos: o `origin` ou, sem ele, a pasta do repositório na máquina que pede.
+    #[serde(default)]
+    pub project: Option<String>,
     /// A pasta do checkout na origem, para trocar os caminhos.
     pub checkout: String,
     pub argv: Vec<String>,
@@ -34,11 +37,21 @@ pub struct RunRequest {
 impl RunRequest {
     /// O que chega de outra máquina é conferido antes de virar pasta ou argumento.
     pub fn valid(&self) -> bool {
-        valid_id(&self.id) && !self.argv.is_empty() && self.checkout.starts_with('/') && !self.origin.is_empty()
+        let named = !self.origin.is_empty() || self.project.as_ref().is_some_and(|project| !project.is_empty());
+        valid_id(&self.id) && !self.argv.is_empty() && self.checkout.starts_with('/') && named
             && crate::paths::inside(&self.cwd_rel)
             && self.env.iter().all(|(name, _)| crate::carried::travels(name))
             && self.argv.iter().chain(self.env.iter().map(|(_, value)| value)).all(|text| !text.contains('\0'))
             && crate::eligible::portable(&self.argv).is_ok()
+    }
+
+    /// O que separa um projeto dos outros. A mesma pasta em duas máquinas são dois projetos.
+    pub fn project_id(&self) -> String {
+        match &self.project {
+            Some(folder) if self.origin.is_empty() && folder.starts_with('/') => format!("/{}{folder}", self.from),
+            Some(project) if self.origin.is_empty() => project.clone(),
+            _ => self.origin.clone(),
+        }
     }
 }
 
@@ -68,6 +81,10 @@ pub enum RunState {
     Preparing,
     /// A cópia está pronta; `have` são os commits que ela tem.
     AwaitingPackage { have: Vec<String> },
+    /// A cópia é por lista de arquivos, e a lista ainda não chegou.
+    AwaitingList,
+    /// Os arquivos da lista que a cópia não tem iguais, pela posição.
+    AwaitingFiles { missing: Vec<u32> },
     /// Outro comando usa a cópia, a memória ou a vez de compilar.
     Waiting,
     Running,
@@ -77,6 +94,8 @@ pub enum RunState {
 
 impl RunState {
     pub fn finished(&self) -> bool { matches!(self, Self::Exited { .. } | Self::Failed { .. }) }
+    /// Parado à espera de algo da origem.
+    pub fn awaits(&self) -> bool { matches!(self, Self::AwaitingPackage { .. } | Self::AwaitingList | Self::AwaitingFiles { .. }) }
 }
 
 /// O que a executora mediu e a origem não vê.
@@ -138,6 +157,14 @@ impl Package {
     }
 }
 
+/// O fim do envio dos arquivos da lista: quantas partes foram, e o pacote inteiro.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Sent {
+    pub sha256: String,
+    pub bytes: u64,
+    pub parts: u32,
+}
+
 /// O que o comando pede ao servidor da própria máquina.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Outgoing {
@@ -156,7 +183,7 @@ pub struct Slot {
 /// Por que uma máquina não roda o comando.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Refused { Off, System, NoRepo, NoDisk, Toolchain, Settings, Battery }
+pub enum Refused { Off, System, NoRepo, NoDisk, Toolchain, Settings, Battery, Outdated }
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -168,6 +195,7 @@ impl std::fmt::Display for Refused {
             Self::Toolchain => "tem outra versão do cargo",
             Self::Settings => "tem uma configuração do cargo que muda o resultado",
             Self::Battery => "está na bateria",
+            Self::Outdated => "precisa de uma versão mais nova do Hangar para este projeto",
         })
     }
 }
@@ -202,7 +230,7 @@ mod tests {
         RunRequest {
             id: "a".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
             argv: vec!["cargo".into(), "test".into()], cwd_rel: "crates".into(), env: vec![("RUST_BACKTRACE".into(), "1".into())],
-            toolchain: "cargo 1".into(), max_wait_secs: None, channel: None,
+            toolchain: "cargo 1".into(), max_wait_secs: None, channel: None, project: None,
         }
     }
 
@@ -218,6 +246,15 @@ mod tests {
         ] {
             assert!(!broken.valid(), "{broken:?}");
         }
+    }
+
+    #[test]
+    fn a_project_without_an_origin_says_its_name_and_the_previous_version_refuses_it() {
+        let listed = RunRequest { origin: String::new(), project: Some("/h/b".into()), ..request() };
+        assert!(listed.valid());
+        // Sem o campo novo, é o que a versão anterior lê.
+        assert!(!RunRequest { project: None, ..listed.clone() }.valid());
+        assert_eq!((listed.project_id(), request().project_id()), ("/nb/h/b".into(), request().origin));
     }
 
     #[test]

@@ -7,7 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::protocol::{FailReason, Package, RunRequest, RunState, Status, valid_id};
+use crate::manifest::Files;
+use crate::protocol::{FailReason, Package, RunRequest, RunState, Sent, Status, valid_id};
 
 /// Trabalho velho sai do disco depois disto.
 const KEEP: Duration = Duration::from_secs(2 * 24 * 3600);
@@ -15,11 +16,11 @@ const KEEP: Duration = Duration::from_secs(2 * 24 * 3600);
 #[derive(Clone, Debug)]
 pub struct Run { dir: PathBuf }
 
-/// O que o supervisor recebe: o pedido e o repositório desta máquina de onde sai a cópia.
+/// O que o supervisor recebe: o pedido e o repositório desta máquina de onde sai a cópia. Sem ele, o código vem por lista.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Order {
     pub request: RunRequest,
-    pub source: PathBuf,
+    pub source: Option<PathBuf>,
 }
 
 fn runs_dir(home: &Path) -> PathBuf { crate::base_dir(home).join("runs") }
@@ -50,6 +51,9 @@ impl Run {
     pub fn dir(&self) -> &Path { &self.dir }
     pub fn output(&self) -> PathBuf { self.dir.join("output") }
     pub fn bundle(&self) -> PathBuf { self.dir.join("package.bundle") }
+    /// Os arquivos da lista: as partes do pacote e, depois, ele aberto.
+    pub fn parts(&self) -> PathBuf { self.dir.join("files") }
+    pub fn arrived(&self) -> PathBuf { self.dir.join("arrived") }
     pub fn order(&self) -> io::Result<Order> { self.get("order.json") }
 
     fn put(&self, name: &str, value: &impl Serialize) -> io::Result<()> {
@@ -57,6 +61,14 @@ impl Run {
     }
     fn get<T: DeserializeOwned>(&self, name: &str) -> io::Result<T> {
         serde_json::from_slice(&fs::read(self.dir.join(name))?).map_err(io::Error::other)
+    }
+    /// O que ainda não chegou é `None`.
+    fn arrival<T: DeserializeOwned>(&self, name: &str) -> io::Result<Option<T>> {
+        match self.get(name) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn set_status(&self, status: &Status) -> io::Result<()> { self.put("status.json", status) }
@@ -111,13 +123,20 @@ impl Run {
         fs::rename(part, self.bundle())?;
         self.put("package.json", package)
     }
-    pub fn package(&self) -> io::Result<Option<Package>> {
-        match self.get("package.json") {
-            Ok(package) => Ok(Some(package)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
+    pub fn package(&self) -> io::Result<Option<Package>> { self.arrival("package.json") }
+
+    /// A lista da origem, já conferida contra o resumo dela. Repetida, vale a primeira.
+    pub fn receive_list(&self, part: &Path) -> io::Result<()> {
+        let list = self.dir.join("list.json");
+        if list.exists() { fs::remove_file(part) } else { fs::rename(part, list) }
     }
+    pub fn list(&self) -> io::Result<Option<Files>> { self.arrival("list.json") }
+
+    /// Todas as partes dos arquivos chegaram. Repetido, vale o primeiro.
+    pub fn receive_files(&self, sent: &Sent) -> io::Result<()> {
+        if self.sent()?.is_some() { Ok(()) } else { self.put("files.json", sent) }
+    }
+    pub fn sent(&self) -> io::Result<Option<Sent>> { self.arrival("files.json") }
 }
 
 /// O supervisor do trabalho vive. Na dúvida, sim: a reserva dele continua contando.
@@ -142,9 +161,9 @@ mod tests {
         Order {
             request: RunRequest {
                 id: "b".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-                argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None,
+                argv: vec!["cargo".into(), "test".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None, project: None,
             },
-            source: "/h/b".into(),
+            source: Some("/h/b".into()),
         }
     }
 

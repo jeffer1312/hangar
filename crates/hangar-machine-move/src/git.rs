@@ -3,7 +3,7 @@
 use hangar_workspace::process::{self, Output};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -228,6 +228,86 @@ pub fn untracked(root: &Path) -> Result<Vec<String>> {
     Ok(list.split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect())
 }
 
+/// O que o checkout tem no disco: os versionados e os novos que o git não ignora, entrando nos submódulos e nos repositórios de
+/// dentro pelo que está na pasta deles, e não pelo commit anotado.
+#[derive(Debug, Default)]
+pub struct Tree {
+    /// A raiz e os repositórios de dentro.
+    pub repos: Vec<PathBuf>,
+    /// Relativos à raiz; `true` é o que nenhum commit tem. O versionado que já saiu do disco continua aqui.
+    pub files: BTreeMap<String, bool>,
+}
+
+pub fn tree(root: &Path) -> Result<Tree> {
+    let mut walk = Walk { root, links: HashMap::new(), tree: Tree::default() };
+    walk.enter("")?;
+    Ok(walk.tree)
+}
+
+struct Walk<'a> {
+    root: &'a Path,
+    /// As pastas já olhadas, e se cada uma é um link.
+    links: HashMap<String, bool>,
+    tree: Tree,
+}
+
+impl Walk<'_> {
+    /// `inside`: a pasta do repositório, com `/` no fim; vazio é a raiz.
+    fn enter(&mut self, inside: &str) -> Result<()> {
+        let repo = self.root.join(inside);
+        // Com o `.git` da pasta estragado, quem responderia é o repositório de cima.
+        if !git_ok(&repo, &["rev-parse", "--show-prefix"])?.is_empty() {
+            return Err(fail(SUBMODULE, format!("{inside} não é um repositório inteiro")));
+        }
+        let committed = match resolve(&repo, "HEAD^{commit}")? {
+            Some(head) => git_ok(&repo, &["ls-tree", "-r", "--name-only", "-z", &head])?,
+            None => String::new(),
+        };
+        let committed: HashSet<&str> = committed.split('\0').collect();
+        let mut nested = Vec::new();
+        let staged = git_ok(&repo, &["ls-files", "--stage", "-z"])?;
+        for (kind, name) in staged.split('\0').filter_map(|entry| entry.split_once('\t')) {
+            let path = format!("{inside}{name}");
+            if self.beyond_link(&path) { continue; }
+            let folder = fs::symlink_metadata(self.root.join(&path)).is_ok_and(|meta| meta.is_dir());
+            if folder && kind.starts_with("160000 ") { nested.push(path); } else { self.tree.files.insert(path, !committed.contains(name)); }
+        }
+        for name in untracked(&repo)? {
+            match name.strip_suffix('/') {
+                Some(folder) => nested.push(format!("{inside}{folder}")),
+                None => { self.tree.files.insert(format!("{inside}{name}"), true); }
+            }
+        }
+        self.tree.repos.push(repo);
+        for path in nested {
+            let folder = self.root.join(&path);
+            if fs::symlink_metadata(folder.join(".git")).is_ok() {
+                self.enter(&format!("{path}/"))?;
+            } else if fs::read_dir(&folder).map_err(|e| fail(FAILED, format!("ler {path}: {e}")))?.next().is_some() {
+                return Err(fail(SUBMODULE, format!("o submódulo {path} não foi iniciado, e a pasta dele tem arquivos que o git não lista")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Uma pasta do caminho virou link: o git dá o arquivo por apagado, e o que se leria é de outro lugar.
+    fn beyond_link(&mut self, path: &str) -> bool {
+        path.match_indices('/').any(|(at, _)| {
+            let folder = &path[..at];
+            if let Some(known) = self.links.get(folder) { return *known; }
+            let link = fs::symlink_metadata(self.root.join(folder)).is_ok_and(|meta| meta.is_symlink());
+            self.links.insert(folder.to_owned(), link);
+            link
+        })
+    }
+}
+
+/// A pasta do repositório, a mesma para todas as worktrees dele.
+pub fn repository_of(cwd: &Path) -> Result<String> {
+    let dir = git_ok(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    Ok(dir.strip_suffix("/.git").unwrap_or(&dir).to_owned())
+}
+
 /// Algum arquivo de `patterns` cita a palavra `word`, contando os novos.
 pub fn mentions(root: &Path, word: &str, patterns: &[&str]) -> Result<bool> {
     let found = run(git(root).args(["-c", "submodule.recurse=false", "grep", "-qwF", "--untracked", "-e", word, "--"]).args(patterns))?;
@@ -238,9 +318,10 @@ pub fn mentions(root: &Path, word: &str, patterns: &[&str]) -> Result<bool> {
     }
 }
 
-/// O git ignora o arquivo. O que já está no índice não conta como ignorado.
+/// O git ignora o arquivo. O que já está no índice não conta como ignorado. Quem responde é o repositório da pasta dele, que pode
+/// ser um submódulo.
 pub fn ignored(root: &Path, path: &Path) -> Result<bool> {
-    let out = run(git(root).args(["check-ignore", "-q", "--"]).arg(path))?;
+    let out = run(git(path.parent().unwrap_or(root)).args(["check-ignore", "-q", "--"]).arg(path))?;
     match out.code {
         0 => Ok(true),
         1 => Ok(false),

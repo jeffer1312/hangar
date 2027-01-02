@@ -132,23 +132,39 @@ fn prepare(argv: &[String]) -> Result<(RunRequest, Vec<PathBuf>), String> {
     }).collect::<Result<Vec<_>, String>>()?;
     let root = git::root_of(&cwd).map_err(|error| error.detail)?;
     if let Some(stay) = eligible::outside_path(argv, &root) { return Err(stay.to_string()); }
-    if let Some(name) = carried::left_behind(&vars, &shells_above(), |name| git::mentions(&root, name, &["*.rs", "*.toml"]).unwrap_or(true)) { return Err(format!("a variável {name} não vai para outra máquina")); }
+    // O pacote do git não leva submódulo nem parte de um `origin` que não existe: esse projeto só vai por lista de arquivos.
+    let only_files = match git::check(&root) {
+        Ok(()) => false,
+        Err(error) if [git::SUBMODULE, git::NO_ORIGIN].contains(&error.code) => true,
+        Err(error) => return Err(error.detail),
+    };
+    let repos = if only_files { git::tree(&root).map_err(|error| error.detail)?.repos } else { vec![root.clone()] };
+    let cited = |name: &str| repos.iter().any(|repo| git::mentions(repo, name, &["*.rs", "*.toml"]).unwrap_or(true));
+    if let Some(name) = carried::left_behind(&vars, &shells_above(), cited) { return Err(format!("a variável {name} não vai para outra máquina")); }
     let folder = tool.folder(&root, &cwd);
     let cargo_home = eligible::cargo_home(&std::env::home_dir().unwrap_or_default());
     if let Some(stay) = eligible::outside_config(&cargo_home, &root, &folder, |path| git::ignored(&root, path).unwrap_or(true)) { return Err(stay.to_string()); }
-    git::check(&root).map_err(|error| error.detail)?;
     let metadata = metadata(argv, &folder)?;
     if let Some(stay) = eligible::outside_package(&metadata, &root) { return Err(stay.to_string()); }
     // Sem o `Cargo.lock` daqui, lá o cargo escolheria outras versões das dependências.
     let lock = Path::new(metadata["workspace_root"].as_str().unwrap_or_default()).join("Cargo.lock");
     if lock.exists() && git::ignored(&root, &lock).unwrap_or(true) { return Err("o Cargo.lock é ignorado pelo git e não vai para outra máquina".into()); }
+    let origin = git::origin_url(&root);
+    let by_files = !eligible::reads_git(&repos, &metadata, tool);
+    if only_files && !by_files { return Err("o projeto pode ler o próprio repositório, que não vai inteiro para outra máquina".into()); }
+    let project = match &origin {
+        _ if !by_files => None,
+        Ok(origin) => Some(origin.clone()),
+        Err(_) => Some(git::repository_of(&root).map_err(|error| error.detail)?),
+    };
     let path = std::env::var_os("PATH").unwrap_or_default();
     let text = |path: &Path| path.to_str().map(str::to_owned).ok_or("o caminho do projeto não é texto");
     let targets = ["target_directory", "build_directory"].iter().filter_map(|name| metadata[*name].as_str()).map(PathBuf::from).collect();
     let request = RunRequest {
         id: hangar_core::ids::random_hex(16),
         from: String::new(),
-        origin: git::origin_url(&root).map_err(|error| error.detail)?,
+        origin: if only_files { String::new() } else { origin.map_err(|error| error.detail)? },
+        project,
         checkout: text(&root)?,
         cwd_rel: text(cwd.strip_prefix(&root).map_err(|error| error.to_string())?)?,
         argv: argv.to_vec(),
@@ -408,19 +424,22 @@ fn print(raw: &[u8], copy: &str, checkout: &str) -> std::io::Result<()> {
     out.flush()
 }
 
-/// O commit e os arquivos mudados, com tamanho e data: diferente, o código mudou.
+/// O commit e os arquivos mudados, com tamanho e data, também nos submódulos: diferente, o código mudou.
 fn fingerprint(root: &Path) -> Option<String> {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git").arg("--no-optional-locks").arg("-C").arg(root).args(args).output().ok()?;
-        out.status.success().then_some(out.stdout)
-    };
-    let status = git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
     let mut hash = DefaultHasher::new();
-    (git(&["rev-parse", "HEAD"])?, &status).hash(&mut hash);
-    for entry in String::from_utf8_lossy(&status).split('\0') {
-        let Some(meta) = entry.get(3..).and_then(|path| std::fs::metadata(root.join(path)).ok()) else { continue };
-        (meta.len(), meta.modified().ok()).hash(&mut hash);
+    for repo in git::tree(root).ok()?.repos {
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("--no-optional-locks").arg("-C").arg(&repo).args(args).output().ok()?;
+            out.status.success().then_some(out.stdout)
+        };
+        let status = git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+        // Um repositório de dentro pode ainda não ter commit.
+        (git(&["rev-parse", "--verify", "--quiet", "HEAD"]), &status).hash(&mut hash);
+        for entry in String::from_utf8_lossy(&status).split('\0') {
+            let Some(meta) = entry.get(3..).and_then(|path| std::fs::metadata(repo.join(path)).ok()) else { continue };
+            (meta.len(), meta.modified().ok()).hash(&mut hash);
+        }
     }
     Some(format!("{:016x}", hash.finish()))
 }
@@ -657,5 +676,14 @@ mod tests {
         // Já estava mudado e mudou de novo: a lista do git é a mesma.
         std::fs::write(dir.path().join("a.rs"), "dois e meio").unwrap();
         assert_ne!(fingerprint(dir.path()), edited);
+        // O repositório de cima só diz que a pasta está lá.
+        let inner = dir.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        git(&["init", "-q", "inner"]);
+        std::fs::write(inner.join("b.rs"), "um").unwrap();
+        let nested = fingerprint(dir.path());
+        assert!(nested.is_some());
+        std::fs::write(inner.join("b.rs"), "dois!").unwrap();
+        assert_ne!(fingerprint(dir.path()), nested);
     }
 }

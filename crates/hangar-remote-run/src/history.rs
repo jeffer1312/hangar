@@ -68,7 +68,7 @@ pub fn command_key(request: &RunRequest, tool: Tool) -> String {
         parts.insert((part, value.or_else(|| args.next()).unwrap_or_default()));
     }
     let folder = tool.folder(Path::new(""), Path::new(&request.cwd_rel));
-    let text = serde_json::to_string(&(crate::copies::name_of(&request.origin), folder, command, parts)).unwrap_or_default();
+    let text = serde_json::to_string(&(crate::copies::name_of(&request.project_id()), folder, command, parts)).unwrap_or_default();
     hangar_core::ids::sha256_hex(text.as_bytes())[..16].to_owned()
 }
 
@@ -123,7 +123,7 @@ mod tests {
     fn key(argv: &str, cwd_rel: &str) -> String {
         let request = RunRequest {
             id: "a".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-            argv: argv.split(' ').map(str::to_owned).collect(), cwd_rel: cwd_rel.into(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None,
+            argv: argv.split(' ').map(str::to_owned).collect(), cwd_rel: cwd_rel.into(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None, project: None,
         };
         command_key(&request, if argv.starts_with("cargo") { Tool::Cargo } else { Tool::Pinned })
     }

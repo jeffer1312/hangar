@@ -249,9 +249,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   da que o shell acima recebeu) que não viaja e que o projeto lê o mantém aqui, como a configuração
   do cargo que muda o resultado e não vai com o código (de fora do checkout ou ignorada pelo git): o teste que depende dela passaria lá
   sem testar. A executora recusa a dela pelo mesmo critério. Lá, até duas cópias por projeto, e a memória se reserva pelo uso medido (`turn.rs`): comando sem medida,
-  em cópia nova ou de script antigo é grande e espera a vez única. [Decisão](#comando-em-outra-máquina-01012027) ·
+  em cópia nova ou de script antigo é grande e espera a vez única. O código vai no pacote do git; com submódulo, sem `origin` ou sem o repositório lá, vai por lista
+  de arquivos (`manifest.rs`, `mirror.rs`), numa cópia à parte e sem `.git`: o projeto que pode ler o próprio repositório (`reads_git`) fica aqui. Lá, a lista é
+  conferida como coisa de fora, anotada antes de gravar, e tudo se compara com o disco antes de rodar. [Decisão](#comando-em-outra-máquina-01012027) ·
   [Duas cópias e fila](#duas-cópias-e-fila-por-memória-no-comando-em-outra-máquina-02012027) ·
-  [Quem termina antes](#quem-termina-antes-no-comando-em-outra-máquina-02012027).
+  [Quem termina antes](#quem-termina-antes-no-comando-em-outra-máquina-02012027) ·
+  [Lista de arquivos](#código-por-lista-de-arquivos-no-comando-em-outra-máquina-02012027).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
@@ -2084,6 +2087,25 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Código por lista de arquivos no comando em outra máquina (02/01/2027)
+
+O pacote do git recusa submódulo e precisa de um commit em comum. O projeto com submódulo, sem `origin`, ou que a outra máquina não tem ficava sempre em casa.
+
+- **Vai o que está no disco.** Versionados e novos que o git não ignora, entrando em cada submódulo pelos arquivos da pasta, e não pelo commit anotado. Tipo, bit
+  de execução e SHA-256 de cada um; a data não viaja, e o que não mudou não é regravado. O segredo fica pela regra do pacote do git: só o que nenhum commit tem.
+- **A cópia não tem `.git`, e por isso nem todo projeto vai.** Um `git describe || echo unknown` no `build.rs` sairia verde com outro valor. Fica em casa quem
+  cita `git` no Rust, usa pacote que grava o commit no programa, ou tem `build.rs` (ou abre outros programas) e um script que cita `git`. Barra projeto que só tem um
+  endereço `.git` num comentário: na dúvida, fica. Lá, `GIT_CEILING_DIRECTORIES` impede o git de achar um repositório acima da cópia.
+- **Duas anotações por cópia.** A lista pretendida é gravada antes de mexer nos arquivos, junto com a de antes, e os resumos já calculados saem nesse instante: quem cai no
+  meio deixa a cópia sem eles, e a próxima vez lê tudo. A lista também diz qual pasta `target` é do projeto e não do cargo.
+- **O resumo guardado vale enquanto tamanho, datas, inode e o boot forem os mesmos.** Arquivo mexido há menos de 2 s se relê, porque pode mudar de novo com a mesma data. Numa
+  queda de energia o arquivo pode ficar vazio com a data certa; por isso o boot.
+- **Link só para dentro, com `..` só no começo.** Depois de um nome, que pode ser outro link, o `..` subiria de outro lugar. Antes de gravar, a cópia fica sem nenhum link no
+  caminho de um arquivo da lista.
+- **O que falta volta como posições na lista,** que cabem na resposta de 1 MiB até 100 mil arquivos. O pacote usa a posição como nome, e nenhum caminho viaja no `tar`.
+- **O projeto sem `origin` se chama pela pasta do repositório e pela máquina que pede.** As worktrees dividem a cópia; a mesma pasta em duas máquinas, não.
+- **A versão anterior recusa.** O pedido que só serve por lista vai com o `origin` vazio, que ela já recusava; sem isso, prepararia a cópia do git à toa.
 
 ## Quem termina antes no comando em outra máquina (02/01/2027)
 
