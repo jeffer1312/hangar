@@ -20,7 +20,7 @@ pub use model::{
 #[cfg(feature = "store")]
 pub use character::{CHARACTER_MEDIA, ready_character};
 #[cfg(feature = "store")]
-pub use picture::{MAX_IMAGE_BYTES, MAX_IMAGE_SIDE};
+pub use picture::{MAX_IMAGE_BYTES, MAX_IMAGE_SIDE, Picture, clean_photo, cut_character};
 #[cfg(feature = "store")]
 pub use store::{LookError, LookStore};
 #[cfg(feature = "store")]

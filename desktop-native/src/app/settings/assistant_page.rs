@@ -1029,11 +1029,16 @@ impl Hangar {
 
     /// "Conectar": as integrações da máquina do Assistente; outra máquina vira a ativa antes, como no seletor.
     pub(super) fn open_assistant_integrations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_assistant_settings(super::super::settings::Page::Integrations, window, cx);
+    }
+
+    /// Uma página das Configurações, na máquina do Assistente.
+    pub(super) fn open_assistant_settings(&mut self, page: super::super::settings::Page, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(key) = self.page_machine_key() && !self.is_active_key(&key)
             && let Some(entry) = self.servers.iter().find(|s| super::servers::norm(&s.address) == key).cloned() {
             self.activate_server(entry, window, cx);
         }
-        self.open_settings(super::super::settings::Page::Integrations, window, cx);
+        self.open_settings(page, window, cx);
     }
 
     fn start_hold(&mut self, note: String, focus: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {

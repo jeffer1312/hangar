@@ -545,7 +545,7 @@ export function CompanyInvitesSheet() {
               </>
             )}
 
-            <LevelChoice level={level} onChange={setLevel} opens={pairOpens} />
+            <LevelChoice level={level} onChange={setLevel} opens={pairOpens} disabled={busy} />
           </>
         ) : (
           <>

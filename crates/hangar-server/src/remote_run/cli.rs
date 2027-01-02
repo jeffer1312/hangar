@@ -74,7 +74,7 @@ fn prepare(machine: &str, argv: &[String]) -> Result<Outgoing, String> {
     let folder = tool.folder(&root, &cwd);
     let cargo_home = eligible::cargo_home(&std::env::home_dir().unwrap_or_default());
     if let Some(stay) = eligible::outside_config(&cargo_home, &root, &folder, |path| git::ignored(&root, path).unwrap_or(true)) { return Err(stay.to_string()); }
-    git::check(&root).and_then(|()| git::check_filters(&root)).map_err(|error| error.detail)?;
+    git::check(&root).map_err(|error| error.detail)?;
     let metadata = metadata(argv, &folder)?;
     if let Some(stay) = eligible::outside_package(&metadata, &root) { return Err(stay.to_string()); }
     // Sem o `Cargo.lock` daqui, lá o cargo escolheria outras versões das dependências.

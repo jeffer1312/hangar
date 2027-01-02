@@ -47,9 +47,9 @@ function fmtParam(v: unknown): string {
   return v == null ? '' : String(v);
 }
 
-// Falhas de um serviço de fora (OpenCode, Google): só o motivo que ele deu diz o que houve. As do OpenCode, igual ao app de PC.
+// Falhas de um serviço de fora (OpenCode, Google, Codex): só o motivo que ele deu diz o que houve. As do OpenCode, igual ao app de PC.
 const WITH_REASON = new Set(['opencode_service_failed', 'opencode_service_refused', 'opencode_conversation_failed', 'opencode_provider_refused',
-  'assistant_agenda_unreadable']);
+  'assistant_agenda_unreadable', 'look_drawing_failed']);
 
 /**
  * Formata um erro que pode ser string crua (endpoint antigo) OU envelope {code, params, msg}.
@@ -791,9 +791,19 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   look_changed: () => m.assistant_look_err_changed(),
   look_invalid: () => m.assistant_look_err_invalid(),
   look_image_missing: () => m.assistant_look_err_image_missing(),
+  look_image_unsupported: () => m.assistant_look_image_unsupported(),
+  look_image_too_large: () => m.assistant_look_image_too_large(),
+  look_image_dimensions: () => m.assistant_look_image_dimensions(),
   look_undo_missing: () => m.assistant_look_err_undo_missing(),
   look_unavailable: () => m.assistant_look_err_unavailable(),
   look_personality_too_long: () => m.assistant_personality_too_long(),
+  look_drawing_busy: () => m.assistant_create_err_busy(),
+  look_drawing_no_codex: () => m.assistant_create_err_no_codex(),
+  look_drawing_limit: () => m.assistant_create_err_limit(),
+  look_drawing_refused: () => m.assistant_create_err_refused(),
+  look_drawing_timeout: () => m.assistant_create_err_timeout(),
+  look_drawing_failed: () => m.assistant_create_err_failed(),
+  look_drawing_gone: () => m.assistant_create_err_gone(),
   memory_note_unreadable: (p) => m.memory_note_unreadable({ note: fmtParam(p.note) }),
 };
 

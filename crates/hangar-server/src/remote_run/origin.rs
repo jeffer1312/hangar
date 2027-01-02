@@ -174,14 +174,14 @@ fn pack(root: &Path, id: &str, folder: &Path, have: &[String]) -> Result<(Vec<u8
     let mut leave = git::untracked(root).map_err(failed)?;
     readable(&leave)?;
     leave.retain(|path| secret_file(path));
-    let (export, added) = git::export_from(root, id, folder, MAX_PACKAGE_BYTES, &leave, have).map_err(failed)?;
-    readable(&added)?;
-    if let Some(path) = added.iter().find(|path| secret_file(path)) {
+    let (export, sent) = git::export_from(root, id, folder, MAX_PACKAGE_BYTES, &leave, have).map_err(failed)?;
+    readable(&sent.added)?;
+    if let Some(path) = sent.added.iter().find(|path| secret_file(path)) {
         return Err(OpenError::new(409, "remote_run_secret", format!("{path} é novo, parece ter senha e já está no stage")));
     }
     let bundle = std::fs::read(&export.bundle).map_err(io)?;
     let sha256 = hangar_core::ids::sha256_hex(&bundle);
-    Ok((bundle, Package { manifest: export.manifest, sha256 }, leave))
+    Ok((bundle, Package { manifest: export.manifest, sha256, disk: sent.disk }, leave))
 }
 
 /// `GET /api/remote-runs/outgoing/{machine}/{id}/output?from=`.

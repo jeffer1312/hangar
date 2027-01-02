@@ -129,6 +129,9 @@ pub struct View {
     pub characters: Vec<String>,
     /// As imagens da pessoa em `images/`.
     pub images: Vec<ImageName>,
+    /// As de `images` que são personagens da pessoa, do mais antigo ao mais novo.
+    #[serde(default)]
+    pub own_characters: Vec<ImageName>,
     /// A mudança que o Desfazer volta agora; `None` quando não há ou algo mudou depois dela.
     pub undo: Option<String>,
 }

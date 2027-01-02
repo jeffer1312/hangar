@@ -214,6 +214,8 @@ pub struct AppState {
     pub terminal_env: Arc<crate::session_open::server::TerminalEnvCache>,
     /// O Assistente: o banco e o token de cada rodada em curso (`/mcp/assistant/`).
     pub assistant: Arc<crate::assistant::Assistant>,
+    /// O personagem que a IA desenha, um por vez na máquina.
+    pub assistant_drawing: Arc<crate::assistant::drawing::Desk>,
     /// Estado em memória do Beta "Nova coordenação" (inicializado do disco no boot e atualizado pelo PUT/GET).
     pub coordination_beta: Arc<std::sync::atomic::AtomicBool>,
     /// A ligação do número de agente pelo `agy` e o token dela (`/mcp/call/`).
@@ -388,7 +390,7 @@ impl AppState {
         let coordination_beta = Arc::new(std::sync::atomic::AtomicBool::new(
             hangar_delegation::coord_beta::is_enabled(&accounts.env.home),
         ));
-        AppState { assistant: Arc::default(), agent_call: Arc::default(), coordination_beta, scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, webhook: None, connect_previews: Arc::default(), draft_port: tokio::sync::OnceCell::new(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), webhooks, connect_webhook_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
+        AppState { assistant: Arc::default(), assistant_drawing: Arc::default(), agent_call: Arc::default(), coordination_beta, scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, webhook: None, connect_previews: Arc::default(), draft_port: tokio::sync::OnceCell::new(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), webhooks, connect_webhook_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
             workspace_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             login_browser: Arc::default(),
             interactions, plugin,
@@ -541,6 +543,10 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
         registry.bind_other(other, crate::runtime::other_terminal::discovery(state.list.clone())).map_err(std::io::Error::other)?;
     }
     let main_startup = state.startup.prepares();
+    // Antes de atender: um pedido desta vida já usa a pasta. O servidor de teste não mexe na do servidor da máquina.
+    if main_startup && std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1") {
+        crate::assistant::drawing::sweep(&state.hangar_dir);
+    }
     let producers = state.startup_producers.clone();
     let _producer_scope = producers.register(tokio::spawn({
         let state = state.clone();

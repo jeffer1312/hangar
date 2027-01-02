@@ -104,7 +104,7 @@ pub fn outside_package(metadata: &Value, root: &Path) -> Option<Stay> {
 }
 
 /// A pasta do cargo desta máquina.
-pub fn cargo_home(home: &Path) -> std::path::PathBuf { std::env::var_os("CARGO_HOME").map_or_else(|| home.join(".cargo"), Into::into) }
+pub fn cargo_home(home: &Path) -> std::path::PathBuf { std::env::var_os("CARGO_HOME").filter(|dir| !dir.is_empty()).map_or_else(|| home.join(".cargo"), Into::into) }
 
 /// Configuração do cargo que muda o resultado e não vai com o código: a de fora do checkout e a de dentro, da raiz até
 /// `folder`, que o git ignora.

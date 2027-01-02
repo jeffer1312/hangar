@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ASSISTANT_AGENDA_API, configureApi, moveLookPiece, toggleLookPiece, type AssistantLookView, type Server } from '@hangar/core';
+import { _limparEsfriamentoParaTestes, ASSISTANT_AGENDA_API, configureApi, moveLookPiece, toggleLookPiece, type AssistantLookView, type Server } from '@hangar/core';
 import { _resetApiEnvForTests } from '../../../../packages/core/src/apiEnv';
 
 const phone = vi.hoisted(() => new Map<string, string>());
@@ -8,7 +8,7 @@ vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
 }) }));
 
 import {
-  changeAssistantLook, forgetAssistantLooks, keepAssistantLooks, keepLookApi, readAssistantLook, resetAssistantLook, retryAssistantLook, undoLookReset, useAssistantLook,
+  changeAssistantLook, deleteOwnCharacter, forgetAssistantLooks, keepAssistantLooks, keepLookApi, readAssistantLook, resetAssistantLook, retryAssistantLook, undoLookReset, useAssistantLook, wearDrawing,
 } from './look';
 
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 'owner' } as Server;
@@ -27,12 +27,15 @@ const entry = () => useAssistantLook.getState().byServer.casa;
 const onDisk = () => JSON.parse(phone.get('assistant.look.v1') ?? '{}');
 let undo: (body: Record<string, unknown>) => Response;
 let read: () => Response;
+/** O `POST /drawing/use` e o `DELETE` de uma imagem. */
+let draw: (body: Record<string, unknown>) => Response;
+let drop: (path: string) => Response;
 /** Uma volta inteira da fila: o que a resposta já lida ainda ia gravar, gravou. */
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 const down = () => json({ detail: { code: 'look_unavailable', msg: 'x' } }, 500);
 
 beforeEach(async () => {
-  _resetApiEnvForTests();
+  _resetApiEnvForTests(); _limparEsfriamentoParaTestes();
   configureApi({ getBaseUrl: () => casa.baseUrl, getToken: () => casa.token, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
   phone.clear();
   sent = [];
@@ -42,7 +45,9 @@ beforeEach(async () => {
     look: { version: 1, character: 'orb', accent: '#7c87e8', surface: 'auto', background: null, personality: 'direct', pieces: [piece('needs_you'), piece('to_open'), piece('reply')] } };
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     if (!init?.method || init.method === 'GET') return read();
+    if (init.method === 'DELETE') return drop(new URL(String(url)).pathname);
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    if (String(url).endsWith('/drawing/use')) { sent.push(body); return draw(body); }
     if (String(url).endsWith('/look/undo')) return undo(body);
     sent.push(body);
     return patch(body);
@@ -51,7 +56,7 @@ beforeEach(async () => {
   readAssistantLook(casa);
   await vi.waitFor(() => expect(entry()?.view?.rev).toBe('r'));
 });
-afterEach(() => { vi.restoreAllMocks(); _resetApiEnvForTests(); });
+afterEach(() => { vi.restoreAllMocks(); _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); });
 
 it('toques seguidos gravam na ordem, cada um sobre o anterior', async () => {
   for (const accent of ['#ff7a59', '#2ec4b6', '#f0b429']) changeAssistantLook(casa, 'accent', () => ({ accent }));
@@ -414,4 +419,60 @@ it('o Desfazer recusado diz o motivo e não fica para repetir', async () => {
   expect(entry().failed?.jobs).toEqual([]);
   retryAssistantLook(casa);
   await vi.waitFor(() => expect(entry().failed).toBeNull());
+});
+
+const drawn = ({ rev }: Record<string, unknown>) => {
+  if (rev !== file.rev) return changed();
+  file = { ...file, rev: `${file.rev}+`, undo: 'u1', own_characters: ['character-a.png'], look: { ...file.look, character: 'own:character-a.png' } };
+  return json(file);
+};
+
+it('o desenho pronto entra em uso sobre a aparência de agora, com o Desfazer do personagem', async () => {
+  draw = drawn;
+  // Outro aparelho mudou a cor: a recusa relê e repete.
+  file = { ...file, rev: 'outro', look: { ...file.look, accent: '#e86aa6' } };
+  await wearDrawing(casa, 'd1');
+  expect(sent).toEqual([{ id: 'd1', rev: 'r' }, { id: 'd1', rev: 'outro' }]);
+  expect(entry()).toMatchObject({ undo: 'u1', undoOf: 'character', failed: null, view: { look: { character: 'own:character-a.png', accent: '#e86aa6' } } });
+});
+
+const offline = () => { throw new TypeError('sem rede'); };
+
+it('o uso que entrou sem resposta se repete igual uma vez e traz o Desfazer', async () => {
+  draw = (body) => { if (sent.length > 1) return json(file); drawn(body); return offline(); };
+  await wearDrawing(casa, 'd1');
+  expect(sent).toEqual(Array(2).fill({ id: 'd1', rev: 'r' }));
+  expect(entry()).toMatchObject({ undo: 'u1', undoOf: 'character', failed: null, view: { look: { character: 'own:character-a.png' } } });
+});
+
+it('o uso sem resposta nas duas vezes volta o erro a quem pediu', async () => {
+  draw = offline;
+  await expect(wearDrawing(casa, 'd1')).rejects.toThrow();
+  expect(sent).toEqual(Array(2).fill({ id: 'd1', rev: 'r' }));
+  expect(entry()).toMatchObject({ jobs: [], view: { look: { character: 'orb' } } });
+});
+
+it('o desenho que não existe mais volta o motivo a quem pediu, e não fica mudança por gravar', async () => {
+  draw = () => json({ detail: { code: 'look_drawing_gone', msg: 'x' } }, 404);
+  await expect(wearDrawing(casa, 'd1')).rejects.toMatchObject({ code: 'look_drawing_gone' });
+  await settle();
+  expect(entry()).toMatchObject({ jobs: [], failed: null });
+});
+
+it('apagar o personagem em uso volta ao orbe; a falha avisa e o Tentar de novo só relê', async () => {
+  file = { ...file, rev: 'meu', own_characters: ['character-a.png'], look: { ...file.look, character: 'own:character-a.png' } };
+  readAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().view?.rev).toBe('meu'));
+  const drops: string[] = [];
+  drop = (path) => { drops.push(path); return down(); };
+  deleteOwnCharacter(casa, 'character-a.png');
+  await vi.waitFor(() => expect(entry().failed?.text).toBeTruthy());
+  expect(entry().view?.look.character).toBe('own:character-a.png');
+  retryAssistantLook(casa);
+  await vi.waitFor(() => expect(entry().failed).toBeNull());
+  drop = (path) => { drops.push(path); file = { ...file, rev: 'sem', own_characters: [], look: { ...file.look, character: 'orb' } }; return json(file); };
+  deleteOwnCharacter(casa, 'character-a.png');
+  await vi.waitFor(() => expect(entry().view?.rev).toBe('sem'));
+  expect(drops).toEqual(Array(2).fill('/api/assistant/look/images/character-a.png'));
+  expect(entry().view?.look.character).toBe('orb');
 });

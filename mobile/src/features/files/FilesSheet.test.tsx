@@ -74,6 +74,9 @@ const mocks = vi.hoisted(() => {
   return { get state() { return snapshot; }, reset, setReady, setFileState, useServers, api };
 });
 
+vi.mock('react-native-keyboard-controller', () => ({
+  KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
+}));
 vi.mock('expo-router', () => ({
   useLocalSearchParams: () => ({ server: 'server-1', name: 'fixture-files', path: '/tmp/emu/kick.md' }),
   useRouter: () => ({ back: vi.fn() }),

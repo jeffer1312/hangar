@@ -40,6 +40,15 @@ pub struct Export {
     pub manifest: GitManifest,
 }
 
+/// O que o pacote de uma cópia leva além do manifesto.
+#[derive(Debug)]
+pub struct Sent {
+    /// Os arquivos que o commit de agora não tem.
+    pub added: Vec<String>,
+    /// O `disk_digest` da origem, que a cópia precisa repetir.
+    pub disk: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BranchChange {
     /// HEAD solto ou branch que já estava no commit.
@@ -79,7 +88,7 @@ pub struct GitError {
 pub const IN_PROGRESS: &str = "machine_move_git_in_progress";
 pub const SUBMODULE: &str = "machine_move_git_submodule";
 pub const LFS: &str = "machine_move_git_lfs";
-pub const FILTER: &str = "machine_move_git_filter";
+pub const ALTERED: &str = "machine_move_git_altered";
 pub const SPARSE: &str = "machine_move_git_sparse";
 pub const NO_ORIGIN: &str = "machine_move_git_no_origin";
 pub const EMPTY: &str = "machine_move_git_empty";
@@ -239,17 +248,16 @@ pub fn ignored(root: &Path, path: &Path) -> Result<bool> {
     }
 }
 
-/// A recusa de filtro com o índice de agora, para não montar nada à toa.
-pub fn check_filters(root: &Path) -> Result<()> { refuse_filters(&mut git(root)) }
-
-/// Recusa arquivo com `filter`: o programa é da configuração de cada máquina, troca o conteúdo no disco, e o git não vê a
-/// diferença. `git`: com o índice a olhar.
-pub(crate) fn refuse_filters(git: &mut Command) -> Result<()> {
-    let found = ok(git.args(["ls-files", "--cached", "-z", "--", ":/", ":(top,exclude,attr:!filter)", ":(top,exclude,attr:-filter)"]))?;
-    match found.split('\0').find(|path| !path.is_empty()) {
-        Some(path) => Err(fail(FILTER, format!("{path} passa por um filtro do git, que pode ser outro em cada máquina"))),
-        None => Ok(()),
-    }
+/// O resumo dos bytes de cada arquivo no disco. O git compara o conteúdo já convertido: filtro, quebra de linha e arquivo que
+/// ele foi mandado não olhar passariam iguais. `git`: com o índice que diz quais arquivos.
+pub(crate) fn disk_digest(git: &dyn Fn() -> Command) -> Result<String> {
+    let staged = ok(git().args(["ls-files", "-s", "-z"]))?;
+    let files: String = staged.split('\0').filter_map(|entry| entry.split_once('\t')).filter(|(meta, _)| meta.starts_with("100"))
+        .map(|(_, path)| format!("{path}\n")).collect();
+    let hashes = process::run_program_with_input(git().args(["hash-object", "--no-filters", "--stdin-paths"]), files.as_bytes(), TIMEOUT)
+        .map_err(|e| fail(FAILED, e.detail.as_str().unwrap_or("git falhou").to_owned()))?;
+    if hashes.code != 0 { return Err(fail(FAILED, hangar_workspace::git::scrub(&hashes.reason("git hash-object falhou")))); }
+    Ok(hangar_core::ids::sha256_hex((files + &hashes.stdout).as_bytes()))
 }
 
 /// O `origin` sem usuário e senha: é o que vai na oferta, no manifesto e nos registros.
@@ -317,8 +325,8 @@ pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64
 }
 
 /// O pacote para uma cópia que já existe lá: parte dos commits que ela tem (`have`), e não do que o origin publicou.
-/// Sem nenhum deles aqui, não há de onde partir. Devolve também os arquivos que o pacote leva e o commit de agora não tem.
-pub fn export_from(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String], have: &[String]) -> Result<(Export, Vec<String>)> {
+/// Sem nenhum deles aqui, não há de onde partir.
+pub fn export_from(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, leave: &[String], have: &[String]) -> Result<(Export, Sent)> {
     check(git_cwd)?;
     let asked: String = have.iter().filter(|sha| is_hex(sha)).map(|sha| format!("{sha}^{{commit}}\n")).collect();
     let found = process::run_program_with_input(git(git_cwd).args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]), asked.as_bytes(), TIMEOUT)
@@ -328,8 +336,11 @@ pub fn export_from(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, lea
         return Err(fail(BASE_MISSING, "a outra máquina não tem nenhum commit deste repositório em comum com esta"));
     }
     export_with(git_cwd, id, out_dir, max_bytes, leave, &here, false, |job, export| {
-        refuse_filters(job.git().env("GIT_INDEX_FILE", &job.temp_index))?;
-        job.added(&export.manifest)
+        let git = || { let mut git = job.git(); git.env("GIT_INDEX_FILE", &job.temp_index); git };
+        let disk = disk_digest(&git)?;
+        // Salvo depois do retrato, ele não bateria com o resumo, e a cópia regravaria tudo à toa.
+        if run(git().args(["diff-files", "--quiet"]))?.code != 0 { return Err(fail(FAILED, "um arquivo mudou enquanto o pacote era montado")); }
+        Ok(Sent { added: job.added(&export.manifest)?, disk })
     })
 }
 

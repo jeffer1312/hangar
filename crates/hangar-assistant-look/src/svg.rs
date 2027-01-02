@@ -62,7 +62,7 @@ pub fn draw_svg(svg: &str) -> Result<Vec<u8>, SvgError> {
         return Ok(png);
     }
     let image = image::load_from_memory(&png).map_err(|_| SvgError::Unpainted)?;
-    picture::shrink(image, Orientation::NoTransforms, MAX_IMAGE_BYTES).map(|picture| picture.bytes).map_err(|_| SvgError::Unpainted)
+    picture::shrink(image, Orientation::NoTransforms, MAX_IMAGE_SIDE, MAX_IMAGE_BYTES).map(|picture| picture.bytes).map_err(|_| SvgError::Unpainted)
 }
 
 fn check(document: &Document<'_>) -> Result<(), SvgError> {

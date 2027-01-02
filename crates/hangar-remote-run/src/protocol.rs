@@ -105,6 +105,8 @@ impl Chunk {
 pub struct Package {
     pub manifest: GitManifest,
     pub sha256: String,
+    /// O resumo dos arquivos no disco da origem, sem as conversões do git.
+    pub disk: String,
 }
 
 impl Package {
