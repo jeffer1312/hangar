@@ -139,6 +139,49 @@ impl Run {
     pub fn sent(&self) -> io::Result<Option<Sent>> { self.arrival("files.json") }
 }
 
+/// O que esta máquina está rodando para as outras e quando terminou o último, em segundos.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Activity {
+    pub running: Vec<Running>,
+    pub last_at: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Running {
+    pub id: String,
+    pub command: String,
+    pub from: String,
+    pub started_at: f64,
+}
+
+/// Pedido que ninguém assumiu neste tempo não está rodando: o supervisor não abriu.
+const NOT_TAKEN: Duration = Duration::from_secs(60);
+
+/// O trabalho que não se lê fica de fora: ele pode estar saindo do disco agora.
+pub fn activity(home: &Path, now: SystemTime) -> io::Result<Activity> {
+    let written = |run: &Run, name: &str| fs::metadata(run.dir.join(name)).and_then(|meta| meta.modified()).ok();
+    let secs = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+    let (mut seen, mut last) = (Activity::default(), None);
+    let entries = match fs::read_dir(runs_dir(home)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(seen),
+        entries => entries?,
+    };
+    for entry in entries {
+        let run = Run::at(entry?.path());
+        let (Ok(order), Ok(status), Some(started)) = (run.order(), run.status(), written(&run, "order.json")) else { continue };
+        if status.state.finished() {
+            last = last.max(written(&run, "status.json"));
+        } else if run.started() || now.duration_since(started).is_ok_and(|age| age < NOT_TAKEN) {
+            let RunRequest { id, argv, from, .. } = order.request;
+            seen.running.push(Running { id, command: crate::eligible::label(&argv), from, started_at: secs(started) });
+        }
+    }
+    seen.running.sort_by(|a, b| a.started_at.total_cmp(&b.started_at));
+    // Numa máquina parada ninguém limpa os trabalhos velhos.
+    seen.last_at = last.filter(|at| now.duration_since(*at).is_ok_and(|age| age < KEEP)).map(secs);
+    Ok(seen)
+}
+
 /// O supervisor do trabalho vive. Na dúvida, sim: a reserva dele continua contando.
 #[cfg(target_os = "linux")]
 pub(crate) fn alive(home: &Path, id: &str) -> bool {
@@ -182,6 +225,28 @@ mod tests {
         assert!(matches!(run.status().unwrap().state, RunState::Failed { reason: FailReason::LostContact, .. }));
         run.set_status(&Status { state: RunState::Exited { code: 0 }, ..running() }).unwrap();
         assert_eq!(run.status().unwrap().state, RunState::Exited { code: 0 });
+    }
+
+    #[test]
+    fn the_screen_sees_what_runs_and_when_the_last_one_ended() {
+        let home = tempfile::tempdir().unwrap();
+        let asked = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        assert_eq!(activity(home.path(), asked).unwrap(), Activity::default());
+        let run = Run::create(home.path(), &order()).unwrap().unwrap();
+        let date = |name: &str, at| fs::File::options().write(true).open(run.dir().join(name)).unwrap().set_modified(at).unwrap();
+        date("order.json", asked);
+        let seen = activity(home.path(), asked).unwrap();
+        assert_eq!((seen.running[0].command.as_str(), seen.running[0].from.as_str(), seen.running[0].started_at), ("cargo test", "nb", 1_700_000_000.0));
+        // Ninguém assumiu: deixa de contar.
+        assert!(activity(home.path(), asked + NOT_TAKEN).unwrap().running.is_empty());
+        let _alive = run.supervise().unwrap().unwrap();
+        run.set_status(&running()).unwrap();
+        assert_eq!(activity(home.path(), asked + NOT_TAKEN).unwrap().running.len(), 1);
+        run.set_status(&Status { state: RunState::Exited { code: 0 }, ..running() }).unwrap();
+        date("status.json", asked + Duration::from_secs(90));
+        let after = asked + Duration::from_secs(100);
+        assert_eq!(activity(home.path(), after).unwrap(), Activity { running: Vec::new(), last_at: Some(1_700_000_090.0) });
+        assert_eq!(activity(home.path(), after + KEEP).unwrap(), Activity::default());
     }
 
     #[test]

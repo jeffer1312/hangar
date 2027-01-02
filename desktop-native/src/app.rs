@@ -153,6 +153,7 @@ mod chime;
 mod pair_access;
 mod new_look;
 mod placement;
+mod heavy_commands;
 mod auto_hide;
 mod invite;
 mod pair_accept;
@@ -199,6 +200,8 @@ pub(crate) use whatsapp_outbox::{Draft as WhatsAppDraft, TextBlock as WhatsAppTe
     mark_invisibles as whatsapp_mark_invisibles};
 pub(crate) use create::{StageSample, base_button, base_row, line_button, menu_row_marked, mode_menu, mode_row, provider_segment, provider_track, quiet_button, worktree_field_label, worktree_warning};
 pub(crate) use placement::reason_text as placement_reason_text;
+pub(crate) use heavy_commands::{Face as HeavyFace, FaceRun as HeavyFaceRun, HeavyRole, elapsed as heavy_elapsed, headline as heavy_headline, machine_card as heavy_machine_card,
+    machine_head as heavy_machine_head};
 pub(crate) use reviews::{Comment as ReviewComment, Summary as ReviewSummary, Thread as ReviewThread,
     row_view as review_row_view, thread_actions as review_thread_actions, thread_box as review_thread_box, thread_buttons as review_thread_buttons};
 pub(crate) use scheduled::{machine_filter_button as scheduled_machine_filter, machine_label as scheduled_machine_label, row_frame as scheduled_row_frame, row_text as scheduled_row_text};
@@ -1717,6 +1720,7 @@ pub struct Hangar {
     music: music::Music,
     limit_switch: limit_switch::LimitSwitchSettings,
     placement: placement::PlacementSettings,
+    heavy_commands: heavy_commands::HeavyCommands,
     auto_hide: auto_hide::AutoHidePage,
     guests: guests::Guests,
     /// A entrada pela conta do Connect no cartão de conexão: conta, convidado e a liberação deste computador.
@@ -2151,7 +2155,7 @@ impl Hangar {
             desktop_note: None,
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
-            folders_page: project_folders_page::FoldersPage::default(), worktree_settings: worktree_settings::WorktreeSettings::default(), music: Default::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
+            folders_page: project_folders_page::FoldersPage::default(), worktree_settings: worktree_settings::WorktreeSettings::default(), music: Default::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), heavy_commands: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), compact_limit: Default::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), account: Default::default(), connect: connect::Connect::default(), machines: machines::Machines::default(), main_machine: Default::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), own_assistant: Default::default(), mission: Default::default(), memory_map: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,

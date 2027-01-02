@@ -2117,6 +2117,21 @@ daqui. O Muse recusa senha e cookie, e aceita OAuth ou chave; ChatGPT, Claude e 
 - **Para outra máquina ele vai como sessão.** Um Hangar anterior não lê a origem nova, e a sessão pede a mesma aprovação.
 - **Sem prova:** a conexão real com cada app. Só o endereço no ar mostra se algum deles exige mais do que o padrão pede.
 
+## A tela dos comandos pesados (02/01/2027)
+
+O dono aprovou uma tela única com todas as máquinas, no lugar de uma escolha dentro da página de cada uma.
+
+- **Cada máquina responde por si, em `GET /api/remote-runs/config`.** O aplicativo já fala com todas pelo token do dono. Passar por uma delas
+  esconderia as outras quando ela estivesse desligada.
+- **O que roda sai da pasta dos trabalhos, e não da memória do servidor.** O comando sobrevive ao reinício do servidor, e a tela também
+  precisa vê-lo depois. Pedido que ninguém assumiu em 60 s não conta: o supervisor não abriu.
+- **A hora do último vale por 2 dias, e a tela só a mostra no mesmo dia.** Depois disso, "Livre".
+- **CPU medida entre duas leituras.** A carga média do balanceamento continuaria alta minutos depois do comando e passa de 100%.
+- **`now` na resposta.** O tempo corre no relógio do aparelho, e relógio diferente entre as máquinas começaria a contagem em 0:40.
+- **Só a liberação já dada fica guardada, por 60 s.** Cada conferência abre um `sudo`; guardar o "não" esconderia quem acabou de liberar.
+- **Erro da máquina não é máquina desligada.** Com 401 ou 500 a tela diz que ela respondeu com erro. Uma leitura perdida não tira o cartão do
+  lugar: compilando, a máquina pode demorar mais que o prazo.
+
 ## Código por lista de arquivos no comando em outra máquina (02/01/2027)
 
 O pacote do git recusa submódulo e precisa de um commit em comum. O projeto com submódulo, sem `origin`, ou que a outra máquina não tem ficava sempre em casa.

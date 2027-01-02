@@ -8,7 +8,7 @@ const GROUPS: &[(&str, &[Page])] = &[
     AGENTS,
     ("settings_group_accounts", &[Page::Accounts, Page::LimitSwitch, Page::ApiKeys, Page::Vault]),
     ("settings_group_integrations", &[Page::Integrations, Page::OutsideApps, Page::WhatsApp, Page::Webhooks, Page::Plugins, Page::ResourceCatalog]),
-    ("settings_group_machines", &[Page::Servers, Page::Connect, Page::Devices, Page::Guests, Page::Company]),
+    ("settings_group_machines", &[Page::Servers, Page::HeavyCommands, Page::Connect, Page::Devices, Page::Guests, Page::Company]),
     ("settings_group_system", &[Page::Status, Page::Diary, Page::Updates, Page::Beta, Page::Advanced, Page::Manual]),
 ];
 
@@ -61,6 +61,7 @@ pub(super) fn nav_anchor(page: Page) -> Option<&'static str> {
         Page::ResourceCatalog => anchors::RESOURCE_CATALOG,
         Page::LimitSwitch => anchors::LIMIT_SWITCH,
         Page::ApiKeys => anchors::API_KEYS,
+        Page::HeavyCommands => anchors::HEAVY_COMMANDS,
         Page::Company => anchors::COMPANY,
         Page::Webhooks => anchors::WEBHOOKS,
         Page::OutsideApps => anchors::OUTSIDE_APPS,

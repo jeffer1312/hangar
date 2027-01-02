@@ -593,7 +593,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/sessions/{}/pages/{}/keep", "sessions.pages.keep"),
     ("/api/preview", "preview"), ("/api/providers", "providers"),
     ("/api/push/expo/subscribe", "push.expo.subscribe"), ("/api/push/quiet-hours", "push.quiet_hours"),
-    ("/api/push/settings", "push.settings"), ("/api/reviews", "reviews"), ("/api/reviews/action", "reviews.action"),
+    ("/api/push/settings", "push.settings"), ("/api/remote-runs/config", "remote_runs.config"), ("/api/reviews", "reviews"), ("/api/reviews/action", "reviews.action"),
     ("/api/reviews/detail", "reviews.detail"), ("/api/scheduled-tasks", "scheduled_tasks"),
     ("/api/search/context", "search.context"), ("/api/session-auto-hide", "session_auto_hide"),
     ("/api/session-defaults", "session_defaults"), ("/api/session-options", "session_options"),
