@@ -249,7 +249,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   da que o shell acima recebeu) que não viaja e que o projeto lê o mantém aqui, como a configuração
   do cargo que muda o resultado e não vai com o código (de fora do checkout ou ignorada pelo git): o teste que depende dela passaria lá
   sem testar. A executora recusa a dela pelo mesmo critério. Lá, até duas cópias por projeto, e a memória se reserva pelo uso medido (`turn.rs`): comando sem medida,
-  em cópia nova ou de script antigo é grande e espera a vez única. O código vai no pacote do git; com submódulo, sem `origin` ou sem o repositório lá, vai por lista
+  em cópia onde ele nunca compilou inteiro ou de script antigo é grande e espera a vez única. O código vai no pacote do git; com submódulo, sem `origin` ou sem o repositório lá, vai por lista
   de arquivos (`manifest.rs`, `mirror.rs`), numa cópia à parte e sem `.git`: o projeto que pode ler o próprio repositório (`reads_git`) fica aqui. Lá, a lista é
   conferida como coisa de fora, anotada antes de gravar, e tudo se compara com o disco antes de rodar. [Decisão](#comando-em-outra-máquina-01012027) ·
   [Duas cópias e fila](#duas-cópias-e-fila-por-memória-no-comando-em-outra-máquina-02012027) ·
@@ -2173,6 +2173,8 @@ forte livre, a viagem perde. Por isso a escolha é uma conta, feita na origem co
 - **Sem amostra na máquina, vale a mediana das outras, e casa livre continua em casa.** Uma máquina mais rápida só mostra isso depois da primeira ida, com
   casa ocupada ou com `--machine`.
 - **Cópia fria e quente não se misturam enquanto houver amostra da mesma.** Senão a primeira ida, que compila tudo, condenaria a máquina por duas semanas.
+  Fria é por comando: numa cópia em que só um `check` tinha rodado, o primeiro `test` levou 411 s e contou como quente. A mediana subiu de 84 para 247 s, e a
+  rodada seguinte ficou em casa, onde levou 363 s. O envio só depende de a cópia ser nova, e por isso ela é anotada à parte. Teste vermelho também aquece: ele compilou tudo.
 - **Comando com mediana abaixo de 10 s não pergunta a ninguém.** A máquina desligada custa o prazo inteiro da pergunta, 3 s.
 - **A oferta lê as travas em `/proc/locks`.** Pegar uma só para olhar faria outro comando achar a cópia ocupada e criar a segunda. Compara também o dispositivo, pela
   montagem: os tmpfs repetem números de inode baixos, e no btrfs o `stat` diz outro. Só a trava da fila (`decide.lock`) ela segura, por instantes.
@@ -2207,7 +2209,7 @@ Com uma cópia e a vez única, dois comandos do mesmo projeto esperavam um pelo 
   `--lib`, `--test` e as features, mas não o filtro do teste, e um vermelho só entra quando pediu mais que as outras rodadas: o que para cedo faria o comando
   parecer leve.
 - **Reserva-se o maior uso de 7 dias, e a cópia nova não tem medida.** Cinco `check` quentes de 1 GB esconderiam a compilação do zero, que passa de 10 GB. A
-  cópia conta como nova até um comando terminar bem nela.
+  cópia conta como nova para cada comando, até ele compilar inteiro nela.
 - **A reserva conta o que o outro ainda pode pedir.** Logo depois de abrir, um comando de 10 GB ainda usa quase nada, e a memória livre enganaria o próximo. A decisão é uma
   por vez, e a reserva vale enquanto o supervisor viver. Build local na vez e comando sem medida contam 12 GB; a vez na mão de um script
   antigo da fila não é build local, e não conta de novo.
