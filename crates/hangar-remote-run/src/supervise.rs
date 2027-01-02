@@ -10,11 +10,13 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use hangar_machine_move::git::{ALTERED, GitError};
-use hangar_machine_move::git_copy;
+use hangar_machine_move::{archive, git_copy};
 
 use crate::copies::{self, Copy, DISK_TO_GO_ON, DISK_TO_START, Room};
 use crate::eligible::{self, Stay, Tool};
 use crate::history::{command_key, filtered};
+use crate::manifest;
+use crate::mirror::Mirror;
 use crate::output::{Channel, Log};
 use crate::packages::{self, Want};
 use crate::paths::replace_root;
@@ -97,8 +99,11 @@ pub fn supervise(home: &Path, run: &Run) -> io::Result<()> {
         Ok(code) => RunState::Exited { code },
         Err(Stop(reason, detail)) => RunState::Failed { reason, detail },
     };
+    // O fim antes da limpeza: a parte que chegasse entre os dois ficaria no disco.
+    let ended = work.enter(end);
     let _ = fs::remove_file(run.bundle());
-    work.enter(end)?;
+    for folder in [run.parts(), run.arrived()] { let _ = hangar_core::fs::remove_tree(&folder); }
+    ended?;
     // Depois do resultado: medir e apagar um `target` demora, e a origem não espera por isso.
     if let Some(Err(error)) = work.used.as_deref().map(copies::note_size) { eprintln!("o tamanho da cópia não foi anotado: {error}"); }
     copies::sweep(home, SystemTime::now());
@@ -180,12 +185,16 @@ impl Work<'_> {
         let request = self.order.request.clone();
         let tool = eligible::portable(&request.argv).map_err(|stay| Stop(FailReason::Prepare, stay.to_string()))?;
         let home = self.home;
-        let copy = self.turn_for(|| copies::take(home, &request, || hangar_status::host::free_bytes(home)))?;
+        let by_files = self.order.source.is_none();
+        let copy = self.turn_for(|| copies::take(home, &request, by_files, || hangar_status::host::free_bytes(home)))?;
         self.enter(RunState::Preparing)?;
         self.used = Some(copy.folder.clone());
         if let Some(last) = copy.begin(&command_unit(&request.id), &request)? { systemctl(&["stop", &last]); }
         self.make_room(&copy)?;
-        self.fill(&copy)?;
+        match self.order.source.clone() {
+            Some(source) => self.fill(&copy, &source)?,
+            None => self.fill_by_files(&copy)?,
+        }
         if let Some(measured) = &mut self.status.measured { measured.cold = copy.cold(); }
 
         let folder = fs::canonicalize(&copy.folder)?;
@@ -211,6 +220,8 @@ impl Work<'_> {
             // Na raiz da cópia, e não na pasta padrão do projeto: nela o `cargo-pinned` desliga o cache dele.
             for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] { sharing.env.push((name, folder.join("target").into())); }
         }
+        // Sem o `.git` da cópia, o git subiria até um repositório desta máquina que não é o do projeto.
+        if let Some(above) = folder.parent().filter(|_| by_files) { sharing.env.push(("GIT_CEILING_DIRECTORIES", above.into())); }
         self.turn_for(|| sharing.place.enter(crate::uptime()))?;
         self.enter(RunState::Running)?;
         let code = self.attempts(&copy, &request, tool, &cwd, &path, &sharing)?;
@@ -266,13 +277,36 @@ impl Work<'_> {
         self.wait_for(|| Ok((sync.try_wait()?.is_some() || since.elapsed() > SYNC_LIMIT).then_some(())))
     }
 
-    /// Deixa a cópia igual ao checkout da origem.
-    fn fill(&mut self, copy: &Copy) -> Result<(), Stop> {
-        let (source, folder) = (self.order.source.clone(), copy.folder.as_path());
-        if !folder.join(".git").exists() || git_copy::refresh(&source, folder).is_err() {
+    /// Deixa a cópia igual à lista de arquivos da origem.
+    fn fill_by_files(&mut self, copy: &Copy) -> Result<(), Stop> {
+        if !copy.folder.exists() { copy.set_cold()?; }
+        self.enter(RunState::AwaitingList)?;
+        let files = self.wait_for(|| self.run.list())?;
+        self.enter(RunState::Preparing)?;
+        manifest::check(&files).map_err(|why| Stop(FailReason::Prepare, why))?;
+        // O que falha no disco da cópia é defeito dela, e a próxima vez cria outra.
+        let broken = |error: io::Error| match copy.discard() { Ok(()) => Stop::from(error), Err(error) => Stop::from(error) };
+        let mirror = Mirror::begin(copy, &files, SystemTime::now()).map_err(broken)?;
+        let arrived = self.run.arrived();
+        if !mirror.missing.is_empty() {
+            self.enter(RunState::AwaitingFiles { missing: mirror.missing.clone() })?;
+            let sent = self.wait_for(|| self.run.sent())?;
+            self.enter(RunState::Preparing)?;
+            let transfer = |why: String| Stop(FailReason::Transfer, why);
+            archive::unpack_parts(&self.run.parts(), sent.parts, &sent.sha256, &arrived).map_err(|error| transfer(error.to_string()))?;
+            mirror.arrived(&arrived).map_err(transfer)?;
+        }
+        mirror.finish(&arrived, SystemTime::now()).map_err(broken)
+    }
+
+    /// Deixa a cópia igual ao checkout da origem, pelo pacote do git.
+    fn fill(&mut self, copy: &Copy, source: &Path) -> Result<(), Stop> {
+        let folder = copy.folder.as_path();
+        copy.set_source(source)?;
+        if !folder.join(".git").exists() || git_copy::refresh(source, folder).is_err() {
             if folder.exists() { hangar_core::fs::remove_tree(folder)?; }
             copy.set_cold()?;
-            git_copy::create(&source, folder).map_err(git_stop(FailReason::Prepare))?;
+            git_copy::create(source, folder).map_err(git_stop(FailReason::Prepare))?;
         }
         let have = git_copy::tips(folder).map_err(git_stop(FailReason::Prepare))?;
         self.enter(RunState::AwaitingPackage { have })?;
@@ -479,6 +513,58 @@ fn environment(here: impl Iterator<Item = (String, String)>, carried: &[(String,
 mod tests {
     use super::*;
 
+    /// O código de `checkout` por lista de arquivos até a cópia, e o que viajou. O teste faz o papel da origem.
+    fn sent_by_files(home: &Path, checkout: &Path, id: char) -> Vec<String> {
+        let request = RunRequest {
+            id: id.to_string().repeat(32), from: "nb".into(), origin: String::new(), checkout: "/h/b".into(), argv: vec!["cargo".into(), "check".into()],
+            cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None, project: Some("/h/b".into()),
+        };
+        let files = manifest::snapshot(checkout, &mut manifest::Seen::default(), SystemTime::UNIX_EPOCH, |_| false).unwrap().files;
+        let order = Order { request: request.clone(), source: None };
+        let run = Run::create(home, &order).unwrap().unwrap();
+        let _alive = run.supervise().unwrap().unwrap();
+        let copy = copies::take(home, &request, true, || Some(u64::MAX)).unwrap().unwrap();
+        let status = Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None };
+        let mut work = Work { home, run: &run, order, status, used: None, waited: Duration::ZERO };
+        let sent = thread::scope(|scope| {
+            let filling = scope.spawn(|| work.fill_by_files(&copy).map_err(|Stop(_, why)| why));
+            let list = run.dir().join("list.part");
+            fs::write(&list, serde_json::to_vec(&files).unwrap()).unwrap();
+            run.receive_list(&list).unwrap();
+            let missing = loop {
+                if let RunState::AwaitingFiles { missing } = run.status().unwrap().state { break missing; }
+                if filling.is_finished() { break Vec::new(); }
+                thread::yield_now();
+            };
+            let wanted = manifest::at(&files, &missing);
+            if !wanted.is_empty() {
+                let named: Vec<(String, PathBuf)> = wanted.iter().map(|(at, path, _)| (at.to_string(), checkout.join(path))).collect();
+                let entries: Vec<(&str, &Path)> = named.iter().map(|(name, path)| (name.as_str(), path.as_path())).collect();
+                fs::create_dir_all(run.parts()).unwrap();
+                let packed = archive::pack_compressed(&archive::part_path(&run.parts(), 0), &entries).unwrap();
+                run.receive_files(&crate::protocol::Sent { sha256: packed.sha256, bytes: packed.bytes, parts: 1 }).unwrap();
+            }
+            filling.join().unwrap().unwrap();
+            wanted.iter().map(|(_, path, _)| (*path).to_owned()).collect()
+        });
+        for path in files.keys() { assert_eq!(fs::read(copy.folder.join(path)).unwrap(), fs::read(checkout.join(path)).unwrap(), "{path}"); }
+        sent
+    }
+
+    #[test]
+    fn listed_code_reaches_the_copy_and_only_what_changed_travels_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, checkout) = (dir.path().join("home"), dir.path().join("work"));
+        fs::create_dir_all(checkout.join("src")).unwrap();
+        let out = Command::new("git").arg("-C").arg(&checkout).args(["init", "-q"]).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        assert!(out.status.success());
+        for (path, text) in [("Cargo.toml", "[package]"), ("src/lib.rs", "um")] { fs::write(checkout.join(path), text).unwrap(); }
+        assert_eq!(sent_by_files(&home, &checkout, 'a'), ["Cargo.toml", "src/lib.rs"]);
+        assert!(sent_by_files(&home, &checkout, 'b').is_empty());
+        fs::write(checkout.join("src/lib.rs"), "dois").unwrap();
+        assert_eq!(sent_by_files(&home, &checkout, 'c'), ["src/lib.rs"]);
+    }
+
     #[test]
     fn the_command_sees_the_origin_settings_and_never_the_server_secrets() {
         let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
@@ -511,9 +597,9 @@ mod tests {
         let home = home.path();
         let request = RunRequest {
             id: "a".repeat(32), from: "nb".into(), origin: "https://example.com/a/b".into(), checkout: "/h/b".into(),
-            argv: vec!["scripts/cargo-pinned".into(), "check".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None,
+            argv: vec!["scripts/cargo-pinned".into(), "check".into()], cwd_rel: String::new(), env: Vec::new(), toolchain: String::new(), max_wait_secs: None, channel: None, project: None,
         };
-        let order = Order { request: request.clone(), source: "/h/b".into() };
+        let order = Order { request: request.clone(), source: Some("/h/b".into()) };
         let run = Run::create(home, &order).unwrap().unwrap();
         let mut work = Work { home, run: &run, order, status: Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None }, used: None, waited: Duration::ZERO };
         assert_eq!(work.patience(), WAIT_LIMIT);
