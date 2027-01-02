@@ -21,7 +21,7 @@ pub fn offer(home: &Path, request: &RunRequest, next: &Next, now: SystemTime) ->
     let version = eligible::cargo_version(toolchain(request).as_deref(), above, &eligible::cargo_path(home), false);
     if version.ok().as_deref() != Some(&*request.toolchain) { return Ok(Offer::refusing(Refused::Toolchain)); }
     if eligible::outside_config(&eligible::cargo_home(home), &copy, &copy, |_| false).is_some() { return Ok(Offer::refusing(Refused::Settings)); }
-    if on_battery(Path::new("/sys/class/power_supply")) { return Ok(Offer::refusing(Refused::Battery)); }
+    if on_battery(Path::new("/sys/class/power_supply"))? { return Ok(Offer::refusing(Refused::Battery)); }
 
     let need = if next.warm { turn::needed(home, &command_key(request, tool), now)? } else { None };
     let slot = turn::vacancy(home, &turn::machine_lock(), need, crate::uptime())?;
@@ -36,10 +36,17 @@ fn toolchain(request: &RunRequest) -> Option<String> {
 }
 
 /// A de um mouse ou teclado sem fio (`scope` igual a `Device`) não conta.
-fn on_battery(supplies: &Path) -> bool {
-    let is = |supply: &Path, name: &str, value: &str| fs::read_to_string(supply.join(name)).is_ok_and(|text| text.trim() == value);
-    fs::read_dir(supplies).into_iter().flatten().flatten().map(|entry| entry.path())
-        .any(|supply| is(&supply, "type", "Battery") && is(&supply, "status", "Discharging") && !is(&supply, "scope", "Device"))
+fn on_battery(supplies: &Path) -> io::Result<bool> {
+    fn there<T>(read: io::Result<T>) -> io::Result<Option<T>> {
+        match read { Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None), read => read.map(Some) }
+    }
+    let is = |supply: &Path, name: &str, value: &str| Ok::<_, io::Error>(there(fs::read_to_string(supply.join(name)))?.is_some_and(|text| text.trim() == value));
+    for entry in there(fs::read_dir(supplies))?.into_iter().flatten() {
+        let supply = entry?.path();
+        // O estado por último: o de um aparelho sem fio que dorme dá erro.
+        if is(&supply, "type", "Battery")? && !is(&supply, "scope", "Device")? && is(&supply, "status", "Discharging")? { return Ok(true); }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -53,13 +60,15 @@ mod tests {
             fs::create_dir_all(dir.path().join(name)).unwrap();
             for (field, value) in fields { fs::write(dir.path().join(name).join(field), format!("{value}\n")).unwrap(); }
         };
-        assert!(!on_battery(&dir.path().join("missing")));
+        assert!(!on_battery(&dir.path().join("missing")).unwrap());
         supply("AC", &[("type", "Mains"), ("online", "1")]);
         supply("mouse", &[("type", "Battery"), ("status", "Discharging"), ("scope", "Device")]);
         supply("BAT0", &[("type", "Battery"), ("status", "Charging")]);
-        assert!(!on_battery(dir.path()));
+        assert!(!on_battery(dir.path()).unwrap());
         supply("BAT0", &[("status", "Discharging")]);
-        assert!(on_battery(dir.path()));
+        assert!(on_battery(dir.path()).unwrap());
+        fs::write(dir.path().join("BAT0/status"), [0xff]).unwrap();
+        assert!(on_battery(dir.path()).is_err(), "sem saber, não se oferece");
     }
 
     fn request() -> RunRequest {

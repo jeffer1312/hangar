@@ -10,7 +10,13 @@ const CARGO_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-arti
 
 /// Um cargo usa esta pasta `target`, e outro esperaria por ele.
 pub fn compiling(target: &Path) -> io::Result<bool> {
-    for profile in fs::read_dir(target).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.is_dir()) {
+    let entries = match fs::read_dir(target) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        entries => entries?,
+    };
+    for entry in entries {
+        let profile = entry?.path();
+        if !profile.is_dir() { continue; }
         for name in CARGO_LOCKS { if file_locks::held(&profile.join(name))? { return Ok(true); } }
     }
     Ok(false)
