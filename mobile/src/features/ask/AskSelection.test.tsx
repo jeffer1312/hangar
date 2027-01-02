@@ -17,6 +17,7 @@ vi.mock('react-native-unistyles', async original => {
     return { ...context, theme: { ...context.theme, palette: native.palette } };
   } };
 });
+vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAwareScrollView: (await import('react-native')).ScrollView }));
 vi.mock('react-native', async (original) => {
   const actual = await original<typeof import('react-native')>();
   return { ...actual, Text: (props: TextProps) => {

@@ -379,6 +379,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Alvo de toque mínimo 44×44 pt; visual menor ganha `hitSlop`.
   - Voltar e setas são `Icon` (`ChevronLeft`…), nunca caractere (‹ ▸).
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
+    Em página ou rota de folha, campo que nasce focado no fim da rolagem usa o `KeyboardAwareScrollView` no lugar dele: o outro só
+    encolhe a tela. O que fica fora da rolagem deixa de subir com o teclado.
+    [Motivo](#resposta-escondida-pelo-teclado-02012027).
   - Lista ou formulário com campo de texto na tela leva `keyboardDismissMode="on-drag"` junto do `keyboardShouldPersistTaps="handled"`, menos
     a rolagem de dentro do próprio campo, as faixas coladas nele e o terminal. Coberta por outra tela, a lista de sessões solta o foco da busca.
     [Motivo](#teclado-do-celular-fecha-ao-arrastar-26122026).
@@ -3459,6 +3462,13 @@ Decisão:
 - **Solução.** `mobile/src/ui/OverlayPanel.tsx` sobre a tela de baixo, com alça, voltar e toque fora. Primeiro só na pergunta e na
   Atividade; depois em todas as rotas de folha, que tinham a mesma causa. O painel solta o teclado antes de montar o conteúdo, como a
   folha nativa fazia. O texto da pergunta tem três tamanhos, pelo comprimento (`questionSize`); o menor empata com o nome das opções.
+
+## Resposta escondida pelo teclado (02/01/2027)
+
+- **Caso.** Numa pergunta longa, "Digitar resposta" abria o teclado, e o campo ficava embaixo dele: a pessoa digitava sem ver.
+- **Causa.** O `KeyboardAvoidingView` só encolhe a folha. O campo está no fim da rolagem, e nada rolava até ele. Visto no emulador, Android 16.
+- **Solução.** `KeyboardAwareScrollView` no `AskStepper`, com folga para o Confirmar. O campo cresce em linhas, sem aceitar quebra: o
+  servidor recusa resposta de terminal que a traga (`terminal_input.rs`).
 
 ## Folha rolável sem rolagem dentro (01/01/2027)
 
