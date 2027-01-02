@@ -16,6 +16,8 @@
 # um por vez, com a mesma prioridade baixa e prazo de HANGAR_TEST_TIMEOUT cada (padrão 20m, 0 = sem
 # prazo): um teste preso não para a fila da máquina. Os doctests rodam dentro da trava, e todos os testes
 # também quando o target é dividido sem o wrapper das worktrees (o executável teria o mesmo nome em todas).
+# Quem já abriu um escopo de memória para este script passa HANGAR_BUILD_SCOPED=1: outro escopo esconderia dele o uso do
+# build. Se também deu uma trava só dele em HANGAR_BUILD_LOCK, diz em HANGAR_BUILD_SERVER_LOCK a da máquina para os maiores crates.
 # Em sessão de agente, o check do hangar-server roda uma vez por entrega e sem os testes: repete se falhou ou
 # depois do push. HANGAR_CHECK_AUTORIZADO=<motivo> libera, só com pedido do dono.
 set -euo pipefail
@@ -276,7 +278,9 @@ marca="$(mktemp -u)"
 plano="$(mktemp -d)"
 trap 'rm -rf "$metadata" "$artifacts" "$marca" "$plano" ${solta:+"$solta"}' EXIT
 # A sonda leva os mesmos parâmetros e tem prazo: um systemd do usuário travado não pode segurar a trava.
-if [[ -n "$livre" ]] && timeout 5 "${escopo[@]}" true >/dev/null 2>&1; then
+if [[ "${HANGAR_BUILD_SCOPED:-}" == 1 ]]; then
+    echo "cargo-pinned: -j $jobs, no escopo de memória de quem chamou" >&2
+elif [[ -n "$livre" ]] && timeout 5 "${escopo[@]}" true >/dev/null 2>&1; then
     teto=("${escopo[@]}" -- bash -c 'touch "$0" && exec "$@"' "$marca")
     echo "cargo-pinned: -j $jobs, teto $((alto / gib)) GB de memória ($((livre / gib)) GB livres)" >&2
 else

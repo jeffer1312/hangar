@@ -312,6 +312,40 @@ class CargoPinnedTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn(f"cargo-pinned: -j {jobs},", result.stderr)
 
+    def test_a_build_already_in_a_scope_opens_no_other(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _, _, environment = self._checkout(Path(tmp))
+            log = Path(tmp) / "scopes"
+            runner = Path(tmp) / "tools" / "systemd-run"
+            runner.write_text('#!/usr/bin/env bash\necho "$*" >> "$FAKE_SCOPES"\n'
+                              'while (( $# )); do case "$1" in --) shift; break ;; -p) shift 2 ;; -*) shift ;; *) break ;; esac; done\nexec "$@"\n')
+            runner.chmod(0o755)
+            meminfo = Path(tmp) / "meminfo"
+            meminfo.write_text(f"MemAvailable: {40 * 1024 * 1024} kB\n")
+            environment.update({"FAKE_SCOPES": str(log), "HANGAR_MEMINFO": str(meminfo)})
+            for extra, opens in (({"HANGAR_BUILD_SCOPED": "1"}, False), ({}, True), ({"HANGAR_BUILD_SCOPED": ""}, True)):
+                with self.subTest(extra=extra):
+                    log.unlink(missing_ok=True)
+                    result = self._run(root, {**environment, **extra}, "build", "-p", "hangar-server")
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(log.exists(), opens)
+                    self.assertIn("teto 38 GB" if opens else "escopo de memória de quem chamou", result.stderr)
+
+    def test_the_largest_crates_queue_on_the_lock_the_caller_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rustc = Path(tmp) / "rustc"
+            rustc.write_text('#!/usr/bin/env bash\nfor lock in "$OWN.server" "$MACHINE.server"; do\n'
+                             '    flock -n "$lock" true && echo livre || echo presa\ndone\n')
+            rustc.chmod(0o755)
+            own, machine = (str(Path(tmp) / name) for name in ("own", "machine"))
+            environment = {"PATH": os.defpath, "OWN": own, "MACHINE": machine, "HANGAR_BUILD_LOCK": own}
+            for extra, expected in (({}, ["presa", "livre"]), ({"HANGAR_BUILD_SERVER_LOCK": machine + ".server"}, ["livre", "presa"])):
+                with self.subTest(extra=extra):
+                    result = subprocess.run(
+                        ["bash", str(ROOT / "scripts/cargo-worktree-rustc"), str(rustc), "--crate-name", "hangar_server"],
+                        env={**environment, **extra}, capture_output=True, text=True, timeout=120)
+                    self.assertEqual(result.stdout.split(), expected, result.stderr)
+
     def test_switching_workspace_keeps_units_owned_by_a_worktree(self):
         with tempfile.TemporaryDirectory() as tmp:
             build = Path(tmp) / "build"

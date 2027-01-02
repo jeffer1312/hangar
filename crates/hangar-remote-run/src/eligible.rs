@@ -106,19 +106,37 @@ pub fn outside_package(metadata: &Value, root: &Path) -> Option<Stay> {
 /// A pasta do cargo desta máquina.
 pub fn cargo_home(home: &Path) -> std::path::PathBuf { std::env::var_os("CARGO_HOME").filter(|dir| !dir.is_empty()).map_or_else(|| home.join(".cargo"), Into::into) }
 
+fn config_files(folder: std::path::PathBuf) -> [std::path::PathBuf; 2] { [folder.join("config.toml"), folder.join("config")] }
+
+/// A configuração do cargo de fora de `root`: a da pessoa e as das pastas acima.
+fn configs_outside(cargo_home: &Path, root: &Path) -> impl Iterator<Item = std::path::PathBuf> {
+    std::iter::once(cargo_home.to_owned()).chain(root.ancestors().skip(1).map(|folder| folder.join(".cargo"))).flat_map(config_files)
+}
+
 /// Configuração do cargo que muda o resultado e não vai com o código: a de fora do checkout e a de dentro, da raiz até
 /// `folder`, que o git ignora.
 pub fn outside_config(cargo_home: &Path, root: &Path, folder: &Path, ignored: impl Fn(&Path) -> bool) -> Option<Stay> {
-    let files = |folder: std::path::PathBuf| [folder.join("config.toml"), folder.join("config")];
-    let above = root.ancestors().skip(1).map(|folder| folder.join(".cargo"));
     let inside = folder.ancestors().take_while(|folder| folder.starts_with(root)).map(|folder| folder.join(".cargo"))
-        .flat_map(files).filter(|path| path.exists() && ignored(path));
-    std::iter::once(cargo_home.to_owned()).chain(above).flat_map(files).chain(inside).find(|path| {
+        .flat_map(config_files).filter(|path| path.exists() && ignored(path));
+    configs_outside(cargo_home, root).chain(inside).find(|path| {
         match std::fs::read_to_string(path) {
             Ok(text) => text.parse::<toml::Table>().map_or(true, |config| changes_result(&config)),
             Err(error) => !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
         }
     }).map(|path| Stay::OutsideConfig(path.to_string_lossy().into_owned()))
+}
+
+/// A máquina manda compilar fora da pasta do projeto: o cargo trava aquela pasta, e um comando esperaria todos os outros.
+pub fn shares_build_folder(cargo_home: &Path, root: &Path) -> bool {
+    configs_outside(cargo_home, root).filter_map(|path| std::fs::read_to_string(path).ok()?.parse::<toml::Table>().ok())
+        .filter_map(|config| config.get("build")?.as_table().cloned()).any(|build| build.contains_key("target-dir") || build.contains_key("build-dir"))
+}
+
+/// O `cargo-pinned` da cópia aceita o escopo e a vez de quem o chama. O de um código mais antigo abre outro escopo, onde
+/// o uso de memória não aparece, e solta a fila do `hangar_server` junto com a trava.
+pub fn follows_caller(script: &Path, root: &Path) -> bool {
+    let knows = |path: &Path, name: &str| std::fs::read_to_string(path).is_ok_and(|text| text.contains(name));
+    knows(script, "HANGAR_BUILD_SCOPED") && knows(&root.join("scripts/cargo-worktree-rustc"), "HANGAR_BUILD_SERVER_LOCK")
 }
 
 /// Só o que fala de rede, de tela, de pastas ou de qual programa liga o executável não muda.
@@ -196,6 +214,33 @@ mod tests {
             assert_eq!(found(), stays, "{folder:?}");
             std::fs::remove_dir_all(folder).unwrap();
         }
+    }
+
+    #[test]
+    fn only_a_build_folder_set_by_the_machine_is_replaced() {
+        let home = tempfile::tempdir().unwrap();
+        let (cargo, root) = (home.path().join(".cargo"), home.path().join("work/app"));
+        for folder in [&cargo, &root.join(".cargo")] { std::fs::create_dir_all(folder).unwrap(); }
+        // A que veio com o código já é de cada cópia.
+        std::fs::write(root.join(".cargo/config.toml"), "[build]\ntarget-dir = \"out\"\n").unwrap();
+        for (text, shared) in [("[build]\njobs = 4\n", false), ("[build]\ntarget-dir = \"/t\"\n", true), ("[build]\nbuild-dir = \"/b\"\n", true)] {
+            std::fs::write(cargo.join("config.toml"), text).unwrap();
+            assert_eq!(shares_build_folder(&cargo, &root), shared, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_scripts_of_this_repository_follow_the_caller_and_older_ones_do_not() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(follows_caller(&repo.join(PINNED), &repo));
+        let old = tempfile::tempdir().unwrap();
+        std::fs::create_dir(old.path().join("scripts")).unwrap();
+        let script = old.path().join(PINNED);
+        assert!(!follows_caller(&script, old.path()));
+        // Só metade dos dois scripts ainda é a versão antiga.
+        std::fs::write(&script, "HANGAR_BUILD_SCOPED").unwrap();
+        std::fs::write(old.path().join("scripts/cargo-worktree-rustc"), "HANGAR_BUILD_LOCK").unwrap();
+        assert!(!follows_caller(&script, old.path()));
     }
 
     #[test]

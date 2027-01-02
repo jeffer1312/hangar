@@ -246,7 +246,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   de senha não viaja. Variável posta para o comando (diferente
   da que o shell acima recebeu) que não viaja e que o projeto lê o mantém aqui, como a configuração
   do cargo que muda o resultado e não vai com o código (de fora do checkout ou ignorada pelo git): o teste que depende dela passaria lá
-  sem testar. A executora recusa a dela pelo mesmo critério. [Decisão](#comando-em-outra-máquina-01012027).
+  sem testar. A executora recusa a dela pelo mesmo critério. Lá, até duas cópias por projeto, e a memória se reserva pelo uso medido (`turn.rs`): comando sem medida,
+  em cópia nova ou de script antigo é grande e espera a vez única. [Decisão](#comando-em-outra-máquina-01012027) ·
+  [Duas cópias e fila](#duas-cópias-e-fila-por-memória-no-comando-em-outra-máquina-02012027).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
@@ -2080,6 +2082,32 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
 
+## Duas cópias e fila por memória no comando em outra máquina (02/01/2027)
+
+Com uma cópia e a vez única, dois comandos do mesmo projeto esperavam um pelo outro mesmo com memória sobrando.
+
+- **Duas cópias, e a do mesmo checkout primeiro.** Trocar de checkout regrava arquivos e recompila. A segunda só nasce com 15 GB livres mais o maior
+  tamanho anotado do projeto, e nunca apaga outra para isso: trocaria uma espera por uma compilação inteira.
+- **Falta de disco tira primeiro os pacotes baixados e depois uma cópia por vez, da parada há mais tempo.** Uma cópia chegou a 27 GB, e a regra de apagar tudo
+  abaixo de 15 GB levou a própria cópia quente. Pronta, ela agora segue com 10 GB sem apagar as outras; a nova, sem mais o que apagar, aceita os 15 GB, porque
+  o tamanho anotado é só previsão. O `sync` entre uma e outra é do btrfs, que só mostra o espaço livre depois de gravar, e tem prazo de 30 s.
+- **Pasta de compilação própria quando a máquina define uma comum.** O cargo trava a pasta, e todos os projetos esperavam uns pelos outros. Fica em
+  `<cópia>/target`: em `crates/target` o `cargo-pinned` desliga o cache dele.
+- **Um escopo só.** O `cargo-pinned` abria o dele, e o pico lido no do comando era de 100 MB em vez de 10 GB. Com `HANGAR_BUILD_SCOPED=1` ele não abre; o
+  script da cópia que não conhece a variável vai como comando grande, pelo caminho de antes, e sem medida guardada. O teto do script passa para o escopo do
+  comando: `MemoryHigh` igual ao livre menos o que os outros ainda podem pedir e menos 2 GB, no mínimo 4 GB, e sem limite de swap.
+- **O uso é lido enquanto o comando roda.** Depois do fim o systemd não diz mais nada. Conta `anon`, `shmem` e swap, sem o cache de arquivos. A chave tem
+  `--lib`, `--test` e as features, mas não o filtro do teste, e um vermelho só entra quando pediu mais que as outras rodadas: o que para cedo faria o comando
+  parecer leve.
+- **Reserva-se o maior uso de 7 dias, e a cópia nova não tem medida.** Cinco `check` quentes de 1 GB esconderiam a compilação do zero, que passa de 10 GB. A
+  cópia conta como nova até um comando terminar bem nela.
+- **A reserva conta o que o outro ainda pode pedir.** Logo depois de abrir, um comando de 10 GB ainda usa quase nada, e a memória livre enganaria o próximo. A decisão é uma
+  por vez, e a reserva vale enquanto o supervisor viver. Build local na vez e comando sem medida contam 12 GB; a vez na mão de um script
+  antigo da fila não é build local, e não conta de novo.
+- **Sozinho, o comando passa sem conta.** Senão uma máquina pequena nunca teria a memória para a primeira medida.
+- **Com o `cargo-pinned`, quem segura a vez da máquina é o supervisor.** O script recebe uma trava só dele, e quando ela se solta a vez sai também: por isso a fila
+  sabe se quem compila é daqui ou de fora. A fila do `hangar_server` continua da máquina (`HANGAR_BUILD_SERVER_LOCK`).
+
 ## Comando em outra máquina (01/01/2027)
 
 O dono abre várias tarefas na mesma máquina, e elas esperam umas pelas outras para compilar. Mudar a sessão de máquina não resolve: a
@@ -2087,8 +2115,8 @@ conversa ocupa pouco, quem pesa é o comando. Aqui só o comando viaja.
 
 - **Medição (notebook, 30 dias, comandos de 30 s ou mais esperados na hora).** 34 h de espera: 22,4 h de cargo, 3,5 h de checagem de tipos,
   3,4 h de testes JS, 2,4 h de `dotnet` e 1,1 h de pytest. Por isso a primeira fase é só cargo.
-- **Uma cópia por projeto, com o índice igual aos arquivos.** Worktree nova recompilaria tudo. O git só regrava o que mudou de conteúdo, e o
-  cargo decide pela data do arquivo. O pacote parte dos commits que a cópia tem, e não do que o origin publicou.
+- **Até duas cópias por projeto ([entrada de 02/01](#duas-cópias-e-fila-por-memória-no-comando-em-outra-máquina-02012027)), com o índice igual aos
+  arquivos.** Worktree nova recompilaria tudo. O git só regrava o que mudou de conteúdo, e o cargo decide pela data do arquivo. O pacote parte dos commits que a cópia tem, e não do que o origin publicou.
 - **Cada comando apaga os ignorados da cópia, menos o `target`.** Um arquivo que um teste anterior gerou lá faria passar o que aqui falha.
   Limite aceito: o `build.rs` que grava código ignorado fora do `OUT_DIR` não roda de novo, e o comando sai vermelho lá e se repete aqui.
 - **As duas máquinas comparam o que está no disco, e não o que o git diz.** Filtro (`filter=`), quebra de linha e `$Id$` são convertidos pela
