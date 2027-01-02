@@ -1,7 +1,7 @@
 import { Pressable, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { leaveOutsideNote, removeOutsideNote, type ConnectedApp, type OutsideAppKind, type OutsideNote, type Server } from '@hangar/core';
+import { connectedName, leaveOutsideNote, outsideSessionOpens, removeOutsideNote, type ConnectedApp, type OutsideAppKind, type OutsideNote, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
@@ -18,7 +18,6 @@ import { useIdentities } from '../pair/identities';
 import { openSession } from '../worktrees/worktreeUi';
 import { AppHistory } from './AppHistory';
 import { AppPath, SessionItem } from './AppPath';
-import { connectedName } from './model';
 
 const NO_SERVERS: Server[] = [];
 /** O teto do servidor para um recado. */
@@ -26,8 +25,8 @@ const NOTE_CHARS = 4000;
 const EXAMPLES = [m.outside_apps_example_session, m.outside_apps_example_memory, m.outside_apps_example_agenda];
 
 /** O app escolhido: o caminho do pedido, a sessão mais nova, o que ele fez, o que pedir e os recados. */
-export function AppCard({ server, app, k, rev, live, leaving, onDisconnect }: {
-  server: Server; app: ConnectedApp; k: (field: string) => string; rev: number; live: boolean; leaving: boolean; onDisconnect: () => void;
+export function AppCard({ server, app, k, live, leaving, onDisconnect }: {
+  server: Server; app: ConnectedApp; k: (field: string) => string; live: boolean; leaving: boolean; onDisconnect: () => void;
 }) {
   const c = useSettingsColors();
   const name = connectedName(app);
@@ -35,7 +34,7 @@ export function AppCard({ server, app, k, rev, live, leaving, onDisconnect }: {
   const elsewhere = !!session?.session.includes('::');
   const servers = useServers((s) => s.servers);
   const { identities } = useIdentities(elsewhere ? servers : NO_SERVERS);
-  const target = session && session.state !== 'closed' ? sessionTarget(session.session, server.id, server.id, identities) : null;
+  const target = session && outsideSessionOpens(session) ? sessionTarget(session.session, server.id, server.id, identities) : null;
   return <>
     <SectionCard>
       <View style={styles.body}>
@@ -49,7 +48,7 @@ export function AppCard({ server, app, k, rev, live, leaving, onDisconnect }: {
         </View>
       </View>
     </SectionCard>
-    <AppHistory server={server} app={app.id} name={name} k={k} rev={rev} live={live} />
+    <AppHistory server={server} app={app} name={name} k={k} live={live} />
     <Examples name={name} />
     <Notes server={server} app={app} name={name} k={k} />
   </>;

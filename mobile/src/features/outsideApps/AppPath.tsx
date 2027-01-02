@@ -10,7 +10,6 @@ import { splitSessionRef } from '../assistant/suggestion';
 import { useSettingsColors } from '../config/colors';
 import { DECIDE_HEIGHT, DecideStage, TRIP_MS, type DecideCargo } from '../mainMachine/Stage';
 import { AppLogo } from './AppLogo';
-import { sessionTone } from './model';
 
 const ASK: readonly DecideCargo[] = [{ icon: 'MessageCircle', from: 'app' }];
 const ANSWER: readonly DecideCargo[] = [{ icon: 'Check', from: 'session' }];
@@ -46,8 +45,8 @@ export function AppPath({ kind, name, session, live }: { kind: OutsideAppKind; n
 export function SessionItem({ name, session }: { name: string; session: OutsideSession | undefined }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const tone = sessionTone(session);
-  const color = tone === 'working' ? c.accentText : tone === 'waiting' ? theme.tokens.status.waiting : tone === 'done' ? theme.tokens.status.success : c.muted;
+  const state = session?.state;
+  const color = state === 'working' ? c.accentText : state === 'asking' ? theme.tokens.status.waiting : state === 'done' ? theme.tokens.status.success : c.muted;
   return <View accessible style={[styles.item, { borderColor: c.border, backgroundColor: theme.tokens.fillSubtle }, !session && styles.faded]}>
     <View style={[styles.square, { backgroundColor: c.accentDim }]}><Icon name="Terminal" size={20} color={c.accentText} /></View>
     <View style={styles.texts}>

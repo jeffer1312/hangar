@@ -24,6 +24,7 @@ import Boxes from 'lucide-react-native/icons/boxes';
 import Brain from 'lucide-react-native/icons/brain';
 import Briefcase from 'lucide-react-native/icons/briefcase';
 import Building2 from 'lucide-react-native/icons/building-2';
+import Calendar from 'lucide-react-native/icons/calendar';
 import CalendarClock from 'lucide-react-native/icons/calendar-clock';
 import Camera from 'lucide-react-native/icons/camera';
 import ChartColumn from 'lucide-react-native/icons/chart-column';
@@ -256,6 +257,7 @@ export const LUCIDE_ICONS = {
   Brain,
   Briefcase,
   Building2,
+  Calendar,
   CalendarClock,
   Camera,
   ChartColumn,

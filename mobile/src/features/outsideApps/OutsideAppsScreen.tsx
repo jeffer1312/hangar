@@ -1,10 +1,12 @@
 import { useContext, useMemo, useState, type ReactNode, type Ref } from 'react';
 import { Pressable, Text, View, type ScrollView, type ScrollViewProps } from 'react-native';
-import { useReducedMotion, type SharedValue } from 'react-native-reanimated';
+import { useReducedMotion } from 'react-native-reanimated';
 import { KeyboardAwareScrollView, type KeyboardAwareScrollViewRef } from 'react-native-keyboard-controller';
 import { useIsFocused, useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { disconnectOutsideApp, mainMachineGate, mainMachineHost, type OutsideAppKind, type Server } from '@hangar/core';
+import {
+  appLines, connectedName, disconnectOutsideApp, mainMachineGate, mainMachineHost, otherMachines, shownApp, type AppLine, type OutsideAppKind, type Server,
+} from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
@@ -26,9 +28,9 @@ import { AppLogo } from './AppLogo';
 import { AppsStage } from './AppsStage';
 import { ConnectOverlay } from './ConnectOverlay';
 import { ConnectedPill } from './ConnectRows';
-import { appLines, connectedName, shownApp, usedText, whereText, type AppLine } from './model';
+import { usedText, whereText } from './model';
 import { DisconnectSheet, StrayApps } from './StrayApps';
-import { useOutsideApps, useStrayApps } from './store';
+import { useOutsideApps, useSteadyReads, useStrayApps } from './store';
 
 // O botão do recado fica abaixo do campo e também precisa escapar do teclado.
 const BELOW_FIELD = 72;
@@ -38,7 +40,7 @@ const NoteScroll = ({ ref, ...props }: ScrollViewProps & { ref?: Ref<ScrollView>
 const INTRO_SCALE = 0.8;
 const NONE: readonly OutsideAppKind[] = [];
 /** De quanto em quanto tempo se confere qual é a principal e se ela responde. */
-const HOST_READ_MS = 5_000;
+const HOST_READ_MS = 10_000;
 
 /** Os apps entram pela máquina principal, qualquer que seja a ativa na tela. */
 export default function OutsideAppsScreen() {
@@ -46,17 +48,15 @@ export default function OutsideAppsScreen() {
   const focused = useIsFocused();
   const away = useContext(WorkingMarkPaused);
   const servers = useServers((s) => s.servers);
-  const reads = useMainMachine((s) => s.reads);
+  const reads = useSteadyReads(useMainMachine((s) => s.reads));
   const remembered = useMainMachine((s) => s.remembered);
   useMainMachineFollow(focused && !away, HOST_READ_MS);
   const host = useMemo(() => mainMachineHost(servers, reads, remembered), [servers, reads, remembered]);
   const machines = useMemo(() => mainMachineGate(servers, reads, remembered).machines, [servers, reads, remembered]);
   const server = 'server' in host ? host.server : null;
   const settled = server !== null || host.state === 'missing';
-  // Só a que já respondeu: antes disso, outro endereço da própria principal passaria por outra máquina.
-  const others = useMemo(() => (settled ? servers.filter((one) => one.id !== server?.id && machines.some((machine) => machine.server === one.id && machine.status === 'on')) : []),
-    [settled, server, servers, machines]);
-  const { strays, forget } = useStrayApps(others, server?.id ?? '');
+  const others = useMemo(() => (settled ? otherMachines(servers, reads, server) : null), [settled, servers, reads, server]);
+  const { strays, forget } = useStrayApps(others, reads, server?.id ?? '');
   const left = <StrayApps strays={strays} onGone={forget} />;
 
   if (server) return <OutsideApps key={serverScope(server)} server={server} off={host.state === 'off'} many={machines.length > 1} strays={left} />;
@@ -78,7 +78,6 @@ function OutsideApps({ server, off, many, strays }: { server: Server; off: boole
   const c = useSettingsColors();
   const focused = useIsFocused();
   const away = useContext(WorkingMarkPaused);
-  const still = useReducedMotion();
   const live = focused && !away;
   const [connecting, setConnecting] = useState<OutsideAppKind | null>(null);
   // Com a ligação aberta, uma falta de resposta não a derruba: ela mesma avisa.
@@ -89,7 +88,6 @@ function OutsideApps({ server, off, many, strays }: { server: Server; off: boole
   const [error, setError] = useKept(k('error'), '');
   const [asked, setAsked] = useState<{ id: string; name: string } | null>(null);
   const [asking, setAsking] = useState(false);
-  const clock = useClock(!still && live && connecting === null);
   const now = useNow(live, 30_000);
   const lines = useMemo(() => (view ? appLines(view) : []), [view]);
 
@@ -120,7 +118,7 @@ function OutsideApps({ server, off, many, strays }: { server: Server; off: boole
     {failure ? <Notice error text={m.outside_apps_load_failed()} /> : null}
     {view.fault ? <Notice error text={m.outside_apps_fault()} /> : null}
     <Notice error text={error} />
-    {empty ? <><Intro clock={clock} />{through}</> : null}
+    {empty ? <><Intro running={live && connecting === null} />{through}</> : null}
     {!view.address ? <SectionCard icon="Cloud" title={m.outside_apps_need_connect_title()} subtitle={m.outside_apps_need_connect_body({ machine: server.label })} tone="warning">
       <View style={styles.card}><MainButton compact label={m.outside_apps_need_connect_open()} look="accent" onPress={() => { haptic.selection(); router.push('/connect' as never); }} /></View>
     </SectionCard> : null}
@@ -131,7 +129,7 @@ function OutsideApps({ server, off, many, strays }: { server: Server; off: boole
     </SectionCard>
     {empty ? null : through}
     {strays}
-    {shown ? <AppCard key={shown.id} server={server} app={shown} k={k} rev={view.rev} live={live && connecting === null} leaving={leaving === shown.id}
+    {shown ? <AppCard key={shown.id} server={server} app={shown} k={k} live={live && connecting === null} leaving={leaving === shown.id}
       onDisconnect={() => { haptic.selection(); setAsked({ id: shown.id, name: connectedName(shown) }); setAsking(true); }} /> : null}
     <DisconnectSheet name={asked && asked.name} open={asking} onClose={() => setAsking(false)} onConfirm={() => { void disconnect(); }} />
     {connecting ? <ConnectOverlay server={server} view={view} failure={failure} first={connecting} refresh={refresh}
@@ -140,9 +138,10 @@ function OutsideApps({ server, off, many, strays }: { server: Server; off: boole
 }
 
 /** Sem nenhum app: a mesma apresentação da tela de conectar. */
-function Intro({ clock }: { clock: SharedValue<number> }) {
+function Intro({ running }: { running: boolean }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
+  const clock = useClock(!useReducedMotion() && running);
   const [width, setWidth] = useState(0);
   const inner = width / INTRO_SCALE;
   return <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>

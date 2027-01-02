@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { disconnectOutsideApp, outsideApp } from '@hangar/core';
+import { connectedName, disconnectOutsideApp, outsideApp } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { haptic } from '../../ui/haptics';
 import { Sheet } from '../../ui/Sheet';
@@ -10,7 +10,6 @@ import { SectionCard } from '../config/SectionCard';
 import { Notice } from '../machines/parts';
 import { GhostButton, MainButton } from '../mainMachine/Buttons';
 import { AppLogo } from './AppLogo';
-import { connectedName } from './model';
 import type { StrayApp } from './store';
 
 /** `name` nulo: ainda não se perguntou nada. O texto fica enquanto a folha desce. */

@@ -48,7 +48,7 @@ it('em movimento, escolhe, mostra o código, conecta, abre a sessão e recomeça
   await render();
   await pass(500);
   expect(text()).toContain(m.outside_apps_intro_title());
-  await pass(2_000);
+  await pass(2_700);
   expect(text()).toContain(m.outside_apps_steps_title(app));
   await pass(2_000);
   expect(text()).toContain(m.outside_apps_allow_body({ code: '4821' }));
@@ -69,7 +69,7 @@ it('em movimento, escolhe, mostra o código, conecta, abre a sessão e recomeça
 });
 
 it('só autoriza depois do pedido, e a sessão só aparece com ele conectado', () => {
-  expect([0, 1.5, 2.2, 3, 4, 5, 7.5, 9].map((t) => frameAt(t).phase)).toEqual(['choose', 'choose', 'steps', 'steps', 'allow', 'linking', 'done', 'done']);
-  expect(frameAt(7.5).session).toBe(false);
-  expect(frameAt(9)).toEqual({ picked: true, phase: 'done', waiting: true, beats: 2, session: true });
+  expect([0, 2.2, 2.9, 3.7, 4.7, 5.7, 8.2, 9.7].map((t) => frameAt(t).phase)).toEqual(['choose', 'choose', 'steps', 'steps', 'allow', 'linking', 'done', 'done']);
+  expect(frameAt(8.2).session).toBe(false);
+  expect(frameAt(9.7)).toEqual({ picked: true, phase: 'done', waiting: true, beats: 2, session: true });
 });

@@ -23,6 +23,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   Brain: 'brain',
   Briefcase: 'briefcase',
   Building2: 'building.2',
+  Calendar: 'calendar',
   CalendarClock: 'calendar.badge.clock',
   ChartColumn: 'chart.bar',
   ChartLine: 'chart.xyaxis.line',

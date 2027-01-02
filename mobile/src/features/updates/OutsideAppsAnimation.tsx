@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Text, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
-import { outsideApp, outsideAppName, type OutsideAppKind, type OutsideSession } from '@hangar/core';
+import { outsideApp, outsideAppName, outsideStatusText, type OutsideAppKind, type OutsideSession } from '@hangar/core';
 import { AppsStage, type AppsPhase } from '../outsideApps/AppsStage';
 import { SessionItem } from '../outsideApps/AppPath';
 import { splitCode } from '../outsideApps/model';
@@ -13,14 +13,15 @@ import { useStage } from './useStage';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `apps-de-fora`, no palco da própria tela: o Muse é escolhido, pede para entrar, é autorizado, conecta e abre uma sessão.
-const CYCLE = 10.8;
-const PICK = 1.4;
-const CONNECT = 2;
-const SENT = 2.8;
-const ASK = 3.8;
-const ALLOW = 4.9;
-const DONE = 7.2;
-const SESSION = 8.2;
+const CYCLE = 11.5;
+/** Os cinco apps já entraram. */
+const PICK = 2.1;
+const CONNECT = 2.7;
+const SENT = 3.5;
+const ASK = 4.5;
+const ALLOW = 5.6;
+const DONE = 7.9;
+const SESSION = 8.9;
 const STEPS = [PICK, CONNECT, SENT, ASK, ALLOW, DONE, SESSION];
 // Movimento reduzido: conectado, com a sessão dele à vista.
 const STILL = SESSION;
@@ -51,8 +52,7 @@ export function OutsideAppsAnimation({ width }: { width: number }) {
   const title = phase === 'choose' ? m.outside_apps_intro_title() : phase === 'steps' ? m.outside_apps_steps_title(app) : phase === 'allow' ? m.outside_apps_allow_title(app)
     : phase === 'linking' ? m.outside_apps_linking_title(app) : m.outside_apps_done_title(app);
   const body = phase === 'choose' ? m.outside_apps_intro_body() : phase === 'steps' ? m.outside_apps_steps_body() : phase === 'linking' ? m.outside_apps_linking_body() : m.outside_apps_done_body();
-  const status = phase === 'allow' ? m.outside_apps_state_asking() : phase === 'linking' ? m.outside_apps_linking_title(app) : phase === 'done' ? m.outside_apps_connected()
-    : waiting ? m.outside_apps_step_waiting(app) : m.outside_apps_state_missing();
+  const status = outsideStatusText(name, phase === 'choose' ? null : phase, waiting, false);
   const sample: OutsideSession = { session: m.outside_apps_news_sample_session(), at: 0, state: 'working', delivered: false };
   return <View ref={stage} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[styles.stage, { width }]}>
     <View style={styles.texts}>

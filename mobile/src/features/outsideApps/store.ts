@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { comTeto, errorClass, isMissingRoute, readOutsideApps, readOutsideHistory, registrarDiag, type ConnectedApp, type OutsideAppsView, type OutsideHistory, type Server } from '@hangar/core';
+import {
+  closeOutsideWindow, errorClass, freshHistory, isMissingRoute, olderHistory, readOutsideApps, readOutsideHistory, registrarDiag,
+  type ConnectedApp, type MainMachineReads, type OutsideAppsView, type OutsideHistory, type Server,
+} from '@hangar/core';
 import { keptGet, keptSet, serverScope, useKept, useKeptPage } from '../config/keptState';
-import { freshHistory, olderHistory } from './model';
 
 type Keys = (field: string) => string;
 /** `outdated`: o servidor é de antes desta tela. */
 export type OutsideFailure = '' | 'outdated' | 'failed';
 
-/** O servidor segura a leitura por até 8 s; além disto, a conexão morreu calada. */
-const READ_MS = 20_000;
 export const RETRY_MS = 3_000;
 
 // A leitura que espera mudança e a que segue um toque correm juntas: a que começou antes não cobre a mais nova.
@@ -19,7 +19,7 @@ export async function readNow(server: Server, k: Keys, since?: number, signal?: 
   const turn = order.get(key) ?? { started: 0, applied: 0 };
   order.set(key, turn);
   const mine = ++turn.started;
-  const view = await readOutsideApps(server, since, comTeto(signal, READ_MS));
+  const view = await readOutsideApps(server, since, signal);
   if (mine > turn.applied) {
     turn.applied = mine;
     keptSet<OutsideAppsView | null>(key, view);
@@ -42,7 +42,9 @@ export function watchOutsideApps(server: Server, k: Keys): () => void {
     let missed = 0;
     while (!stop.signal.aborted) {
       try {
-        since = (await readNow(server, k, since, stop.signal)).rev;
+        const { rev } = await readNow(server, k, since, stop.signal);
+        // A descartada por ter começado antes não mudou a tela: a espera continua do que está à vista.
+        since = keptGet<OutsideAppsView | null>(k('view'), null)?.rev ?? rev;
         missed = 0;
       } catch (e) {
         if (stop.signal.aborted) return;
@@ -68,13 +70,27 @@ export function useOutsideApps(server: Server, live: boolean) {
   return { k, view, failure, refresh, retry };
 }
 
-const HISTORY_MS = 8_000;
+const unanswered = (e: unknown): boolean => (e as { status?: number } | null)?.status === undefined;
+
+const CLOSE_AGAIN_MS = [1_000, 3_000, 8_000];
+/** Fecha a entrada sem segurar a tela. Sem resposta, insiste: aberta, ela deixaria alguém entrar sem ninguém olhando. */
+export async function closeWindow(server: Server, window: string): Promise<void> {
+  for (const wait of [...CLOSE_AGAIN_MS, null]) {
+    try { await closeOutsideWindow(server, window); return; } catch (e) {
+      if (wait === null || !unanswered(e)) {
+        registrarDiag({ evento: 'outside_apps.close_failed', nivel: 'aviso', codigo: 'outside_apps_close_failed', classe: errorClass(e) }, server.baseUrl);
+        return;
+      }
+      await new Promise<void>((resolve) => { setTimeout(resolve, wait); });
+    }
+  }
+}
 
 /** A mais nova primeiro. Chegou mais de uma página desde a última leitura: busca até encostar no que já se tinha. */
 async function readNewest(server: Server, app: string, known: number | undefined, signal: AbortSignal): Promise<OutsideHistory> {
-  let history = await readOutsideHistory(server, app, undefined, comTeto(signal, HISTORY_MS));
+  let history = await readOutsideHistory(server, app, undefined, signal);
   for (let end = history.items.at(-1); known !== undefined && history.more && end && end.id > known;) {
-    history = olderHistory(history, await readOutsideHistory(server, app, end.id, comTeto(signal, HISTORY_MS)));
+    history = olderHistory(history, await readOutsideHistory(server, app, end.id, signal));
     const next = history.items.at(-1);
     if (next === end) break;
     end = next;
@@ -85,23 +101,25 @@ async function readNewest(server: Server, app: string, known: number | undefined
 /** `missing`: o servidor não tem a rota. `older`: falhou a página mais antiga, e não a leitura. */
 export type HistoryFailure = '' | 'missing' | 'failed' | 'older';
 
-/** O que o app fez: relê a cada `rev` da vista, sem perder as páginas já abertas. */
-export function useOutsideHistory(server: Server, app: string, k: Keys, rev: number, live: boolean) {
+/** O que o app fez: relê quando `lastDeed` muda, sem perder as páginas já abertas. */
+export function useOutsideHistory(server: Server, app: string, k: Keys, lastDeed: number | null, live: boolean) {
   const key = k(`history:${app}`);
   const [history] = useKept<OutsideHistory | null>(key, null);
   const [failure, setFailure] = useState<HistoryFailure>('');
   const [reading, setReading] = useState(false);
   const [round, setRound] = useState(0);
+  const read = useRef<number | null | undefined>(undefined);
   useEffect(() => {
-    if (!live) return;
+    if (!live || read.current === lastDeed) return;
     const stop = new AbortController();
     readNewest(server, app, keptGet<OutsideHistory | null>(key, null)?.items[0]?.id, stop.signal).then((fresh) => {
       if (stop.signal.aborted) return;
+      read.current = lastDeed;
       keptSet<OutsideHistory | null>(key, (known) => freshHistory(known, fresh), null);
       setFailure((now) => (now === 'older' ? now : ''));
     }, (e: unknown) => { if (!stop.signal.aborted) setFailure(isMissingRoute(e) ? 'missing' : 'failed'); });
     return () => stop.abort();
-  }, [server, app, key, rev, live, round]);
+  }, [server, app, key, lastDeed, live, round]);
   const older = async () => {
     const end = keptGet<OutsideHistory | null>(key, null)?.items.at(-1);
     if (!end || reading) return;
@@ -112,29 +130,44 @@ export function useOutsideHistory(server: Server, app: string, k: Keys, rev: num
       keptSet<OutsideHistory | null>(key, (known) => known && olderHistory(known, page), null);
     } catch { setFailure('older'); } finally { setReading(false); }
   };
-  const retry = () => { if (failure === 'older') void older(); else { setFailure(''); setRound((n) => n + 1); } };
+  const retry = () => { if (failure === 'older') void older(); else { read.current = undefined; setFailure(''); setRound((n) => n + 1); } };
   return { history, failure, reading, older, retry };
 }
 
 export interface StrayApp { server: Server; app: ConnectedApp }
 const NO_APPS: Readonly<Record<string, readonly ConnectedApp[]>> = {};
 
-/** Os que ficaram ligados a uma máquina que não é a principal. Cada uma é lida uma vez; trocada a principal, de novo. */
-export function useStrayApps(others: readonly Server[], main: string): { strays: StrayApp[]; forget: (stray: StrayApp) => void } {
+/** Os que ficaram ligados a uma máquina que não é a principal. Cada uma é lida uma vez; na volta da que caiu, ou trocada a principal, de novo.
+ *  `others` nulo: ainda não se sabe quais são. */
+export function useStrayApps(others: readonly Server[] | null, reads: MainMachineReads, main: string): { strays: StrayApp[]; forget: (stray: StrayApp) => void } {
   const [apps, setApps] = useState(NO_APPS);
   const round = useRef({ main, asked: new Set<string>() });
   useEffect(() => {
     if (round.current.main !== main) { round.current = { main, asked: new Set() }; setApps(NO_APPS); }
     const now = round.current;
-    for (const server of others) {
+    for (const server of others ?? []) {
+      if (reads[server.id]?.state !== 'ok') { now.asked.delete(server.id); continue; }
       if (now.asked.has(server.id)) continue;
       now.asked.add(server.id);
       readOutsideApps(server).then((view) => { if (round.current === now) setApps((all) => ({ ...all, [server.id]: view.apps })); }, (e: unknown) => {
+        if (unanswered(e)) now.asked.delete(server.id);
         registrarDiag({ evento: 'outside_apps.stray_read_failed', nivel: 'aviso', codigo: 'outside_apps_stray_read_failed', classe: errorClass(e) }, server.baseUrl);
       });
     }
-  }, [others, main]);
-  const strays = useMemo(() => others.flatMap((server) => (apps[server.id] ?? []).map((app) => ({ server, app }))), [others, apps]);
+  }, [others, reads, main]);
+  const strays = useMemo(() => (others ?? []).flatMap((server) => (apps[server.id] ?? []).map((app) => ({ server, app }))), [others, apps]);
   const forget = useCallback(({ server, app }: StrayApp) => setApps((all) => ({ ...all, [server.id]: (all[server.id] ?? []).filter((one) => one.id !== app.id) })), []);
   return { strays, forget };
+}
+
+/** Uma falta de resposta isolada não vale como máquina desligada: fica a leitura boa de antes até a segunda seguida. */
+export function useSteadyReads(reads: MainMachineReads): MainMachineReads {
+  const [seen, setSeen] = useState({ reads, steady: reads });
+  if (seen.reads === reads) return seen.steady;
+  const steady = Object.fromEntries(Object.entries(reads).map(([id, read]) => {
+    const before = seen.reads[id];
+    return [id, read === before ? seen.steady[id] : read.state === 'offline' && before?.state === 'ok' ? before : read];
+  }));
+  setSeen({ reads, steady });
+  return steady;
 }

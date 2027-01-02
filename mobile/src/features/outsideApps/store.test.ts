@@ -88,3 +88,22 @@ it('a leitura que começou antes não cobre a mais nova', async () => {
   await older;
   expect(view()?.rev).toBe(3);
 });
+
+it('a espera descartada por uma leitura mais nova continua do que está na tela', async () => {
+  const pending: { url: string; answer: (value: OutsideAppsView) => void }[] = [];
+  const hangar = fakeHangar();
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>((input) => new Promise((resolve) => {
+    pending.push({ url: new URL(String(input)).search, answer: (value) => resolve(new Response(JSON.stringify(value))) });
+  })));
+  stop = watchOutsideApps(SERVER, k);
+  await pass();
+  const refresh = readNow(SERVER, k);
+  await pass();
+  pending[1].answer({ ...hangar.view, rev: 4 });
+  await refresh;
+  // A que começou antes traz o rev mais novo: fora da tela, ele não pode contar como visto.
+  pending[0].answer({ ...hangar.view, rev: 5, apps: [MUSE] });
+  await pass();
+  expect(view()?.rev).toBe(4);
+  expect(pending[2].url).toBe('?since=4');
+});

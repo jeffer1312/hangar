@@ -1,28 +1,8 @@
-import {
-  OUTSIDE_APPS, connectedOf, outsideApp, outsideAppName, usedNow,
-  type ConnectedApp, type MainMachineStepState, type OutsideAction, type OutsideAppEntry, type OutsideAppKind, type OutsideAppsView, type OutsideDeed, type OutsideHistory, type OutsideSession,
-} from '@hangar/core';
+import { usedNow, type ConnectedApp, type MainMachineStepState, type OutsideAction, type OutsideAppEntry, type OutsideAppKind, type OutsideDeed } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import type { IconName } from '../../ui/Icon';
 import { mediaDayTitle } from '../attachments/mediaDay';
 import { duration } from '../status/format';
-
-export const connectedName = (app: ConnectedApp): string => app.name || outsideAppName(outsideApp(app.kind));
-
-export interface AppLine { key: string; entry: OutsideAppEntry; app: ConnectedApp | null; name: string }
-/** Uma linha por app do catálogo. "Outro app" repete uma por conectado e continua oferecendo mais um. */
-export function appLines(view: OutsideAppsView): AppLine[] {
-  return OUTSIDE_APPS.flatMap((entry) => {
-    const connected = connectedOf(view, entry.kind).map((app): AppLine => ({ key: app.id, entry, app, name: connectedName(app) }));
-    return connected.length && entry.kind !== 'other' ? connected : [...connected, { key: entry.kind, entry, app: null, name: outsideAppName(entry) }];
-  });
-}
-
-/** O app do cartão: o escolhido, enquanto existir; senão, o usado por último. */
-export function shownApp(view: OutsideAppsView, picked: string | null): ConnectedApp | null {
-  return view.apps.find((app) => app.id === picked)
-    ?? view.apps.reduce<ConnectedApp | null>((best, app) => (best && (best.last_seen ?? 0) >= (app.last_seen ?? 0) ? best : app), null);
-}
 
 export function usedText(app: ConnectedApp, nowMs: number): string {
   if (app.last_seen === null) return m.outside_apps_never_used();
@@ -64,7 +44,7 @@ export interface Ability { id: string; icon: IconName; name: () => string; hint:
 export const ABILITIES: readonly Ability[] = [
   { id: 'sessions', icon: 'Terminal', name: m.outside_apps_can_sessions, hint: m.outside_apps_can_sessions_hint },
   { id: 'memory', icon: 'Bookmark', name: m.outside_apps_can_memory, hint: m.outside_apps_can_memory_hint },
-  { id: 'agenda', icon: 'CalendarClock', name: m.outside_apps_can_agenda, hint: m.outside_apps_can_agenda_hint },
+  { id: 'agenda', icon: 'Calendar', name: m.outside_apps_can_agenda, hint: m.outside_apps_can_agenda_hint },
   { id: 'integrations', icon: 'Plug', name: m.outside_apps_can_integrations, hint: m.outside_apps_can_integrations_hint },
 ];
 /** Quando cada permissão parte, e quanto leva até chegar. */
@@ -80,15 +60,11 @@ export function splitCode(code: string): [before: string, after: string] {
   return [text.slice(0, at), text.slice(at + code.length)];
 }
 
-export type SessionTone = 'working' | 'waiting' | 'done' | 'quiet';
-export const sessionTone = (session: OutsideSession | undefined): SessionTone => (session?.state === 'working' ? 'working'
-  : session?.state === 'asking' ? 'waiting' : session?.state === 'done' ? 'done' : 'quiet');
-
 // ---- O que o app fez ----
 
 const DEED_ICONS: Record<OutsideAction, IconName> = {
   listed: 'Monitor', opened: 'Terminal', sent: 'MessageCircle', answered: 'MessagesSquare', stopped: 'Square', closed: 'CircleX', read_session: 'Eye', searched: 'Search',
-  memory_read: 'Bookmark', memory_saved: 'Bookmark', memory_removed: 'Trash2', scheduled: 'CalendarClock', integration: 'Plug', browser: 'Globe', files: 'FileText',
+  memory_read: 'Bookmark', memory_saved: 'Bookmark', memory_removed: 'Trash2', scheduled: 'Calendar', integration: 'Plug', browser: 'Globe', files: 'FileText',
   whatsapp: 'Smartphone', other: 'Wrench', paused: 'Clock',
 };
 /** Ação de um servidor mais novo leva o ícone geral, como a frase dela. */
@@ -104,17 +80,4 @@ export function deedDays(deeds: readonly OutsideDeed[]): DeedDay[] {
     if (last?.key === key) last.deeds.push(deed); else days.push({ key, title: mediaDayTitle(deed.at), deeds: [deed] });
   }
   return days;
-}
-
-/** A leitura nova na frente do que já estava aberto. Sem mais nada depois dela, o resto já saiu do servidor. */
-export function freshHistory(known: OutsideHistory | null, fresh: OutsideHistory): OutsideHistory {
-  const end = fresh.items.at(-1);
-  const older = fresh.more && known && end ? known.items.filter((deed) => deed.id < end.id) : [];
-  return { items: [...fresh.items, ...older], more: older.length && known ? known.more : fresh.more };
-}
-
-/** Uma página mais antiga no fim do que já estava aberto. */
-export function olderHistory(known: OutsideHistory, page: OutsideHistory): OutsideHistory {
-  const end = known.items.at(-1);
-  return { items: [...known.items, ...page.items.filter((deed) => !end || deed.id < end.id)], more: page.more };
 }

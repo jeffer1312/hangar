@@ -7,7 +7,7 @@ import { LightboxModal } from './LightboxModal';
 import { mediaWhen } from './mediaDay';
 import { originLabel } from './origin';
 
-export { mediaDayTitle, mediaWhen } from './mediaDay';
+export { mediaDayTitle } from './mediaDay';
 
 export interface GalleryEntry {
   key: string;

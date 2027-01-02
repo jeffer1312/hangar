@@ -1,13 +1,12 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { AccessibilityInfo, Keyboard, Linking, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
-import Animated, { Easing, FadeInDown, FadeOut, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
+import { AccessibilityInfo, Linking, Pressable, ScrollView, Text, View } from 'react-native';
+import Animated, { FadeInDown, FadeOut, useReducedMotion } from 'react-native-reanimated';
 import * as Clipboard from 'expo-clipboard';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { scheduleOnRN } from 'react-native-worklets';
 import {
-  answerOutsideRequest, closeOutsideWindow, connectedOf, errorClass, openOutsideWindow, outsideApp, outsideAppCopy, outsideAppLink, outsideAppName, outsidePhase, registrarDiag,
+  answerOutsideRequest, connectedName, connectedOf, newOutsideWindow, openOutsideWindow, outsideApp, outsideAppCopy, outsideAppLink, outsideAppName, outsidePhase, outsideStatusText,
   type OutsideAppKind, type OutsideAppsView, type OutsidePhase, type OutsideRequest, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -17,17 +16,16 @@ import { RootLayer } from '../../ui/RootLayer';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { useSettingsColors } from '../config/colors';
 import { GhostButton, MainButton } from '../mainMachine/Buttons';
+import { useFullScreen } from '../mainMachine/fullScreen';
 import { Fade, Glow, StepLine } from '../mainMachine/MainMachineGate';
 import { OUT, STAGE_HEIGHT, useClock } from '../mainMachine/Stage';
 import { AppsStage, type AppsPhase } from './AppsStage';
 import { AbilityRow, AppChoice, RequestRow } from './ConnectRows';
-import { ABILITIES, abilityStart, ABILITY_TRIP, connectSteps, connectedName, LINK_MS, splitCode } from './model';
-import type { OutsideFailure } from './store';
+import { ABILITIES, abilityStart, ABILITY_TRIP, connectSteps, LINK_MS, splitCode } from './model';
+import { closeWindow, type OutsideFailure } from './store';
 
-const SHEET = Easing.bezierFn(0.32, 0.72, 0, 1);
 const SLOW_MS = 20_000;
-const MAX_WIDTH = 560;
-const ROW = 62;
+/** Os cinco apps da escolha: a lista mais comprida. */
 const ROWS = 5;
 
 type Shown = 'need' | 'choose' | OutsidePhase;
@@ -40,13 +38,13 @@ export function ConnectOverlay({ server, view, failure, first, refresh, onClose 
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const insets = useSafeAreaInsets();
-  const { width, height, fontScale } = useWindowDimensions();
   const still = useReducedMotion();
   const away = useContext(WorkingMarkPaused);
   const clock = useClock(!still && !away);
 
   const [kind, setKind] = useState<OutsideAppKind | null>(first);
   const [choosing, setChoosing] = useState(false);
+  const [windowId, setWindowId] = useState('');
   // A espera foi pedida e ainda não voltou na leitura: até lá vale a tela dos passos, e não "o tempo acabou".
   const [opening, setOpening] = useState(true);
   const [sent, setSent] = useState(false);
@@ -56,62 +54,52 @@ export function ConnectOverlay({ server, view, failure, first, refresh, onClose 
   const [settled, setSettled] = useState(false);
   const [slow, setSlow] = useState(false);
   const [error, setError] = useState('');
-  const attempt = useRef(0);
-  const openWindow = useRef(false);
+  // A que pode estar aberta no servidor, desde o envio do pedido: a resposta que se perde não prova que ela não abriu.
+  const openWindow = useRef<string | null>(null);
 
   const entry = kind ? outsideApp(kind) : null;
-  const live: OutsidePhase = finished !== null ? 'done' : opening || !kind ? 'steps' : outsidePhase(view, kind);
+  // A de outro id é de outra tela, talvez noutro aparelho: nada dela vale aqui.
+  const mine = view.window?.id === windowId ? view.window : null;
+  const pending = opening && !mine;
+  const live: OutsidePhase = finished !== null ? 'done' : pending || !kind ? 'steps' : outsidePhase(view, windowId);
   const real: Shown = !view.address && live !== 'done' ? 'need' : choosing || !kind ? 'choose' : live;
   const linking = real === 'linking' || real === 'done';
   const shown: Shown = real === 'done' && !settled ? 'linking' : real;
-  const found = !opening && view.window?.stage === 'found';
-  const newApp = view.apps.find((app) => app.id === (finished ?? view.window?.app_id));
+  const found = mine?.stage === 'found';
+  const newApp = view.apps.find((app) => app.id === (finished ?? mine?.app_id));
   // "Outro app" ganha o nome com que ele se apresenta.
   const name = !entry ? '' : entry.kind !== 'other' ? outsideAppName(entry) : newApp ? connectedName(newApp) : (live === 'allow' && view.requests[0]?.name) || outsideAppName(entry);
 
   // ---- Entrada e saída ----
-  const lift = useSharedValue(still ? 0 : 1);
-  const leaving = useRef(false);
-  useEffect(() => {
-    Keyboard.dismiss();
-    lift.value = still ? 0 : withTiming(0, { duration: 550, easing: SHEET });
-  }, [lift, still]);
-  const leave = (then?: () => void) => {
-    if (leaving.current) return;
-    leaving.current = true;
-    const finish = () => { onClose(finished); then?.(); };
-    if (still) { finish(); return; }
-    lift.value = withTiming(1, { duration: 450, easing: SHEET }, () => { scheduleOnRN(finish); });
-  };
-  const slide = useAnimatedStyle(() => ({ transform: [{ translateY: lift.value * height }] }));
+  const { slide, column, top, bottom, scale, roomy, ...screen } = useFullScreen(ROWS);
+  const leave = (then?: () => void) => screen.leave(() => { onClose(finished); then?.(); });
 
-  const close = useRef(() => {});
-  close.current = () => {
-    if (!openWindow.current) return;
-    openWindow.current = false;
-    closeOutsideWindow(server).catch((e: unknown) => {
-      registrarDiag({ evento: 'outside_apps.close_failed', nivel: 'aviso', codigo: 'outside_apps_close_failed', classe: errorClass(e) }, server.baseUrl);
-    });
+  const close = () => {
+    const window = openWindow.current;
+    openWindow.current = null;
+    if (window) void closeWindow(server, window);
   };
   // Qualquer saída, inclusive a tela de baixo sumir: ninguém entra sem esta tela à vista.
-  useEffect(() => () => close.current(), []);
+  useEffect(() => close, []);
 
   // ---- Ligação ----
   const connect = async (app: OutsideAppKind) => {
-    const turn = ++attempt.current;
-    setKind(app); setChoosing(false); setOpening(true); setSent(false); setFinished(null); setSlow(false); setError('');
-    openWindow.current = true;
-    try {
-      await openOutsideWindow(server, app);
-      await refresh();
-      if (turn === attempt.current) setOpening(false);
-    } catch {
-      if (turn !== attempt.current) return;
+    const window = newOutsideWindow();
+    close();
+    openWindow.current = window;
+    setWindowId(window); setKind(app); setChoosing(false); setOpening(true); setSent(false); setFinished(null); setSlow(false); setError('');
+    try { await openOutsideWindow(server, app, window); } catch {
+      if (openWindow.current !== window) return;
+      close();
       haptic.error();
       setOpening(false); setChoosing(true); setError(m.outside_apps_action_failed());
       // O Connect pode ter desligado neste meio-tempo: a releitura troca a tela.
       refresh().catch(() => {});
+      return;
     }
+    // Falhando só a releitura, a ligação segue: a espera por mudança também traz a janela.
+    const read = await refresh().then(() => true, () => false);
+    if (read && openWindow.current === window) setOpening(false);
   };
   // Com o Connect desligado, a ligação começa quando o endereço aparecer.
   const started = useRef(false);
@@ -122,10 +110,9 @@ export function ConnectOverlay({ server, view, failure, first, refresh, onClose 
   }, [view.address]);
 
   useEffect(() => {
-    if (live !== 'done' || opening || choosing || finished !== null || !kind) return;
-    openWindow.current = false;
-    setFinished(view.window?.app_id ?? connectedOf(view, kind)[0]?.id ?? '');
-  }, [live, opening, choosing, finished, kind, view]);
+    if (live !== 'done' || choosing || finished !== null || !kind) return;
+    setFinished(mine?.app_id ?? connectedOf(view, kind)[0]?.id ?? '');
+  }, [live, choosing, finished, kind, mine, view]);
 
   useEffect(() => {
     if (!linking) { setSettled(false); return; }
@@ -179,8 +166,7 @@ export function ConnectOverlay({ server, view, failure, first, refresh, onClose 
   const back = () => {
     if (returns) {
       haptic.selection();
-      attempt.current += 1;
-      close.current();
+      close();
       setOpening(false); setError(''); setChoosing(true);
     } else leave();
   };
@@ -195,20 +181,11 @@ export function ConnectOverlay({ server, view, failure, first, refresh, onClose 
           : shown === 'linking' ? [m.outside_apps_linking_title(app), slow ? m.outside_apps_linking_slow(app) : m.outside_apps_linking_body()]
             : shown === 'done' ? [m.outside_apps_done_title(app), m.outside_apps_done_body()]
               : shown === 'declined' ? [m.outside_apps_declined_title(), m.outside_apps_declined_body()] : [m.outside_apps_expired_title(), m.outside_apps_expired_body()];
-  const status = shown === 'allow' ? m.outside_apps_state_asking() : shown === 'linking' ? m.outside_apps_linking_title(app) : shown === 'done' ? m.outside_apps_connected()
-    : shown === 'steps' && sent ? m.outside_apps_step_waiting(app) : m.outside_apps_state_missing();
+  const status = outsideStatusText(name, shown === 'need' || shown === 'choose' ? null : shown, sent, found);
   useEffect(() => { AccessibilityInfo.announceForAccessibility(`${title}. ${body}`); }, [title, body]);
   const problem = error || (failure ? m.outside_apps_load_failed() : '');
   useEffect(() => { if (problem) AccessibilityInfo.announceForAccessibility(problem); }, [problem]);
 
-  // ---- Medidas: letra grande e tela baixa tiram lugar do palco, nunca do botão ----
-  const column = Math.min(width, MAX_WIDTH);
-  const top = Math.max(insets.top - 8, theme.base.space[3]);
-  const bottom = Math.max(insets.bottom, theme.base.space[4]);
-  const text = Math.max(1, fontScale);
-  const room = (rows: number) => (height - top - 104 * text - 80 - 18 * text - bottom - rows * ROW * text) / STAGE_HEIGHT;
-  const scale = Math.min(1, Math.max(0.5, room(ROWS)));
-  const roomy = room(2) >= 0.5;
   const scroll = useRef<ScrollView>(null);
   useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [shown]);
 
@@ -219,7 +196,7 @@ export function ConnectOverlay({ server, view, failure, first, refresh, onClose 
 
   const actions = shown === 'need' ? <MainButton label={m.outside_apps_need_connect_open()} look="accent" onPress={() => leave(() => router.push('/connect' as never))} />
     : shown === 'choose' ? kind ? <MainButton label={m.outside_apps_connect_app(app)} look="accent" onPress={() => { haptic.selection(); void connect(kind); }} /> : <MainButton label={m.outside_apps_pick()} look="off" />
-      : shown === 'steps' && entry ? <StepActions handoff={entry.handoff} name={name} link={!!entry.link} sent={sent} opening={opening} onCopy={() => { void copy(); }} onOpen={() => { void openLink(); }} />
+      : shown === 'steps' && entry ? <StepActions handoff={entry.handoff} name={name} link={!!entry.link} sent={sent} opening={pending} onCopy={() => { void copy(); }} onOpen={() => { void openLink(); }} />
         : shown === 'allow' ? many ? null : <MainButton label={m.outside_apps_allow()} look={busy ? 'busy' : 'accent'} onPress={busy ? undefined : () => { void decide(view.requests, 'allow'); }} />
           : shown === 'linking' ? <MainButton label={m.outside_apps_linking_title(app)} look="busy" />
             : shown === 'done' ? <MainButton label={m.outside_apps_continue()} look="plain" onPress={() => { haptic.selection(); leave(); }} />

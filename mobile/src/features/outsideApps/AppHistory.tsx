@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import Animated, { FadeInDown, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { intlLocale, outsideDeedText, type OutsideDeed, type Server } from '@hangar/core';
+import { intlLocale, outsideDeedText, type ConnectedApp, type OutsideDeed, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
@@ -17,9 +17,9 @@ import { useOutsideHistory } from './store';
 const SHORT = 5;
 
 /** O que o app fez, da mais nova à mais velha. */
-export function AppHistory({ server, app, name, k, rev, live }: { server: Server; app: string; name: string; k: (field: string) => string; rev: number; live: boolean }) {
+export function AppHistory({ server, app, name, k, live }: { server: Server; app: ConnectedApp; name: string; k: (field: string) => string; live: boolean }) {
   const c = useSettingsColors();
-  const { history, failure, reading, older, retry } = useOutsideHistory(server, app, k, rev, live);
+  const { history, failure, reading, older, retry } = useOutsideHistory(server, app.id, k, app.last_deed, live);
   const [all, setAll] = useState(false);
   // A lista que já abre pronta não entra em fila: só o que chega depois.
   const started = useRef(false);
