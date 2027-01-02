@@ -27,7 +27,7 @@ pub fn offer(home: &Path, request: &RunRequest, next: &Next, now: SystemTime) ->
     let slot = turn::vacancy(home, &turn::machine_lock(), need, crate::uptime())?;
     // Com vaga mas sem cópia livre, quem falta acabar é quem usa a cópia; ainda fora da fila, não se sabe quando.
     let slot = if next.free { slot } else { Slot { now: false, left_secs: slot.left_secs.filter(|left| *left > 0.0) } };
-    Ok(Offer { refused: None, warm: next.warm, empty: next.empty, slot, free_memory: hangar_status::host::placement_load().mem_available })
+    Ok(Offer { refused: None, warm: next.warm, empty: next.empty, slot, free_memory: hangar_status::host::placement_load().mem_available, reports_writes: true })
 }
 
 /// O `+canal` com que o comando rodaria aqui. O arquivo do projeto que está na cópia pode ser o de antes de uma troca de versão.

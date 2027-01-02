@@ -104,15 +104,15 @@ pub fn missing(folder: &Path, files: &Files, seen: &mut Seen, now: SystemTime) -
 
 /// O que muda quando alguém grava no arquivo ou o troca por outro.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Stamp { bytes: u64, modified: (i64, i64), changed: (i64, i64), inode: (u64, u64) }
+pub(crate) struct Stamp { bytes: u64, modified: (i64, i64), changed: (i64, i64), inode: (u64, u64) }
 
 #[cfg(unix)]
-fn stamp(meta: &Metadata) -> Option<Stamp> {
+pub(crate) fn stamp(meta: &Metadata) -> Option<Stamp> {
     use std::os::unix::fs::MetadataExt;
     Some(Stamp { bytes: meta.len(), modified: (meta.mtime(), meta.mtime_nsec()), changed: (meta.ctime(), meta.ctime_nsec()), inode: (meta.dev(), meta.ino()) })
 }
 #[cfg(not(unix))]
-fn stamp(_: &Metadata) -> Option<Stamp> { None }
+pub(crate) fn stamp(_: &Metadata) -> Option<Stamp> { None }
 
 #[cfg(unix)]
 fn runs(meta: &Metadata) -> bool { std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o100 != 0 }

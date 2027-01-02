@@ -32,6 +32,8 @@ pub struct Away {
 pub enum Stay {
     Unmeasured,
     Short,
+    /// Ele já gravou arquivos do projeto em outra máquina, e eles não voltam.
+    Writes,
     /// Nenhuma outra pode, e o que cada uma disse.
     Nobody(String),
     Slower { machine: String, there: f64, here: f64 },
@@ -53,6 +55,7 @@ impl std::fmt::Display for Stay {
         match self {
             Self::Unmeasured => f.write_str("esta máquina está livre, e o comando ainda não tem medida"),
             Self::Short => f.write_str("o comando é curto"),
+            Self::Writes => f.write_str("o comando grava arquivos do projeto, que não voltam de outra máquina"),
             Self::Nobody(why) if why.is_empty() => f.write_str("não há outra máquina"),
             Self::Nobody(why) => write!(f, "nenhuma outra máquina pode agora ({why})"),
             Self::Slower { machine, there, here } => write!(f, "{machine} não compensa (cerca de {} lá, {} aqui)", lasts(*there), lasts(*here)),
@@ -116,13 +119,16 @@ impl<'a> Past<'a> {
     }
 }
 
+/// O comando que fica só pelo que já aconteceu com ele. O filtro de teste não conta para o que ele grava: na dúvida, fica.
+pub fn settled(history: &[Entry], asked: Asked, now: f64) -> Option<Stay> {
+    let past = Past::new(history, asked, now);
+    if past.recent.iter().any(|entry| entry.command == asked.command && entry.reason == Some(FailReason::WroteFiles)) { return Some(Stay::Writes); }
+    past.run("", true, false).is_some_and(|secs| secs < SHORT_SECS).then_some(Stay::Short)
+}
+
 /// O comando que fica sem precisar perguntar a ninguém. `now`: segundos desde 1970. `home`: se ele começaria na hora aqui.
 pub fn stays(history: &[Entry], asked: Asked, now: f64, home: &Slot) -> Option<Stay> {
-    match Past::new(history, asked, now).run("", true, false) {
-        None if home.now => Some(Stay::Unmeasured),
-        Some(secs) if secs < SHORT_SECS => Some(Stay::Short),
-        _ => None,
-    }
+    settled(history, asked, now).or_else(|| (home.now && Past::new(history, asked, now).run("", true, false).is_none()).then_some(Stay::Unmeasured))
 }
 
 pub fn choose(history: &[Entry], asked: Asked, now: f64, home: &Slot, answers: &[Answer]) -> Result<Away, Stay> {
@@ -172,7 +178,7 @@ mod tests {
         let (there, here) = if machine.is_empty() { (None, Some(0)) } else { (Some(0), None) };
         Entry { at: NOW - 60.0, machine: machine.into(), command: "k".into(), waited_secs: Some(0.0), ran_secs: secs, sent_secs: if machine.is_empty() { 0.0 } else { 10.0 }, there, here, ..Entry::default() }
     }
-    fn offer(now: bool, left_secs: Option<f64>) -> Offer { Offer { refused: None, warm: true, empty: false, slot: Slot { now, left_secs }, free_memory: 1 } }
+    fn offer(now: bool, left_secs: Option<f64>) -> Offer { Offer { refused: None, warm: true, empty: false, slot: Slot { now, left_secs }, free_memory: 1, reports_writes: true } }
     fn answer(machine: &str, offer: Offer) -> Answer { Answer { machine: machine.into(), offer: Some(offer) } }
     fn free(machine: &str) -> Answer { answer(machine, offer(true, Some(0.0))) }
     fn pick(history: &[Entry], home: &Slot, answers: &[Answer]) -> Result<Away, Stay> { choose(history, K, NOW, home, answers) }
@@ -289,6 +295,21 @@ mod tests {
             let ended = Entry { there: None, reason: Some(reason), ..red.clone() };
             assert_eq!(sums(&[ran("", 400.0), ran("a", 100.0), ended], &FREE, &[free("a")]).0, 110.0, "{reason:?}");
         }
+    }
+
+    #[test]
+    fn a_command_that_wrote_files_there_stays_for_two_weeks() {
+        let wrote = Entry { at: NOW - KEEP_SECS, there: None, here: Some(0), reason: Some(FailReason::WroteFiles), filtered: true, ..ran("a", 5.0) };
+        let history = [ran("", 400.0), ran("b", 100.0), wrote];
+        assert_eq!((stays(&history, K, NOW, &BUSY), pick(&history, &BUSY, &[free("b")])), (Some(Stay::Writes), Err(Stay::Writes)));
+        assert_eq!(settled(&history, Asked { command: "outro", filtered: false }, NOW), None);
+        assert!(choose(&history, K, NOW + 1.0, &FREE, &[free("b")]).is_ok());
+    }
+
+    #[test]
+    fn a_sending_that_never_ended_counts_as_a_bad_run_of_that_machine() {
+        let late = Entry { there: None, here: Some(0), reason: None, ..ran("a", 0.0) };
+        assert_eq!(sums(&[ran("", 400.0), ran("b", 100.0), late], &FREE, &[free("a")]).0, 460.0);
     }
 
     #[test]

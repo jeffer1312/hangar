@@ -146,7 +146,7 @@ async fn a_list_and_the_parts_of_its_files_are_kept_only_when_they_arrive_whole(
     assert_eq!(put(format!("files/99999?sha256={}", sha(b"a")), b"a").await, 413);
 
     // Acabado o trabalho, nada que chega atrasado fica no disco, e a repetição do fim do envio ainda responde.
-    run.set_status(&Status { state: RunState::Exited { code: 0 }, copy: String::new(), installed: Vec::new(), measured: None }).unwrap();
+    run.set_status(&Status { state: RunState::Exited { code: 0 }, copy: String::new(), installed: Vec::new(), measured: None, wrote: None }).unwrap();
     assert_eq!((put(format!("list?sha256={}", sha(&list)), &list).await, put(format!("files/2?sha256={}", sha(b"x")), b"x").await), (409, 409));
     assert!(!run.parts().exists());
     assert_eq!(end(2).await, 200);
@@ -165,7 +165,7 @@ async fn the_output_continues_from_where_it_stopped_and_ends_with_the_code() {
     let run = accepted(&machine);
     let id = request("nb").id;
     let _alive = run.supervise().unwrap().unwrap();
-    let status = |state: RunState| Status { state, copy: "/c/b".into(), installed: Vec::new(), measured: None };
+    let status = |state: RunState| Status { state, copy: "/c/b".into(), installed: Vec::new(), measured: None, wrote: None };
     run.set_status(&status(RunState::Running)).unwrap();
     let log = Log::create(&run.output()).unwrap();
     log.write(Channel::Out, b"um\n").unwrap();

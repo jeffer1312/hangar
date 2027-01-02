@@ -2,7 +2,7 @@
 //! dela fica igual aos arquivos, e o git só regrava o que mudou de conteúdo.
 use std::{fs, path::Path};
 
-use crate::git::{ALTERED, FAILED, GitManifest, Result, VERIFY_FAILED, check_chain, disk_digest, fail, git, git_ok, in_ref, ok, out_ref, run, validate};
+use crate::git::{ALTERED, FAILED, GitManifest, Result, VERIFY_FAILED, check_chain, disk_digest, fail, git, git_ok, in_ref, ok, out_ref, paths, run, validate};
 
 /// O commit da origem no último pacote, que ela ainda tem: o próximo não leva de novo os que não foram publicados.
 const LAST: &str = "refs/hangar/copy/last";
@@ -72,6 +72,12 @@ pub fn apply(copy: &Path, bundle: &Path, manifest: &GitManifest, disk: &str, kee
         return Err(fail(ALTERED, "os arquivos no disco não são os que o git guarda: filtro, quebra de linha, permissão, link ou arquivo que ele foi mandado não olhar"));
     }
     Ok(())
+}
+
+/// Os arquivos do índice que têm outro conteúdo no disco, ou que saíram dele. Sem o `--refresh`, o que só foi tocado apareceria.
+pub fn changed(copy: &Path) -> Result<Vec<String>> {
+    git_ok(copy, &["update-index", "-q", "--refresh"])?;
+    paths(copy, &["diff-files", "--name-only", "-z"])
 }
 
 // Só o Linux manda e recebe comandos; no Windows, o git do sistema converte a quebra de linha de um lado só.

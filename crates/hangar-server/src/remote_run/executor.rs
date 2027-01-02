@@ -182,7 +182,7 @@ async fn accept(st: &Arc<AppState>, request: Request) -> Result<(StatusCode, Val
             // A recusa é um resultado do trabalho: a origem o lê como lê os outros.
             if let Err(error) = launch(&home, &run, &id) {
                 let state = RunState::Failed { reason: FailReason::NoScope, detail: error.to_string() };
-                run.set_status(&Status { state, copy: String::new(), installed: Vec::new(), measured: None }).map_err(io)?;
+                run.set_status(&Status { state, copy: String::new(), installed: Vec::new(), measured: None, wrote: None }).map_err(io)?;
             }
         }
         Ok((StatusCode::CREATED, accepted))

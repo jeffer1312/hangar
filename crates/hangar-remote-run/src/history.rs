@@ -94,9 +94,14 @@ pub fn filtered(argv: &[String]) -> bool {
 }
 
 /// As linhas que se leem; sem arquivo, nenhuma.
-pub fn read(home: &Path) -> io::Result<Vec<Entry>> {
+pub fn read(home: &Path) -> io::Result<Vec<Entry>> { read_where(home, |_| true) }
+
+/// Só as do comando com esta chave: interpretar o arquivo todo atrasaria um comando curto.
+pub fn read_of(home: &Path, command: &str) -> io::Result<Vec<Entry>> { read_where(home, |line| line.contains(command)) }
+
+fn read_where(home: &Path, wanted: impl Fn(&str) -> bool) -> io::Result<Vec<Entry>> {
     match std::fs::read_to_string(path(home)) {
-        Ok(text) => Ok(text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()),
+        Ok(text) => Ok(text.lines().filter(|line| wanted(line)).filter_map(|line| serde_json::from_str(line).ok()).collect()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error),
     }
@@ -137,7 +142,9 @@ mod tests {
         let entry = Entry { machine: "b".into(), command: key("cargo test segredo", ""), filtered: true, there: Some(0), waited_secs: Some(1.0), ..Entry::default() };
         for _ in 0..2 { append(home.path(), &entry).unwrap(); }
         assert!(!std::fs::read_to_string(path(home.path())).unwrap().contains("segredo"));
-        assert_eq!(read(home.path()).unwrap(), [entry.clone(), entry]);
+        append(home.path(), &Entry { command: key("cargo check", ""), ..Entry::default() }).unwrap();
+        assert_eq!(read(home.path()).unwrap().len(), 3);
+        assert_eq!(read_of(home.path(), &entry.command).unwrap(), [entry.clone(), entry]);
     }
 
     #[test]

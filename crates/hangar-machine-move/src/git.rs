@@ -224,8 +224,19 @@ fn check_lfs(cwd: &Path) -> Result<()> {
 
 /// Os arquivos novos que o git não ignora, relativos à raiz.
 pub fn untracked(root: &Path) -> Result<Vec<String>> {
-    let list = git_ok(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    Ok(list.split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect())
+    paths(root, &["ls-files", "--others", "--exclude-standard", "-z"])
+}
+
+/// Os que estão no stage e o commit não tem.
+pub fn staged_new(root: &Path) -> Result<Vec<String>> { paths(root, &["diff-index", "--cached", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD"]) }
+
+/// A resposta de um git que sai com 0 para sim e 1 para não.
+fn yes_or_no(out: &Output, failed: &str) -> Result<bool> {
+    match out.code {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => Err(fail(FAILED, hangar_workspace::git::scrub(&out.reason(failed)))),
+    }
 }
 
 /// O que o checkout tem no disco: os versionados e os novos que o git não ignora, entrando nos submódulos e nos repositórios de
@@ -321,21 +332,31 @@ pub fn repository_of(cwd: &Path) -> Result<String> {
 /// Algum arquivo de `patterns` cita a palavra `word`, contando os novos.
 pub fn mentions(root: &Path, word: &str, patterns: &[&str]) -> Result<bool> {
     let found = run(git(root).args(["-c", "submodule.recurse=false", "grep", "-qwF", "--untracked", "-e", word, "--"]).args(patterns))?;
-    match found.code {
-        0 => Ok(true),
-        1 => Ok(false),
-        _ => Err(fail(FAILED, hangar_workspace::git::scrub(&found.reason("git grep falhou")))),
-    }
+    yes_or_no(&found, "git grep falhou")
 }
+
+/// Algum arquivo de `files`, de `folder` para dentro e contando os novos, casa com a expressão. Ela vai pela entrada: pode ser longa.
+pub fn matches(folder: &Path, expression: &str, files: &[&str]) -> Result<bool> {
+    let found = process::run_program_with_input(git(folder).args(["grep", "-qE", "--untracked", "-f", "-", "--"]).args(files), expression.as_bytes(), TIMEOUT)
+        .map_err(|e| fail(FAILED, e.detail.as_str().unwrap_or("git falhou").to_owned()))?;
+    yes_or_no(&found, "git grep falhou")
+}
+
+/// Os caminhos que o git lista com `-z`.
+pub(crate) fn paths(root: &Path, args: &[&str]) -> Result<Vec<String>> {
+    Ok(git_ok(root, args)?.split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect())
+}
+
+/// Os arquivos do índice.
+pub fn listed(root: &Path) -> Result<Vec<String>> { paths(root, &["ls-files", "-z"]) }
+
+/// O que existe na pasta e o git ignora. A pasta em que nada é versionado aparece ela mesma, com `/` no fim.
+pub fn all_ignored(root: &Path) -> Result<Vec<String>> { paths(root, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]) }
 
 /// O git ignora o arquivo. O que já está no índice não conta como ignorado.
 pub fn ignored(root: &Path, path: &Path) -> Result<bool> {
     let out = run(git(root).args(["check-ignore", "-q", "--"]).arg(path))?;
-    match out.code {
-        0 => Ok(true),
-        1 => Ok(false),
-        _ => Err(fail(FAILED, hangar_workspace::git::scrub(&out.reason("git check-ignore falhou")))),
-    }
+    yes_or_no(&out, "git check-ignore falhou")
 }
 
 /// O resumo do que está no disco: bytes, bit de execução e destino de link. O git compara o conteúdo já convertido: filtro,

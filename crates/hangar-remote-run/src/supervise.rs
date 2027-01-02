@@ -23,6 +23,7 @@ use crate::paths::replace_root;
 use crate::protocol::{FailReason, Measured, RunRequest, RunState, Status};
 use crate::runs::{Order, Run};
 use crate::turn::{self, Place};
+use crate::written::Before;
 use crate::{role, verdict};
 
 const TICK: Duration = Duration::from_millis(100);
@@ -92,7 +93,7 @@ fn git_stop(reason: FailReason) -> impl Fn(GitError) -> Stop { move |error| Stop
 
 pub fn supervise(home: &Path, run: &Run) -> io::Result<()> {
     let Some(_alive) = run.supervise()? else { return Ok(()) };
-    let status = Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: Some(Measured::default()) };
+    let status = Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: Some(Measured::default()), wrote: None };
     run.set_status(&status)?;
     let mut work = Work { home, run, order: run.order()?, status, used: None, waited: Duration::ZERO };
     let end = match work.go() {
@@ -327,18 +328,29 @@ impl Work<'_> {
         let here = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
         let env = environment(here, &request.env, &request.checkout, &folder);
         let argv: Vec<String> = request.argv.iter().map(|arg| moved(arg, &request.checkout, &folder)).collect();
+        // O `cargo metadata` só diz a pasta certa com o ambiente do comando.
+        let set_env = |command: &mut Command| {
+            command.env_clear().envs(env.iter().map(|(name, value)| (name, value))).env("PATH", path).envs(sharing.env.iter().map(|(name, value)| (name, value)));
+        };
+        let mut metadata = eligible::metadata_command(&argv, &tool.folder(Path::new(&folder), cwd));
+        set_env(&mut metadata);
+        let files = if self.order.source.is_none() { self.run.list()? } else { None };
+        let before = known(build_folders(metadata, Path::new(&folder), tool).and_then(|skip| Before::take(copy, files, skip)));
         let mut repeated = false;
         loop {
             let ceiling = if sharing.script_turn.is_some() { Some(sharing.place.ceiling()?) } else { None };
             let mut command = scoped(&request.id, &argv, ceiling);
-            command.current_dir(cwd).env_clear().envs(env.iter().map(|(name, value)| (name, value))).env("PATH", path)
-                .env("HANGAR_BUILD_WAIT", self.patience().as_secs().to_string()).envs(sharing.env.iter().map(|(name, value)| (name, value)));
+            set_env(&mut command);
+            command.current_dir(cwd).env("HANGAR_BUILD_WAIT", self.patience().as_secs().to_string());
             let (code, seen) = self.execute(command, &log, tool, sharing)?;
             // O teste vermelho também compilou tudo.
             if (code == 0 || (seen.tested && !seen.stale)) && let Err(error) = copy.set_warm(&command_key(request, tool)) {
                 eprintln!("a cópia continua contando como nova para este comando: {error}");
             }
-            if code == 0 { return Ok(code); }
+            if code == 0 {
+                self.status.wrote = before.as_ref().and_then(|before| known(before.written()));
+                return Ok(code);
+            }
             if tool == Tool::Pinned && code == PINNED_BUSY { return Err(Stop(FailReason::Busy, BUSY.into())); }
             if !repeated && role::load(self.home)?.role.installs() {
                 repeated = true;
@@ -444,6 +456,18 @@ impl Work<'_> {
     }
 }
 
+/// Sem saber o que o comando gravou, ele segue, e a origem decide o que vale o verde dele.
+fn known<T>(read: io::Result<T>) -> Option<T> { read.inspect_err(|error| eprintln!("não se sabe o que o comando grava: {error}")).ok() }
+
+/// Onde o comando compila, relativo à cópia: onde o cargo diz e, com o `cargo-pinned`, também onde ele publica.
+fn build_folders(mut metadata: Command, folder: &Path, tool: Tool) -> io::Result<Vec<PathBuf>> {
+    // O que o cargo reclama vai para o registro do supervisor.
+    metadata.arg("--no-deps").stderr(Stdio::inherit());
+    let mut folders = eligible::build_folders(&eligible::read_metadata(metadata)?);
+    if tool == Tool::Pinned { folders.push(folder.join("crates/target")); }
+    Ok(folders.iter().filter_map(|build| build.strip_prefix(folder).ok()).filter(|build| !build.as_os_str().is_empty()).map(Path::to_path_buf).collect())
+}
+
 /// O script soltou a trava dele: acabou de compilar. Antes de ele a pegar (`began`), ela também está livre.
 fn compiled(began: &mut bool, held: bool) -> bool {
     *began |= held;
@@ -531,7 +555,7 @@ mod tests {
         let run = Run::create(home, &order).unwrap().unwrap();
         let _alive = run.supervise().unwrap().unwrap();
         let copy = copies::take(home, &request, true, || Some(u64::MAX)).unwrap().unwrap();
-        let status = Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None };
+        let status = Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None, wrote: None };
         let mut work = Work { home, run: &run, order, status, used: None, waited: Duration::ZERO };
         let sent = thread::scope(|scope| {
             let filling = scope.spawn(|| work.fill_by_files(&copy).map_err(|Stop(_, why)| why));
@@ -608,7 +632,7 @@ mod tests {
         };
         let order = Order { request: request.clone(), source: Some("/h/b".into()) };
         let run = Run::create(home, &order).unwrap().unwrap();
-        let mut work = Work { home, run: &run, order, status: Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None }, used: None, waited: Duration::ZERO };
+        let mut work = Work { home, run: &run, order, status: Status { state: RunState::Preparing, copy: String::new(), installed: Vec::new(), measured: None, wrote: None }, used: None, waited: Duration::ZERO };
         assert_eq!(work.patience(), WAIT_LIMIT);
         work.order.request.max_wait_secs = Some(40);
         work.waited = Duration::from_secs(30);

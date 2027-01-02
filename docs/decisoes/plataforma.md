@@ -244,7 +244,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   cargo. Verde de lá vale; vermelho e falha de máquina repetem aqui, e nenhuma falha de máquina sai como teste reprovado. Quem roda é um
   supervisor fora do servidor, e o comando morre com ele. Sem contato, lá encerra em `EXECUTOR_PATIENCE` e aqui recomeça em
   `ORIGIN_PATIENCE`, que é maior: mude as duas juntas. Pedido sem resposta só se repete aqui cancelado lá ou vencido o prazo. A máquina só
-  ajuda depois que a pessoa escolhe (`role.rs`), e só `sandbox` instala programa; nada é deduzido. Só aceita pedido de máquina cadastrada, sessão vista de fora não manda, e variável ou arquivo novo com cara
+  ajuda depois que a pessoa escolhe (`role.rs`), e só `sandbox` instala programa; nada é deduzido. Verde que gravou arquivo no projeto
+  repete aqui, e por 14 dias o comando não sai. Com `HANGAR_REMOTE_RUN_AUTO=1` quem chamou não sabe do `remote-run`: o que fica aqui não imprime
+  nada, nenhum erro impede o comando, a saída de lá só aparece se o resultado vale, e decidir passa primeiro pelo que não olha o projeto (`known`). Só aceita pedido de máquina cadastrada, sessão vista de fora não manda, e variável ou arquivo novo com cara
   de senha não viaja. Variável posta para o comando (diferente
   da que o shell acima recebeu) que não viaja e que o projeto lê o mantém aqui, como a configuração
   do cargo que muda o resultado e não vai com o código (de fora do checkout ou ignorada pelo git): o teste que depende dela passaria lá
@@ -254,7 +256,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   conferida como coisa de fora, anotada antes de gravar, e tudo se compara com o disco antes de rodar. [Decisão](#comando-em-outra-máquina-01012027) ·
   [Duas cópias e fila](#duas-cópias-e-fila-por-memória-no-comando-em-outra-máquina-02012027) ·
   [Quem termina antes](#quem-termina-antes-no-comando-em-outra-máquina-02012027) ·
-  [Lista de arquivos](#código-por-lista-de-arquivos-no-comando-em-outra-máquina-02012027).
+  [Lista de arquivos](#código-por-lista-de-arquivos-no-comando-em-outra-máquina-02012027) ·
+  [Sem ninguém chamar](#comando-em-outra-máquina-sem-ninguém-chamar-02012027).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
@@ -2117,6 +2120,43 @@ daqui. O Muse recusa senha e cookie, e aceita OAuth ou chave; ChatGPT, Claude e 
 - **Para outra máquina ele vai como sessão.** Um Hangar anterior não lê a origem nova, e a sessão pede a mesma aprovação.
 - **Sem prova:** a conexão real com cada app. Só o endereço no ar mostra se algum deles exige mais do que o padrão pede.
 
+## Comando em outra máquina sem ninguém chamar (02/01/2027)
+
+O agente vai escrever `cargo test` e o comando pode sair sozinho. Quem chama o `remote-run` à mão sabe o que pediu; aqui ninguém sabe, e um verde
+falso ou uma linha a mais na saída viram erro do agente. O modo é o `HANGAR_REMOTE_RUN_AUTO=1`.
+
+- **O que o comando gravou se mede na cópia.** O teste que gera um arquivo sairia verde e sem ele. Na cópia do git compara-se o índice com o
+  disco, e nunca o `git status`: o índice já difere do commit quando a origem tem mudança sem commit. O `update-index --refresh` antes evita que um
+  arquivo só tocado conte. Na cópia por lista, compara-se com a própria lista. Vale também à mão, com a linha que explica.
+- **O resto da cópia se compara com o de antes do comando.** A limpeza deixa toda pasta `target`, e a de outro comando pareceria gravada por este. Só
+  ficam de fora a pasta que o `cargo metadata` diz e, com o `cargo-pinned`, `crates/target`. O ignorado novo conta: ele some da cópia no próximo comando.
+- **Sem saber o que foi gravado, o automático repete aqui.** À mão, a máquina de versão anterior continua valendo. A oferta diz `reports_writes`, e sem
+  isso o automático nem manda.
+- **Arquivo que não viaja e o código cita segura o comando, só no automático.** Vale para o ignorado que existe aqui e para o novo com cara de
+  senha. O nome conta depois de aspas, `/` ou `:` e antes de aspas, `/`, `?` ou `#`: `.env(` também é método, e `sqlite:dev.db?mode=rwc` cita o banco. Com
+  `dotenv` no projeto, o `.env` conta sem ser citado. Pasta inteira, ou nome que outro arquivo versionado também tem, só com a pasta de cima; nos arquivos
+  do próprio pacote vale o caminho a partir dele, porque o teste roda na pasta do pacote. Configuração (`json`, `toml`, `yaml`) conta também sem a extensão.
+  Registro (`.log`), pasta com `CACHEDIR.TAG`, `node_modules`, `target` e `__pycache__` não contam. Os nomes vão numa expressão só: 349 levam 0,23 s, e um a um
+  o `git grep` percorria o projeto por nome. Medido no Hangar em 18 worktrees, com uma imitação da busca fora do Rust: pelo nome solto, 14 ficariam em casa, por
+  `server.log`, `node_modules` e `README.md`; com essas regras, 1, que cita `.claude/plans`. O checkout principal fica, por causa de `backend/peers.json` e outros.
+  Sem prova: projetos públicos. O recém-clonado não tem arquivo ignorado, e não há o que medir nele.
+- **Segredo novo já no stage também segura, calado.** O pacote do git o recusaria só depois de a outra máquina reservar a cópia, e a recusa contaria contra ela.
+- **Uma saída só.** Repetido aqui, um `| grep FAILED` contaria em dobro. Fora de um terminal a saída de lá fica num arquivo sem nome em
+  `~/.hangar/remote-runs`, e não no `/tmp`, que costuma ser memória. Sem conseguir abri-lo, ou num terminal, sai na hora. Encerrado por HUP, INT ou TERM,
+  sai o que chegou, com uma linha dizendo que é parcial, enquanto o cancelamento já vai: quem mandou o sinal pode ter parado de ler. Limite aceito: quem fecha o cano antes do fim (`| head`) só é percebido no fim.
+- **O envio tem o tempo que o comando levaria aqui, ou 60 s sem medida, mais a espera já aceita.** A espera pela cópia corre dentro do mesmo pedido, e
+  não dá para separá-la daqui. Vencido, cancela lá antes de rodar aqui, e a rodada conta contra aquela máquina.
+- **Decidir barato primeiro.** Olhar o projeto custava 0,43 s. Antes disso: subcomando, chave desligada, sandbox e a mediana curta, com a mesma chave do
+  histórico, que só pede a raiz e o `origin`. Do histórico só se interpretam as linhas do comando.
+- **O que não pode sair também se mede.** Variável posta para ele, arquivo ignorado citado ou pacote de fora do projeto só aparecem olhando o projeto, e sem medida
+  um comando curto pagaria isso toda vez. Ele roda como filho e é anotado como as outras rodadas de casa: é o mesmo comando, aqui. Com a chave desligada, num
+  sandbox ou fora de um repositório a resposta é imediata, e não se anota.
+- **Dentro de um sandbox, fica.** No do Codex o Hangar não se alcança, e no do Claude não devia. `NoNewPrivs: 1` reconhece os dois.
+- **`cargo test` verde lá não refaz o executável daqui.** Se existe um do pacote, sai uma linha.
+- **Variável, e não opção.** Um binário anterior recusaria a opção e o `cargo` pararia; a variável ele ignora. Ela sai do ambiente do comando.
+- **A chave de mandar tem arquivo próprio (`remote-runs-origin.json`).** O do `role` recusa campo desconhecido, e a versão anterior pararia de ajudar.
+  Ilegível, fica em casa: pode ser o de quem desligou.
+
 ## A tela dos comandos pesados (02/01/2027)
 
 O dono aprovou uma tela única com todas as máquinas, no lugar de uma escolha dentro da página de cada uma.
@@ -2186,7 +2226,8 @@ forte livre, a viagem perde. Por isso a escolha é uma conta, feita na origem co
   desconhecido, e a máquina sem vaga e sem prazo fica fora.
 - **Em casa a espera se mede por fora.** Ler a saída do cargo tiraria as cores e o terminal; o kernel diz se ele está parado na trava da pasta ou na vez da
   máquina. Suspenso com Ctrl+Z, o tempo não serve de medida. O comando vira filho, na primeira rodada e na repetição, e este processo morre do mesmo sinal que
-  ele. O que não pode sair daqui continua no lugar deste processo e sem anotação.
+  ele. Chamado à mão, o que não pode sair daqui continua no lugar deste processo e sem anotação; no automático
+  [ele se anota](#comando-em-outra-máquina-sem-ninguém-chamar-02012027).
 - **O sinal só se repassa se o comando continuar vivo 1 s depois.** Mandado ao grupo inteiro, ele já chegou ao comando, e o segundo cortaria os testes à força.
 - **A espera prometida vai no pedido, com 15 s de folga, e quem a cobra é a executora.** Ela também espera a cópia antes de o código chegar, quando a origem ainda não
   lê a saída.
