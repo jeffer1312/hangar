@@ -213,6 +213,7 @@ pub const TIPS: &[Tip] = &[
     sighted(step("health-machines", anchors::HEALTH_MACHINES, "tour_tip_health_machines_title", "tour_tip_health_machines_body")),
     sighted(step("music", anchors::MUSIC, "tour_tip_music_title", "tour_tip_music_body")),
     sighted(step("status-tabs", anchors::STATUS_TABS, "tour_tip_status_tabs_title", "tour_tip_status_tabs_body")),
+    sighted(step("heavy-commands", anchors::HEAVY_COMMANDS, "tour_tip_heavy_commands_title", "tour_tip_heavy_commands_body")),
     sighted(step("company", anchors::COMPANY, "tour_tip_company_title", "tour_tip_company_body")),
     sighted(step("company-photo", anchors::COMPANY_PHOTO, "tour_tip_company_photo_title", "tour_tip_company_photo_body")),
     sighted(step("webhooks", anchors::WEBHOOKS, "tour_tip_webhooks_title", "tour_tip_webhooks_body")),

@@ -165,6 +165,12 @@ pub const CHARACTER_BREATHE: Duration = Duration::from_millis(2417);
 pub const CHARACTER_OUT: Spec = Spec::new(140, EASE);
 pub const CHARACTER_IN: Spec = Spec::new(180, EASE).after(140);
 pub const CHARACTER_GROW: Spec = Spec::new(750, EASE).after(140);
+/// Comandos pesados: o indicador indo de uma escolha a outra, o bloco extra abrindo e fechando, a barra de carga andando, e o
+/// destaque de quem roda acendendo junto com a linha de estado que troca.
+pub const HEAVY_SLIDE: Spec = Spec::new(320, EASE_IN_OUT);
+pub const HEAVY_FOLD: Spec = Spec::new(420, EASE_IN_OUT);
+pub const HEAVY_LOAD: Spec = Spec::new(1400, EASE_OUT_WEB);
+pub const HEAVY_LIGHT: Spec = Spec::new(350, EASE_OUT_WEB);
 /// O aviso no pé da janela subindo.
 pub const PAGE_TOAST: Spec = Spec::new(250, [0.2, 0.8, 0.2, 1.]);
 /// Quanto tempo segurar "Segure para apagar".

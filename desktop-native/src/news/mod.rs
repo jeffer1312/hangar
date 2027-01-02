@@ -89,6 +89,7 @@ mod scheduled_hidden;
 mod scheduled_machines;
 mod scheduled_session;
 mod scheduled_webhook;
+mod heavy_commands;
 mod hide_from_list;
 mod group_tags;
 mod health_icon;
@@ -254,6 +255,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "antigravity-outra-conta" => Some(agy_account::render),
         "contagens-anonimas" => Some(telemetry_consent::render),
         "maquina-sugerida" => Some(placement_suggest::render),
+        "comandos-pesados" => Some(heavy_commands::render),
         "continuar-depois-da-queda" => Some(auto_continue::render),
         "skills-mcp" => Some(resource_catalog::render),
         "filhas-ligadas" => Some(linked_children::render),

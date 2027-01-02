@@ -84,6 +84,16 @@ pub fn portable(argv: &[String]) -> Result<Tool, Stay> {
     Ok(tool)
 }
 
+/// O comando como a tela o mostra: `cargo test`, sem opções nem nomes de teste.
+pub fn label(argv: &[String]) -> String {
+    let sub = match argv.get(1 + usize::from(toolchain_arg(argv).is_some())).map(String::as_str).unwrap_or_default() {
+        "c" => "check",
+        "t" => "test",
+        other => other,
+    };
+    format!("cargo {sub}")
+}
+
 /// A versão e a arquitetura do cargo que o comando usaria: o `rust-toolchain.toml` da pasta e o `+toolchain` decidem.
 /// `install`: o rustup pode baixar a que falta.
 pub fn cargo_version(toolchain: Option<&str>, folder: &Path, path: &std::ffi::OsStr, install: bool) -> std::io::Result<String> {

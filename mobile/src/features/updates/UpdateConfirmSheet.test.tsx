@@ -66,6 +66,7 @@ vi.mock('./CliproxyWizardAnimation', () => ({ CliproxyWizardAnimation: () => nul
 vi.mock('./SpeedChoiceAnimation', () => ({ SpeedChoiceAnimation: () => null }));
 vi.mock('./WorktreeFreshAnimation', () => ({ WorktreeFreshAnimation: () => null }));
 vi.mock('./NewChatMenusAnimation', () => ({ NewChatMenusAnimation: () => null }));
+vi.mock('./HeavyCommandsAnimation', () => ({ HeavyCommandsAnimation: () => null }));
 vi.mock('./ScheduledTasksAnimation', () => ({ ScheduledTasksAnimation: () => null }));
 vi.mock('./PluginsAnimation', () => ({ PluginsAnimation: () => null }));
 vi.mock('./UpdatesManualAnimation', () => ({ UpdatesManualAnimation: () => null }));
