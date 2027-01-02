@@ -8,8 +8,7 @@ use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use hangar_machine_move::incoming::blocking;
-use hangar_remote_run::output;
-use hangar_remote_run::packages;
+use hangar_remote_run::{copies, output, packages};
 use hangar_remote_run::protocol::{CHUNK_BYTES, Chunk, FailReason, Package, RunRequest, RunState, Status};
 use hangar_remote_run::role::{self, Config, Role};
 use hangar_remote_run::runs::{self, Order, Run};
@@ -29,7 +28,7 @@ fn unknown() -> OpenError { OpenError::new(404, "remote_run_unknown", "esta máq
 
 fn run_of(st: &AppState, id: &str) -> Result<Run, OpenError> { Run::of(&st.accounts.env.home, id).ok_or_else(unknown) }
 
-/// `GET`/`PUT /api/remote-runs/config`: o que esta máquina faz pelas outras.
+/// `GET`/`PUT /api/remote-runs/config`: o que esta máquina faz pelas outras, o que roda agora e a folga dela.
 pub async fn config(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
     if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
     let chosen = if request.method() == Method::PUT {
@@ -39,11 +38,20 @@ pub async fn config(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     reply(blocking(move || {
         if let Some(config) = chosen { role::save(&home, config).map_err(io)?; }
         let server = std::env::current_exe().map_err(io)?;
+        let (seen, load) = (runs::activity(&home, std::time::SystemTime::now()), hangar_status::host::placement_load());
         Ok((StatusCode::OK, json!({
             "role": role::load(&home).map_err(io)?.role,
             "supported": cfg!(target_os = "linux"),
+            "os": std::env::consts::OS,
             "packages_ready": packages::ready(),
             "packages_command": format!("sudo {} remote-run-allow-packages", server.display()),
+            "running": seen.running,
+            "last_at": seen.last_at,
+            "disk_free": hangar_status::host::free_bytes(&home),
+            "disk_needed": copies::DISK_TO_START,
+            "cpu_pct": load.cpu_pct,
+            "mem_total": load.mem_total,
+            "mem_available": load.mem_available,
         })))
     }).await)
 }
