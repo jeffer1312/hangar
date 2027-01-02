@@ -72,12 +72,12 @@ pub fn command_key(request: &RunRequest, tool: Tool) -> String {
     hangar_core::ids::sha256_hex(text.as_bytes())[..16].to_owned()
 }
 
-/// O comando escolhe quais testes rodar.
+/// O comando escolhe quais testes rodar, ou só os lista.
 pub fn filtered(argv: &[String]) -> bool {
     /// As opções comuns cujo valor vem no argumento seguinte, e não é filtro.
     const WITH_VALUE: [&str; 21] = ["-p", "--package", "--exclude", "-F", "--features", "--bin", "--example", "--test", "--bench", "--target", "--manifest-path",
         "--profile", "--cargo-profile", "-j", "--jobs", "--build-jobs", "--color", "-Z", "--test-threads", "--format", "--retries"];
-    const FILTERS: [&str; 8] = ["-E", "--filterset", "--filter-expr", "--partition", "--skip", "--ignored", "--include-ignored", "--run-ignored"];
+    const FILTERS: [&str; 9] = ["--list", "-E", "--filterset", "--filter-expr", "--partition", "--skip", "--ignored", "--include-ignored", "--run-ignored"];
     let mut args = argv.iter().skip(1 + usize::from(eligible::toolchain_arg(argv).is_some())).map(String::as_str);
     match args.next() {
         Some("t" | "test") => {}
@@ -154,7 +154,7 @@ mod tests {
         for whole in ["cargo test -p a --test it -j 4", "cargo t -- --nocapture --test-threads 1", "cargo nextest run -p a --no-fail-fast", "cargo check -p a", "cargo clippy -- -D warnings"] {
             assert!(!of(whole), "{whole}");
         }
-        for some in ["cargo test um::teste", "cargo +stable test -p a -- --exact x", "cargo test -- --skip x", "cargo test -- --ignored", "cargo nextest run -E test(x)", "cargo nextest run x"] {
+        for some in ["cargo test um::teste", "cargo +stable test -p a -- --exact x", "cargo test -- --skip x", "cargo test -- --ignored", "cargo test -- --list", "cargo nextest run -E test(x)", "cargo nextest run x"] {
             assert!(of(some), "{some}");
         }
     }
