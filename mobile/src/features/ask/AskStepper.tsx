@@ -1,9 +1,11 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, Text, TextInput, View, type ScrollViewProps } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { questionImages, splitRecommendation, type AnswerItem, type AskQuestionPayload } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { buildAnswers, type PickState } from './buildAnswers';
+import { questionSize } from './questionSize';
 import { askDraftKey, clearAskDraft, readAskDraft, saveAskDraft } from './askDraft';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
@@ -34,6 +36,7 @@ export function AskStepper(props: Props) {
 
 function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, serverId }: Props) {
   const { theme } = useUnistyles();
+  const insets = useSafeAreaInsets();
   const displayed = { ...payload };
   const questions = payload.questions ?? [];
 
@@ -134,10 +137,15 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
     </Pressable>
   );
 
+  const scroll: ScrollViewProps = {
+    contentContainerStyle: [styles.scroll, { paddingBottom: insets.bottom + theme.base.space[6] }],
+    keyboardShouldPersistTaps: 'handled', keyboardDismissMode: 'on-drag',
+  };
+
   // Revisão quando step fora das perguntas
   if (step >= questions.length) {
     return (
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+      <ScrollView {...scroll}>
         {more}
         {/* Escolha única avança sozinha ao tocar: sem esta volta, um toque errado na ÚLTIMA
             pergunta (ou na única) só tinha saída pelo cancelar, que descarta tudo. */}
@@ -190,7 +198,7 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
   const directTextOnly = (isCodex || isAntigravity) && q.options.length === 0;
 
   return (
-    <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+    <ScrollView {...scroll}>
       {more}
       <View style={styles.stepNav}>
         {step > 0 ? back : null}
@@ -200,7 +208,7 @@ function AskStepperContent({ scope, payload, onSubmit, onClose, sessionName, ser
         <Text style={[styles.counter, { color: theme.tokens.text.muted }]}>{step + 1} / {questions.length}</Text>
       </View>
 
-      <QuestionText style={styles.question}>{q.question}</QuestionText>
+      <QuestionText style={[styles.question, styles[questionSize(q.question)]]}>{q.question}</QuestionText>
       {sessionName && images.length ? (
         <Suspense fallback={null}><CitedFiles refs={images} sessionName={sessionName} serverId={serverId} /></Suspense>
       ) : null}
@@ -330,15 +338,14 @@ const styles = StyleSheet.create((theme) => ({
   scroll: {
     paddingHorizontal: theme.base.space[5],
     paddingTop: theme.base.space[6],
-    paddingBottom: theme.base.space[8],
     gap: theme.base.space[3],
   },
   topic: { ...theme.type.control, color: theme.accentText },
   navTopic: { flexShrink: 1, marginRight: 'auto' },
-  question: {
-    fontSize: theme.base.text.xxl, lineHeight: 34, letterSpacing: -0.75, fontWeight: theme.base.weight.semibold,
-    color: theme.tokens.text.primary,
-  },
+  question: { fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
+  questionShort: { fontSize: theme.base.text.xxl, lineHeight: 34, letterSpacing: -0.75 },
+  questionMedium: { fontSize: theme.base.text.xl, lineHeight: 28, letterSpacing: -0.4 },
+  questionLong: { fontSize: theme.base.text.lg, lineHeight: 26, letterSpacing: -0.25 },
   group: {
     marginTop: theme.base.space[3], borderColor: theme.tokens.border.default,
     borderRadius: theme.base.radius.lg, borderWidth: 1, overflow: 'hidden',

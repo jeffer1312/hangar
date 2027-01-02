@@ -1,8 +1,9 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { BackHandler, Platform, Pressable, View } from 'react-native';
+import { BackHandler, Platform } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
 import { ActivityPanel } from '../../../../src/features/activity/ActivityPanel';
+import { OverlayPanel } from '../../../../src/ui/OverlayPanel';
 
 export default function ActivitySheet() {
   const { theme } = useUnistyles();
@@ -39,16 +40,7 @@ export default function ActivitySheet() {
 
   const panel = <ActivityPanel serverId={serverId} name={name} openAgent={params.agent} openTitle={params.title} focused={focused} onBackRequest={registerBack} onClose={close} />;
 
-  if (Platform.OS === 'android') {
-    return (
-      <View style={styles.overlay}>
-        <Pressable accessible={false} style={styles.backdrop} onPress={close} />
-        <View style={[styles.panel, { backgroundColor }]} accessibilityViewIsModal>
-          {panel}
-        </View>
-      </View>
-    );
-  }
+  if (Platform.OS === 'android') return <OverlayPanel onClose={close}>{panel}</OverlayPanel>;
 
   return (
     <>
@@ -57,9 +49,3 @@ export default function ActivitySheet() {
     </>
   );
 }
-
-const styles = StyleSheet.create({
-  overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.32)' },
-  backdrop: { flex: 1 },
-  panel: { height: '92%' },
-});
