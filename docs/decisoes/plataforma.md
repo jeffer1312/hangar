@@ -2091,10 +2091,12 @@ conversa ocupa pouco, quem pesa é o comando. Aqui só o comando viaja.
   cargo decide pela data do arquivo. O pacote parte dos commits que a cópia tem, e não do que o origin publicou.
 - **Cada comando apaga os ignorados da cópia, menos o `target`.** Um arquivo que um teste anterior gerou lá faria passar o que aqui falha.
   Limite aceito: o `build.rs` que grava código ignorado fora do `OUT_DIR` não roda de novo, e o comando sai vermelho lá e se repete aqui.
-- **As duas máquinas comparam os bytes no disco, e não o que o git diz.** Filtro (`filter=`), quebra de linha e `$Id$` são convertidos pela
+- **As duas máquinas comparam o que está no disco, e não o que o git diz.** Filtro (`filter=`), quebra de linha e `$Id$` são convertidos pela
   configuração de cada máquina, e o git desfaz a conversão antes de comparar; o arquivo marcado com `assume-unchanged` ele nem olha. Reler
   9 mil arquivos custa cerca de 0,5 s de cada lado, e recusar caso a caso deixava passar uns e barrava repositório comum.
-  Limite aceito: com `core.fileMode=false`, o bit de execução do disco não entra na comparação.
+  O bit de execução e o destino dos links entram na conta pelo mesmo motivo.
+- **A entrada do comando não viaja.** Arquivo na entrada (`< dados.txt`) faz o comando rodar aqui. Limite aceito: dados vindos por um cano
+  (`gera | cargo test`) não são percebidos, porque o agente costuma abrir os comandos com um cano vazio, e recusar todos desligaria o recurso.
 - **Arquivo com cara de senha se confere no pacote pronto.** O stage pode mudar durante a montagem.
 - **Supervisor em escopo próprio do systemd.** No processo do servidor, uma atualização mataria o comando. Sem o systemd da pessoa a máquina
   recusa. O escopo do comando é outro, preso ao dele, para o teto de memória não derrubar quem dá a notícia.

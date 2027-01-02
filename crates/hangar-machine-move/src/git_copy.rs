@@ -66,10 +66,10 @@ pub fn apply(copy: &Path, bundle: &Path, manifest: &GitManifest, disk: &str, kee
     if git_ok(copy, &["write-tree"])? != tree || run(git(copy).args(["diff-files", "--quiet"]))?.code != 0 {
         return Err(fail(VERIFY_FAILED, "os arquivos da cópia diferem dos da origem"));
     }
-    if disk_digest(&|| git(copy))? != disk {
+    if disk_digest(copy, &|| git(copy))? != disk {
         // O índice diria que eles estão em dia: sem ele, a próxima vez regrava todos.
         fs::remove_file(copy.join(".git").join("index")).map_err(|e| fail(FAILED, format!("apagar o índice da cópia: {e}")))?;
-        return Err(fail(ALTERED, "os arquivos no disco não são os que o git guarda: filtro, quebra de linha ou arquivo que ele foi mandado não olhar"));
+        return Err(fail(ALTERED, "os arquivos no disco não são os que o git guarda: filtro, quebra de linha, permissão, link ou arquivo que ele foi mandado não olhar"));
     }
     Ok(())
 }
@@ -191,6 +191,26 @@ mod tests {
         fs::write(work.join("same.rs"), "outro").unwrap();
         assert_eq!(once("nao-olha"), Err(ALTERED));
         sh(&work, &["update-index", "--no-assume-unchanged", "same.rs"]);
+        // O nome entre aspas não pode ser lido como o do arquivo sem elas.
+        fs::write(work.join("\"new.rs\""), "um\r\n").unwrap();
+        fs::write(work.join("duas\nlinhas"), "um\n").unwrap();
+        std::os::unix::fs::symlink("same.rs", work.join("link")).unwrap();
+        sh(&work, &["add", "link"]);
+        assert_eq!(once("nomes-e-link"), Ok(()));
+        sh(&work, &["config", "core.autocrlf", "input"]);
+        fs::write(work.join("new.rs"), "um\n").unwrap();
+        assert_eq!(once("nome-entre-aspas"), Err(ALTERED));
+        sh(&work, &["config", "--unset", "core.autocrlf"]);
+        sh(&work, &["config", "core.symlinks", "false"]);
+        fs::remove_file(work.join("link")).unwrap();
+        fs::write(work.join("link"), "same.rs").unwrap();
+        assert_eq!(once("link-vira-arquivo"), Err(ALTERED));
+        sh(&work, &["config", "--unset", "core.symlinks"]);
+        fs::remove_file(work.join("link")).unwrap();
+        sh(&work, &["config", "core.fileMode", "false"]);
+        fs::set_permissions(work.join("same.rs"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(once("programa-so-aqui"), Err(ALTERED));
+        sh(&work, &["config", "core.fileMode", "true"]);
         fs::write(copy.join(".git/info/attributes"), "*.rs filter=x\n").unwrap();
         sh(&copy, &["config", "filter.x.smudge", "tr a-z A-Z"]);
         sh(&copy, &["config", "filter.x.clean", "tr A-Z a-z"]);

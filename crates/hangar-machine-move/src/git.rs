@@ -248,16 +248,27 @@ pub fn ignored(root: &Path, path: &Path) -> Result<bool> {
     }
 }
 
-/// O resumo dos bytes de cada arquivo no disco. O git compara o conteúdo já convertido: filtro, quebra de linha e arquivo que
-/// ele foi mandado não olhar passariam iguais. `git`: com o índice que diz quais arquivos.
-pub(crate) fn disk_digest(git: &dyn Fn() -> Command) -> Result<String> {
-    let staged = ok(git().args(["ls-files", "-s", "-z"]))?;
-    let files: String = staged.split('\0').filter_map(|entry| entry.split_once('\t')).filter(|(meta, _)| meta.starts_with("100"))
-        .map(|(_, path)| format!("{path}\n")).collect();
-    let hashes = process::run_program_with_input(git().args(["hash-object", "--no-filters", "--stdin-paths"]), files.as_bytes(), TIMEOUT)
-        .map_err(|e| fail(FAILED, e.detail.as_str().unwrap_or("git falhou").to_owned()))?;
-    if hashes.code != 0 { return Err(fail(FAILED, hangar_workspace::git::scrub(&hashes.reason("git hash-object falhou")))); }
-    Ok(hangar_core::ids::sha256_hex((files + &hashes.stdout).as_bytes()))
+/// O resumo do que está no disco: bytes, bit de execução e destino de link. O git compara o conteúdo já convertido: filtro,
+/// quebra de linha e arquivo que ele foi mandado não olhar passariam iguais. `git`: com o índice que diz quais arquivos.
+pub(crate) fn disk_digest(root: &Path, git: &dyn Fn() -> Command) -> Result<String> {
+    let listed = ok(git().args(["ls-files", "--cached", "-z"]))?;
+    let mut all = String::new();
+    for name in listed.split('\0').filter(|name| !name.is_empty()) {
+        let path = root.join(name);
+        let (kind, bytes) = on_disk(&path).map_err(|e| fail(FAILED, format!("ler {name}: {e}")))?;
+        all.push_str(&format!("{kind} {} {name}\0", hangar_core::ids::sha256_hex(&bytes)));
+    }
+    Ok(hangar_core::ids::sha256_hex(all.as_bytes()))
+}
+
+fn on_disk(path: &Path) -> std::io::Result<(&'static str, Vec<u8>)> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_symlink() { return Ok(("link", fs::read_link(path)?.into_os_string().into_encoded_bytes())); }
+    #[cfg(unix)]
+    let runs = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o100 != 0;
+    #[cfg(not(unix))]
+    let runs = false;
+    Ok((if runs { "program" } else { "file" }, fs::read(path)?))
 }
 
 /// O `origin` sem usuário e senha: é o que vai na oferta, no manifesto e nos registros.
@@ -337,7 +348,7 @@ pub fn export_from(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64, lea
     }
     export_with(git_cwd, id, out_dir, max_bytes, leave, &here, false, |job, export| {
         let git = || { let mut git = job.git(); git.env("GIT_INDEX_FILE", &job.temp_index); git };
-        let disk = disk_digest(&git)?;
+        let disk = disk_digest(git_cwd, &git)?;
         // Salvo depois do retrato, ele não bateria com o resumo, e a cópia regravaria tudo à toa.
         if run(git().args(["diff-files", "--quiet"]))?.code != 0 { return Err(fail(FAILED, "um arquivo mudou enquanto o pacote era montado")); }
         Ok(Sent { added: job.added(&export.manifest)?, disk })
