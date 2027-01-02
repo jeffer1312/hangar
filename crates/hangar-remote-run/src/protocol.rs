@@ -105,8 +105,11 @@ pub struct Measured {
     pub copy_wait: f64,
     /// A espera pela memória e pela vez de compilar: fica dentro da execução.
     pub turn_wait: f64,
-    /// Nenhum comando tinha terminado bem nesta cópia.
+    /// Este comando nunca tinha compilado inteiro nesta cópia.
     pub cold: bool,
+    /// Nenhum comando tinha: a cópia é nova, e o código foi inteiro.
+    #[serde(default)]
+    pub empty: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -205,8 +208,11 @@ impl std::fmt::Display for Refused {
 pub struct Offer {
     /// `None`: aceita.
     pub refused: Option<Refused>,
-    /// A cópia que o comando usaria já tem o projeto compilado.
+    /// O comando já compilou inteiro na cópia que usaria.
     pub warm: bool,
+    /// Nenhum comando compilou nela: o código vai inteiro.
+    #[serde(default)]
+    pub empty: bool,
     pub slot: Slot,
     pub free_memory: u64,
 }
@@ -259,7 +265,7 @@ mod tests {
 
     #[test]
     fn state_and_output_survive_the_trip() {
-        let measured = Some(Measured { copy_wait: 1.5, turn_wait: 0.0, cold: true });
+        let measured = Some(Measured { copy_wait: 1.5, turn_wait: 0.0, cold: true, empty: true });
         let status = Status { state: RunState::Exited { code: 101 }, copy: "/c".into(), installed: Vec::new(), measured };
         let text = serde_json::to_string(&Chunk::new(status.clone(), 7, b"\x01ok\xff")).unwrap();
         let back: Chunk = serde_json::from_str(&text).unwrap();
