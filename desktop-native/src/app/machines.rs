@@ -2744,6 +2744,8 @@ impl Hangar {
             .child(remove)
     }
 
+    pub(super) fn developer_mode_on(&self) -> bool { self.machines.dev_mode.ok().and_then(|mode| mode.as_ref()).is_some_and(|mode| mode.developer) }
+
     /// O interruptor do modo desenvolvedor do servidor ativo, no detalhe desta máquina e na página Sobre. Convidado não
     /// troca; servidor sem a troca ou máquina sem migrar (`Ok(None)`) não oferece.
     pub(super) fn render_dev_mode(&self, cx: &mut Context<Self>) -> Option<Div> {

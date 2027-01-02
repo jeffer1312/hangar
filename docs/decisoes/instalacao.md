@@ -149,9 +149,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `api` do servidor ativo. "Servidor desatualizado" só com `CLIENT_API` do app > `api` do servidor
   ativo, nunca por contagem de commits. Oferta republicada exigindo mais no meio do clique é
   descartada calada e o próximo ciclo refaz o plano.
-- **O Atualizar do app em Configurações › Sobre nunca fica mudo.** Com app novo que o clique não instala, a linha diz
-  o que falta (o servidor deste sistema sair, ou o servidor em uso ser atualizado), e o clique relê o servidor na rede
-  antes de decidir. [Motivo](#o-atualizar-da-página-sobre-não-fica-mudo-24122026).
+- **Configurações › Sobre tem um botão só, que segue o Atualizar do topo e nunca fica mudo.** O servidor que o topo não
+  atualiza (mudanças locais, servidor fora da lista, canal recém-aplicado) vai pela atualização da própria página, que é
+  o caminho de forçar. Com app novo que o clique não instala, o cartão diz o que falta (o servidor deste sistema
+  sair, ou o servidor em uso ser atualizado), e o clique relê o servidor na rede antes de decidir.
+  [Motivo](#o-atualizar-da-página-sobre-não-fica-mudo-24122026) · [Botão único](#um-botão-só-na-página-sobre-02012027).
 - **App só instala depois do servidor, e a ordem sobrevive a reabrir o app.** Depois do desfecho
   `Updated`, o app relê `/api/client-api` e só instala se couber; não coube (API desconhecida,
   oferta republicada, instalação manual), o servidor sai como sucesso e o app fica calado para o
@@ -2401,6 +2403,13 @@ haver app novo, e o clique caía no caso vazio do `run_local`. Às 08:28 uma pes
 de baixo funcionando: o de baixo busca o alvo na hora, e o do app decidia pelo estado guardado, relido ao abrir, a cada
 6 h ou pelo "Procurar", que a linha esconde quando há app novo. A causa saiu do código e dos horários de publicação; o
 caso não foi reproduzido num Windows.
+
+## Um botão só na página Sobre (02/01/2027)
+
+A página tinha um Atualizar do app e outro do servidor, cada um com a própria busca, e um terceiro no canal de testes. O do
+app já atualizava o servidor desta máquina antes, igual ao do topo, e o dono achou os dois confusos. O botão único decide em
+`action` (`desktop-native/src/app/device/about.rs`): primeiro o servidor da conexão que o topo não cobre, depois o plano do
+topo, depois o servidor que o topo deixou de fora. Assim o caminho de forçar continua existindo sem um segundo botão.
 
 ## Node no Mac sem Homebrew (26/12/2026)
 
