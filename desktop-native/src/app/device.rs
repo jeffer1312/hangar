@@ -1,6 +1,8 @@
 //! Páginas Geral, Diário de uso e Sobre. Idioma e moeda são deste computador (mesmo arquivo da Aparência);
 //! cotação, diário e atualização vêm do servidor conectado, em pedidos numerados: resposta de pedido anterior
 //! ao último é descartada. O que a tela mostra é preparado na chegada da resposta, nunca no desenho.
+mod about;
+
 use super::*;
 use super::settings::{Page, SettingsPage, segments, settings_alert_banner, settings_box};
 use crate::appearance::{self, Currency, DeliveryMode, Language};
@@ -113,7 +115,11 @@ struct DiaryLine { when: String, event: String, context: String, level: Level }
 /// `missing`: servidor anterior à rota do diário; não é falha, só não há o que mostrar.
 pub(super) struct Diary { days: u64, bytes: u64, keep: u64, lines: Vec<DiaryLine>, missing: bool }
 
-pub(super) struct ServerVersion { version: String, local: bool, ts: Option<String>, channel: String }
+pub(super) struct ServerVersion { version: String, local: bool, ts: Option<String>, channel: String,
+    /// A publicada, quando difere da que está no ar.
+    next: Option<String>,
+    /// O Atualizar do topo o pula, e a página o atualiza à força.
+    forceable: bool }
 
 /// Onde está a atualização que este app mandou (ou achou rodando).
 #[derive(Clone, PartialEq)]
@@ -233,6 +239,11 @@ pub(super) struct Device {
     /// Resultado da última procura: quantas mudanças há (0 = em dia).
     search: Option<Result<usize, String>>,
     searching: bool,
+    /// "Avançado" da página Sobre aberto.
+    advanced_open: bool,
+    /// No último aviso, o atualizador estava ocupado, e se passou da procura (trocou servidor, app ou máquinas).
+    updater_busy: bool,
+    updater_worked: bool,
     /// Lendo avisos e novidades antes do "Atualizar?" (Sobre e Servidores).
     pub(super) notes_loading: bool,
     run: Option<Run>,
@@ -345,18 +356,38 @@ fn parse_version(value: &Value) -> ServerVersion {
     let raw = value.pointer("/versao_legivel/backend").and_then(Value::as_str)
         .or_else(|| value.pointer("/versoes/backend").and_then(Value::as_str)).unwrap_or("?");
     let (version, local) = legible(raw);
-    ServerVersion { version, local, ts: value.pointer("/estado/ts").and_then(Value::as_str).map(str::to_owned), channel: crate::update::alvo(value) }
+    let next = value.pointer("/versao_legivel/remoto").and_then(Value::as_str).map(|raw| legible(raw).0).filter(|next| *next != version);
+    ServerVersion { version, local, next, forceable: crate::update::forceable(value), ts: value.pointer("/estado/ts").and_then(Value::as_str).map(str::to_owned), channel: crate::update::alvo(value) }
 }
 
 /// Mudanças à espera: commits novos, o servidor rodando código diferente do que está no disco, ou um aviso a aceitar.
 fn pending(value: &Value) -> usize {
     let behind = value.get("atras").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let available = ["atualizacao_disponivel", "pending_warning"].iter().any(|key| value.get(*key).and_then(Value::as_bool) == Some(true));
-    let stale = value.pointer("/versoes/repo") != value.pointer("/versoes/backend");
-    if available || stale { behind.max(1) } else { 0 }
+    if crate::update::behind(value) { behind.max(1) } else { 0 }
+}
+
+/// As mudanças à espera; `Err` quando não há nenhuma à vista mas o servidor não conseguiu procurar.
+fn found(value: &Value) -> Result<usize, String> {
+    match (pending(value), crate::update::search_error(value)) { (0, Some(reason)) => Err(reason), (count, _) => Ok(count) }
 }
 
 impl Hangar {
+    /// O atualizador terminou: a página aberta relê o servidor, senão ofereceria de novo a versão que acabou de entrar.
+    pub(super) fn updater_moved(&mut self, busy: bool, step: crate::update::PageStep, cx: &mut Context<Self>) {
+        use crate::update::PageStep;
+        self.device.updater_worked |= matches!(step, PageStep::Server { .. } | PageStep::Restarting | PageStep::App | PageStep::Machines);
+        let finished = std::mem::replace(&mut self.device.updater_busy, busy) && !busy;
+        // Uma rodada que deu certo vale mais que o desfecho anterior da página e que o canal recém-aplicado.
+        if finished && std::mem::take(&mut self.device.updater_worked) && !matches!(step, PageStep::Failed(_)) {
+            if matches!(self.device.run, Some(Run::Done { .. })) { self.device.run = None; }
+            self.device.channel.applied = false;
+        }
+        // Uma procura da página em curso já traz o estado novo.
+        if !finished || self.device.searching { return; }
+        self.device.search = None;
+        if self.settings == Some(Page::About) { self.load_about(false, cx); }
+    }
+
     pub(super) fn money(&self, usd: f64) -> String { money(usd, appearance::get().currency, self.device.rate_value()) }
 
     /// Nova conexão: nada do servidor anterior fica na tela, e a cotação é pedida para os custos.
@@ -735,13 +766,25 @@ impl Hangar {
                 }
             }
             DeviceReply::About(seq, search, result) => {
-                let pending_count = result.as_ref().ok().map(pending);
+                let found = result.as_ref().ok().map(found);
+                let snapshot = result.as_ref().ok().cloned();
                 let running = result.as_ref().ok().and_then(|v| v.pointer("/estado/fase")).and_then(Value::as_str) == Some("rodando");
                 let failure = result.as_ref().err().map(Self::failure);
                 if !self.device.about.finish(seq, result.map(|v| parse_version(&v)).map_err(|e| Self::failure(&e))) { return; }
-                if search {
-                    self.device.searching = false;
-                    self.device.search = Some(pending_count.ok_or_else(|| failure.unwrap_or_default()));
+                if search { self.device.searching = false; }
+                match found {
+                    Some(Ok(count)) => self.device.search = Some(Ok(count)),
+                    Some(Err(reason)) if search => self.device.search = Some(Err(reason)),
+                    // Sem ter procurado, o "em dia" de antes não vale mais.
+                    Some(Err(_)) => self.device.search = self.device.search.take().filter(Result::is_err),
+                    None if search => self.device.search = Some(Err(failure.unwrap_or_default())),
+                    // A releitura falhou: a versão achada antes continua à espera, mas o "em dia" não vale mais.
+                    None => self.device.search = self.device.search.take().filter(|last| *last != Ok(0)),
+                }
+                // O atualizador decide pelo mesmo estado que a página mostra, sem esperar a leitura dele.
+                if let Some((api, state)) = self.api.as_ref().zip(snapshot) && let Some(updater) = Self::updater(cx) {
+                    let identity = api.identity();
+                    updater.update(cx, |updater, cx| updater.page_read(&identity, state, cx));
                 }
                 // Atualização em curso, mandada daqui antes ou por outra tela: acompanha.
                 if running && !self.device.run_active() {
@@ -767,6 +810,7 @@ impl Hangar {
                     // Só o aviso estava pendente: aceito, a linha relida deixa de oferecer o Atualizar.
                     Launch::Nothing => {
                         (self.device.run, self.device.search) = (None, None);
+                        self.device.channel.applied = false;
                         self.load_about(false, cx);
                     }
                 }
@@ -1124,166 +1168,6 @@ impl Hangar {
             .when(no_target && !machines.is_empty(), |el| el.child(settings_alert_banner(theme::Alert::Warning, tr(if self.device.report_scope == ReportScope::Pick && machines.len() > 1
                 { "settings_diary_report_none_picked" } else { "settings_diary_report_no_target" }))))
             .child(outcome))
-    }
-
-    pub(super) fn render_about(&mut self, cx: &mut Context<Self>) -> SettingsPage {
-        const SPONSOR_URL: &str = "https://pmedico.com";
-        let (app_version, app_local) = legible(env!("HANGAR_NATIVE_VERSION"));
-        let mono = |text: String| div().font_family(theme::MONO).text_size(px(12.5)).child(text);
-        let with_local = |text: String, local: bool| div().flex().flex_col().gap(px(2.)).child(mono(text))
-            .when(local, |el| el.child(div().child(tr("settings_about_local"))));
-        let channel = |text: String| div().flex().items_center().gap(px(6.)).text_color(theme::warning_text())
-            .child(chrome::small_icon(IconName::GitBranch, 13., theme::warning_text())).child(text);
-        let updater = cx.try_global::<crate::update::Handle>().map(|handle| handle.0.clone());
-        let app_channel = updater.as_ref().map(|u| u.read(cx).channel_lines()).unwrap_or_default();
-        let (check, updating) = updater.as_ref().map(|u| (u.read(cx).app_check(), u.read(cx).is_busy())).unwrap_or((crate::update::AppCheck::Never, false));
-        let (check_text, check_color) = match &check {
-            crate::update::AppCheck::Never => (None, theme::muted()),
-            crate::update::AppCheck::Checking => (Some(tr("settings_about_searching")), theme::muted()),
-            crate::update::AppCheck::UpToDate => (Some(tr("settings_about_app_up_to_date")), theme::muted()),
-            crate::update::AppCheck::Available(text) => (Some(text.clone()), theme::text()),
-            crate::update::AppCheck::Failed(reason) => (Some(tr("settings_about_failed").replace("{reason}", reason)), theme::danger_text()),
-            // A procura respondeu, só não há app da branch: não é falha de conexão, e o app atual continua.
-            crate::update::AppCheck::NoRelease(text) => (Some(text.clone()), theme::danger_text()),
-        };
-        let app_control = updater.map(|updater| match &check {
-            crate::update::AppCheck::Available(_) => Button::new("app-update-start").primary().small().label(tr("app_update_now")).disabled(updating)
-                .on_click(move |_, window, cx| updater.update(cx, |u, cx| u.start_update(window, cx))),
-            _ => Button::new("app-update-search").outline().small().icon(IconName::RefreshCw)
-                .label(tr(if matches!(check, crate::update::AppCheck::Checking) { "settings_about_searching_short" } else { "settings_about_search" }))
-                .disabled(matches!(check, crate::update::AppCheck::Checking) || updating)
-                .on_click(move |_, _, cx| updater.update(cx, |u, cx| u.search(cx))),
-        }.into_any_element()).unwrap_or_else(|| div().into_any_element());
-        let app_row = self.row_with(IconName::Monitor, "settings_about_app",
-            with_local(format!("{} ({app_version}) · {}", env!("HANGAR_NATIVE_RELEASE"), tr("settings_about_built").replace("{date}", env!("HANGAR_NATIVE_BUILD_DATE"))), app_local)
-                .children(app_channel.into_iter().map(channel))
-                .when_some(check_text, |el, text| el.child(div().text_color(check_color).whitespace_normal().child(text))),
-            true, app_control);
-
-        let about = &self.device.about;
-        let server_desc = match (&self.api, &about.value, about.loading) {
-            (None, ..) => div().child(tr("settings_offline")),
-            (_, Some(Ok(v)), _) => with_local(v.version.clone(), v.local).children(crate::update::test_channel(&v.channel).map(channel)),
-            (_, _, true) => div().child(tr("settings_about_reading")),
-            (_, Some(Err(error)), _) => div().child(div().text_color(theme::danger_text()).child(tr("settings_about_failed").replace("{reason}", error))),
-            (_, None, false) => div(),
-        };
-        let server_row = self.row_with(IconName::Server, "settings_about_server", server_desc, self.api.is_some(), div().into_any_element());
-        // A página cobre as peças que o tour aponta: fecha para ele aparecer.
-        let tour_row = self.row(IconName::Sparkles, "tour_replay", Some(tr("tour_replay_desc")), true,
-            Button::new("tour-replay").outline().small().icon(IconName::RotateCcw).label(tr("tour_replay_start"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.restart_tour(cx);
-                    this.close_settings(window, cx);
-                })).into_any_element());
-        // Religa o que o "Não mostrar dicas" do balão desligou; vale para todos os aparelhos pela data.
-        let tips_row = self.row(IconName::Lightbulb, "tour_tips_show", Some(tr("tour_tips_show_desc")), true,
-            Switch::new("tour-tips-show").checked(!self.tour.seen.tips_off()).accessibility_label(tr("tour_tips_show"))
-                .on_click(cx.listener(|this, on: &bool, _, cx| this.set_tips_shown(*on, cx))).into_any_element());
-
-        let run = self.device.run.clone();
-        let active = self.device.run_active();
-        let searching = self.device.searching;
-        let (search_text, search_error) = match (&self.api, searching, &self.device.search) {
-            (None, ..) => (tr("settings_offline"), false),
-            (_, true, _) => (tr("settings_about_searching"), false),
-            (_, _, Some(Ok(0))) => (tr("settings_about_up_to_date"), false),
-            (_, _, Some(Ok(n))) => (tr("settings_about_available").replace("{n}", &n.to_string()), false),
-            (_, _, Some(Err(error))) => (tr("settings_about_failed").replace("{reason}", error), true),
-            (_, _, None) => (tr("settings_about_update_desc"), false),
-        };
-        let available = matches!(self.device.search, Some(Ok(n)) if n > 0) && !searching;
-        let control = if available {
-            Button::new("update-start").primary().small().label(tr("settings_about_update_now")).loading(self.device.notes_loading)
-                .disabled(active || self.device.channel.blocks_update())
-                .on_click(cx.listener(|this, _, window, cx| this.open_update_confirm(window, cx)))
-        } else {
-            Button::new("update-search").outline().small().icon(IconName::RefreshCw)
-                .label(tr(if searching { "settings_about_searching_short" } else { "settings_about_search" }))
-                .disabled(searching || active || self.api.is_none() || self.device.channel.blocks_update())
-                .on_click(cx.listener(|this, _, _, cx| this.load_about(true, cx)))
-        };
-        let update_row = self.row_with(IconName::RefreshCw, "settings_about_update",
-            div().child(div().when(search_error, |el| el.text_color(theme::danger_text())).child(search_text)), self.api.is_some(), control.into_any_element());
-
-        // Progresso e desfecho logo abaixo da linha que disparou.
-        let progress = run.map(|run| {
-            let (text, value, color) = match &run {
-                Run::Starting => (tr("update_starting"), None, theme::muted()),
-                Run::Uncertain => (tr("update_uncertain"), None, theme::warning_text()),
-                Run::Restarting => (tr("update_restarting"), None, theme::muted()),
-                Run::Running { step, total, text } if *total > 0 => (tr("update_step").replace("{step}", &step.to_string())
-                    .replace("{total}", &total.to_string()).replace("{text}", text), Some(*step as f32 * 100. / *total as f32), theme::muted()),
-                Run::Running { .. } => (tr("update_running"), None, theme::muted()),
-                Run::Done { ok: true, text } => (text.clone(), Some(100.), theme::success()),
-                Run::Done { ok: false, text } => (text.clone(), None, theme::danger_text()),
-            };
-            let done = matches!(run, Run::Done { .. });
-            div().mt(px(-1.)).border_t_1().border_color(theme::border()).px_4().py(px(14.)).flex().flex_col().gap(px(10.))
-                .when(!done, |el| el.child(Progress::new("update-progress").accessibility_label(tr("settings_about_update"))
-                    .map(|bar| match value { Some(v) => bar.value(v), None => bar.loading(true) })))
-                .child(div().text_size(px(13.)).text_color(color).whitespace_normal().child(text))
-        });
-        let sponsor_row = self.row_with(IconName::Heart, "settings_about_sponsored_by", div().child(SPONSOR_URL.trim_start_matches("https://")), true,
-            svg().path(crate::SPONSOR_LOGO).w(px(82.)).h(px(22.)).flex_shrink_0().text_color(theme::muted()).into_any_element())
-            .id("about-sponsor").cursor_pointer().focusable().tab_stop(true).role(Role::Button)
-            .aria_label(format!("{} {}", tr("settings_about_sponsored_by"), SPONSOR_URL.trim_start_matches("https://")))
-            .focus_visible(|el| el.border_1().border_color(theme::accent_focus()))
-            .on_click(|_, window, cx| super::links::open_link(SPONSOR_URL, true, window, cx));
-        let server = self.server_label(cx);
-        let body = div().flex().flex_col()
-            .child(self.heading("settings_about_app_group").mt_0()).child(settings_box().child(app_row).child(tour_row).child(tips_row))
-            .child(self.heading("settings_about_server_group"))
-            .child(settings_box().child(server_row).child(update_row).children(progress))
-            .child(self.heading("settings_about_sponsor_group")).child(settings_box().child(sponsor_row))
-            .children(self.render_dev_mode(cx).map(|row| row.mt(px(12.))))
-            .when(!self.active_invite() && !self.device.channel.unsupported, |el| el.child(self.heading("settings_channel_title")).child(self.render_channel(cx)));
-        SettingsPage::new(self.page_top("settings_page_about", tr("settings_about_lead").replace("{server}", &server)), body)
-    }
-
-    fn render_channel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let channel = &self.device.channel;
-        let busy = channel.request.loading || self.device.run_active() || self.device.about.loading || self.device.searching || self.channel_updater_busy(cx);
-        let unavailable = self.api.is_none() || channel.current.is_none();
-        let (status, failed) = match (&channel.request.value, channel.request.loading) {
-            _ if self.api.is_none() => (tr("settings_offline"), false),
-            (_, true) => (tr("settings_channel_loading"), false),
-            (Some(Err(error)), false) => (error.clone(), true),
-            _ if channel.applied && !channel.is_dirty() => (tr("settings_channel_applied"), false),
-            _ if channel.is_dirty() => (tr("settings_channel_pending"), false),
-            _ => (String::new(), false),
-        };
-        let toggle = Switch::new("update-channel-toggle").checked(channel.enabled).accessibility_label(tr("settings_channel_title"))
-            .disabled(unavailable || busy).on_click(cx.listener(|this, enabled: &bool, _, cx| {
-                if this.device.channel.request.loading || this.device.run_active() || this.channel_updater_busy(cx) { return; }
-                this.device.channel.enabled = *enabled;
-                this.device.channel.applied = false;
-                this.sync_channel_update_guard(cx);
-                cx.notify();
-            }));
-        let controls = div().flex().items_center().gap_2()
-            .child(Button::new("update-channel-apply").small().label(tr("settings_channel_apply"))
-                .disabled(unavailable || busy || !channel.is_dirty() || (channel.enabled && channel.target().is_empty()))
-                .on_click(cx.listener(|this, _, _, cx| this.apply_channel(cx))))
-            .when(failed, |el| el.child(Button::new("update-channel-retry").outline().small().label(tr("settings_channel_reload"))
-                .disabled(busy || self.api.is_none()).on_click(cx.listener(|this, _, _, cx| this.load_channel(cx)))))
-            .when(channel.applied && !channel.blocks_update(), |el| el.child(Button::new("update-channel-update").primary().small()
-                .loading(self.device.notes_loading)
-                .label(tr("settings_about_update_now")).disabled(busy || self.api.is_none())
-                .on_click(cx.listener(|this, _, window, cx| this.open_update_confirm(window, cx)))));
-        let content = div().p_4().flex().flex_col().gap_3()
-            .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("settings_channel_help")))
-            .when_some(channel.current.as_ref(), |el, current| el.child(div().text_sm().text_color(theme::muted()).whitespace_normal()
-                .child(tr("settings_channel_current").replace("{branch}", if current.branch.is_empty() { "main" } else { &current.branch })
-                    .replace("{checkout}", &current.checkout_branch))))
-            .child(div().text_sm().child(tr("settings_channel_branch")))
-            .children(self.device.channel_input.as_ref().map(|input| Input::new(input).small()
-                .aria_label(tr("settings_channel_branch")).disabled(unavailable || busy || !channel.enabled)))
-            .child(controls)
-            .when(!status.is_empty(), |el| el.child(div().id("update-channel-status").role(Role::Status).text_sm().whitespace_normal()
-                .text_color(if failed { theme::danger_text() } else if channel.applied { theme::success_text() } else { theme::muted() }).child(status)));
-        settings_box().child(self.row_with(IconName::GitBranch, "settings_channel_title", div(), !unavailable, toggle.into_any_element()))
-            .child(content).into_any_element()
     }
 }
 
@@ -1881,7 +1765,7 @@ mod telemetry_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{Currency, Level, diary_line, legible, money, pending};
+    use super::{Currency, Level, diary_line, legible, money, found, parse_version, pending};
 
     #[test]
     fn update_channel_remembers_last_branch_and_requires_apply() {
@@ -2055,6 +1939,17 @@ mod tests {
         assert_eq!(pending(&v), 0);
         let stale = serde_json::json!({"versoes": {"repo": "b", "backend": "a"}, "atras": 0});
         assert_eq!(pending(&stale), 1);
+        let edited = serde_json::json!({"versoes": {"repo": "a-dirty", "backend": "a"}, "atras": 0});
+        assert_eq!(pending(&edited), 0, "edição no checkout não é versão nova");
+        let offline = serde_json::json!({"versoes": {"repo": "a", "backend": "a"}, "atras": 0, "pre_voo": {"erro": "fetch_falhou", "detalhe": "sem rede"}});
+        let mut edited_behind = serde_json::json!({"versoes": {"repo": "a", "backend": "a"}, "atras": 2, "atualizacao_disponivel": true, "pre_voo": {"sujo": 1}});
+        assert!(parse_version(&edited_behind).forceable, "o lote pula o servidor com mudanças locais");
+        edited_behind["modo"] = "desenvolvedor".into();
+        assert!(!parse_version(&edited_behind).forceable, "o servidor recusa o checkout editado");
+        edited_behind["modo"] = "pacote".into();
+        edited_behind["pre_voo"]["sujo"] = 0.into();
+        assert!(!parse_version(&edited_behind).forceable);
+        assert_eq!((found(&offline), found(&v)), (Err("sem rede".into()), Ok(0)), "não conseguir procurar não é estar em dia");
         let warning = serde_json::json!({"versoes": {"repo": "a", "backend": "a"}, "atras": 0, "atualizacao_disponivel": false, "pending_warning": true});
         assert_eq!(pending(&warning), 1, "aviso a aceitar mostra o Atualizar");
     }

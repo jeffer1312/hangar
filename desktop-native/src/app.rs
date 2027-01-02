@@ -158,7 +158,7 @@ mod invite;
 mod pair_accept;
 mod external;
 mod servers;
-pub(crate) use servers::{ServerEntry, new_id as new_server_id};
+pub(crate) use servers::{ServerEntry, new_id as new_server_id, norm as server_norm};
 pub(crate) use invite::computer_name;
 // Partes de vista que a miniatura das novidades (`crate::news`) também desenha.
 pub(crate) use linked_subagents::{linked_group_frame, linked_row_face};
@@ -1942,7 +1942,11 @@ impl Hangar {
         }).detach();
         // O aviso de servidor desatualizado mora na barra desta view e vem do estado do atualizador.
         if let Some(updater) = cx.try_global::<crate::update::Handle>().map(|handle| handle.0.clone()) {
-            cx.observe(&updater, |_, _, cx| cx.notify()).detach();
+            cx.observe(&updater, |this, updater, cx| {
+                let (busy, step) = { let updater = updater.read(cx); (updater.is_busy(), updater.page_step()) };
+                this.updater_moved(busy, step, cx);
+                cx.notify();
+            }).detach();
         }
         let (stored, saved_unread) = match servers::read_saved() {
             Ok(stored) => (stored, None),
