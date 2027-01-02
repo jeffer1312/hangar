@@ -402,6 +402,7 @@ impl Hangar {
             Page::Voice | Page::Jev | Page::Notifications | Page::Attachments | Page::Advanced => self.server_config_opened(page, cx),
             // As origens do terminal moram no Avançado do detalhe e usam o rascunho do servidor.
             Page::Servers => { self.machines_opened(cx); self.server_config_opened(page, cx); }
+            Page::HeavyCommands => self.heavy_commands_opened(cx),
             Page::Windows => self.computer_opened(cx),
             Page::Guests => self.guests_opened(cx),
             Page::Connect => self.connect_opened(cx),

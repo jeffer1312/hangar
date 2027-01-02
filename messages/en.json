@@ -17584,5 +17584,7 @@
   "heavy_offline": "No answer. Turn it on to choose.",
   "heavy_try": "Try",
   "heavy_outdated": "Old Hangar. Update it to choose.",
-  "heavy_update": "Update"
+  "heavy_update": "Update",
+  "native_tour_tip_heavy_commands_title": "Run tests on another machine",
+  "native_tour_tip_heavy_commands_body": "Choose which of your machines can run tests and builds for the others, and see what each one is doing."
 }

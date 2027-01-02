@@ -17584,5 +17584,7 @@
   "heavy_offline": "Não respondeu. Ligue para escolher.",
   "heavy_try": "Tentar",
   "heavy_outdated": "Hangar antigo. Atualize para escolher.",
-  "heavy_update": "Atualizar"
+  "heavy_update": "Atualizar",
+  "native_tour_tip_heavy_commands_title": "Rode o teste em outra máquina",
+  "native_tour_tip_heavy_commands_body": "Escolha quais das suas máquinas podem rodar teste e build das outras, e veja o que cada uma está fazendo."
 }

@@ -107,6 +107,8 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
   { route: '/config/usage-log', page: 'diary', scope: 'server', title: m.native_settings_page_diary, rows: [] },
   { route: '/config/maquinas', page: 'servers', scope: 'saved_machines', title: m.native_settings_page_servers,
     rows: [m.sessao_adicionar_servidor, m.config_maquinas_testar] },
+  { route: '/config/heavy-commands', page: 'heavy_commands', scope: 'own_machines', anchor: 'settings-heavy-commands', title: m.heavy_title,
+    rows: [m.heavy_role_help, m.heavy_role_sandbox] },
   { route: STATUS_ROUTE, page: 'status', scope: 'server', title: m.status_title,
     rows: [m.status_days_title, m.status_machines_title, m.status_sessions_title, m.status_slow_title, m.status_host_title, m.status_outside_title] },
   { route: '/config/convidados', page: 'guests', scope: 'server', title: m.convidados_titulo,
