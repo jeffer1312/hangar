@@ -13,8 +13,10 @@ const TASK_MAX: f32 = 440.;
 pub(super) const TIME_W: f32 = 52.;
 pub(super) const GROUP_MAX_W: f32 = 860.;
 /// Últimas ações na linha aberta.
-const STEPS: usize = 3;
+pub(super) const STEPS: usize = 3;
 const STEP: f32 = 23.;
+/// Até quantos arquivos lidos ou editados em seguida aparecem pelo nome.
+const FILES: usize = 3;
 /// O traço de cada ação sobe até o meio da linha de cima.
 const STEP_RISE: f32 = 12.;
 /// Teto da altura do corpo enquanto ele abre ou fecha; aberto, fica com a altura que tiver.
@@ -25,14 +27,18 @@ const ROW_MARK: &str = "#@";
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum AgentPhase { Running, Waiting, Done, Failed, Unsure(String) }
 
+/// Uma ação do subagente.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub(super) struct AgentStep { pub n: u64, pub tool: String, pub text: String }
+
 /// Um subagente como a linha dele mostra.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct AgentLine {
     group: String,
-    id: String,
+    pub id: String,
     pub request: (Option<String>, String),
     pub task: String,
-    kind: String,
+    pub kind: String,
     pub model: Option<String>,
     pub phase: AgentPhase,
     started: Option<f64>,
@@ -40,8 +46,10 @@ pub(super) struct AgentLine {
     pub elapsed: Option<Duration>,
     /// Nada enquanto a lista de subagentes não trouxe este.
     pub calls: Option<u64>,
-    /// As últimas ações com o número de cada uma na contagem, que não muda quando chega outra.
-    steps: Vec<(u64, String)>,
+    /// As últimas ações, com o nome da ferramenta e o número de cada uma na contagem, que não muda quando chega outra.
+    pub steps: Vec<AgentStep>,
+    /// As mesmas ações com as seguidas do mesmo tipo numa linha só, para os ramos do estilo Etapas.
+    pub runs: Vec<AgentStep>,
     ending: Option<String>,
     activity: OrbActivity,
 }
@@ -49,7 +57,7 @@ pub(super) struct AgentLine {
 impl AgentLine {
     /// O que muda o desenho; o tempo fica de fora, porque corre sozinho.
     pub fn fingerprint(&self, h: &mut impl Hasher) {
-        (&self.group, &self.id, &self.task, &self.kind, &self.model, self.calls, &self.steps, &self.ending).hash(h);
+        (&self.group, &self.id, &self.task, &self.kind, &self.model, self.calls, &self.steps, &self.runs, &self.ending).hash(h);
         (self.started.map(f64::to_bits), self.finished.map(f64::to_bits)).hash(h);
         std::mem::discriminant(&self.phase).hash(h);
         if let AgentPhase::Unsure(note) = &self.phase { note.hash(h); }
@@ -58,9 +66,9 @@ impl AgentLine {
     fn row_key(&self) -> String { format!("{}{ROW_MARK}{}", self.group, self.id) }
 
     /// Fim da linha fechada: a ação de agora, a conclusão ou o motivo.
-    fn summary(&self) -> (String, Hsla) {
+    pub fn summary(&self) -> (String, Hsla) {
         match &self.phase {
-            AgentPhase::Running => (self.steps.last().map_or_else(|| tr("agent_starting"), |(_, text)| text.clone()), theme::muted()),
+            AgentPhase::Running => (self.steps.last().map_or_else(|| tr("agent_starting"), |step| step.text.clone()), theme::muted()),
             AgentPhase::Waiting => (super::activity::web("tool_agente_esperando"), theme::muted()),
             AgentPhase::Unsure(note) => (note.clone(), theme::muted()),
             AgentPhase::Done => (self.ending.clone().unwrap_or_else(|| tr("agent_done")), theme::body_text()),
@@ -104,6 +112,64 @@ fn step_text(name: &str, target: &str) -> String {
     }
 }
 
+/// O que junta ações seguidas de um subagente numa linha.
+#[derive(Clone, Copy, PartialEq)]
+enum Joined { Read, Edit, Code, Web, Command }
+
+fn joined(name: &str) -> Option<Joined> {
+    match conversation::family(Some(name)) {
+        Family::Read => Some(Joined::Read),
+        Family::Edit | Family::Create => Some(Joined::Edit),
+        Family::Search if matches!(name, "WebSearch" | "WebFetch") => Some(Joined::Web),
+        Family::Search => Some(Joined::Code),
+        // O script traz a descrição dele, que diz mais que a conta.
+        Family::Run if name != "REPL" => Some(Joined::Command),
+        _ => None,
+    }
+}
+
+/// O caminho da pasta da sessão sai do texto: é comprido e igual em todas as linhas.
+fn inside(target: &str, dir: Option<&str>) -> String {
+    let Some(dir) = dir.map(|dir| dir.trim_end_matches('/')).filter(|dir| dir.len() > 1) else { return target.to_owned() };
+    let text = [format!("'{dir}'/"), format!("\"{dir}\"/"), format!("{dir}/")].iter().fold(target.to_owned(), |text, path| text.replace(path, ""));
+    // A pasta sozinha só quando o nome acaba ali: `/a/app` não entra em `/a/app-novo`.
+    let text = [format!("'{dir}'"), format!("\"{dir}\"")].iter().fold(text, |text, path| text.replace(path, ".")).replace(&format!("{dir} "), ". ");
+    match text.strip_suffix(dir) { Some(before) => format!("{before}."), None => text }
+}
+
+/// As últimas ações com as seguidas do mesmo tipo juntas. `recent` é o fim da lista, e a ação 0 dele é a de número `first`.
+fn run_steps(recent: &[(String, String)], first: u64, dir: Option<&str>) -> Vec<AgentStep> {
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    for (at, (name, _)) in recent.iter().enumerate() {
+        match runs.last_mut().filter(|run| joined(name).is_some() && joined(&recent[run.start].0) == joined(name)) {
+            Some(run) => run.end = at + 1,
+            None => runs.push(at..at + 1),
+        }
+    }
+    let from = runs.len().saturating_sub(STEPS + 1);
+    runs.drain(..from);
+    runs.into_iter().map(|run| {
+        let (name, target) = &recent[run.end - 1];
+        // A conta que começa no corte da lista pode ter mais ações antes dele.
+        let many = format!("{}{}", run.len(), if first > 0 && run.start == 0 { "+" } else { "" });
+        let files = || {
+            let mut names: Vec<&str> = Vec::new();
+            for (_, path) in &recent[run.clone()] { let file = path.rsplit(['/', '\\']).next().unwrap_or(path); if !names.contains(&file) { names.push(file); } }
+            names
+        };
+        let text = match joined(name).filter(|_| run.len() > 1) {
+            Some(Joined::Read | Joined::Edit) if files().len() <= FILES => format!("{} {}", rows::verb(Some(name)), files().join(", ")),
+            Some(Joined::Read) => rows::counted("steps_files_read", files().len()),
+            Some(Joined::Edit) => tr("capsule_edits").replace("{n}", &many),
+            Some(Joined::Code) => tr("steps_code_searches").replace("{n}", &many),
+            Some(Joined::Web) => tr("steps_web_searches").replace("{n}", &many),
+            Some(Joined::Command) => tr("steps_ran_commands").replace("{n}", &many),
+            None => step_text(name, &inside(target, dir)),
+        };
+        AgentStep { n: first + run.start as u64, tool: name.clone(), text }
+    }).collect()
+}
+
 /// A primeira frase do que o subagente respondeu. Resposta que é só dado (JSON, bloco de código) não vira frase.
 pub(super) fn ending_text(text: &str) -> Option<String> {
     let body = text.trim();
@@ -123,7 +189,7 @@ fn activity_of(tool: Option<&str>) -> OrbActivity {
 }
 
 /// Do começo do primeiro ao fim do último; sem o horário de algum, nada.
-fn group_time(lines: &[AgentLine]) -> Option<Duration> {
+pub(super) fn group_time(lines: &[AgentLine]) -> Option<Duration> {
     let start = lines.iter().map(|line| line.started).collect::<Option<Vec<_>>>()?.into_iter().reduce(f64::min)?;
     let end = lines.iter().map(|line| line.finished).collect::<Option<Vec<_>>>()?.into_iter().reduce(f64::max)?;
     Duration::try_from_secs_f64((end - start).max(0.)).ok()
@@ -227,8 +293,9 @@ impl Hangar {
             // Uma além das que ficam: é a que sai de cena quando chega outra.
             let from = recent.len().saturating_sub(STEPS + 1);
             recent.iter().enumerate().skip(from)
-                .map(|(at, (name, target))| ((calls + at as u64).saturating_sub(recent.len() as u64), step_text(name, target))).collect()
+                .map(|(at, (name, target))| AgentStep { n: (calls + at as u64).saturating_sub(recent.len() as u64), tool: name.clone(), text: step_text(name, target) }).collect()
         }).unwrap_or_default();
+        let runs = work.filter(|_| steps_look::on()).map(|(calls, recent, _)| run_steps(recent, calls.saturating_sub(recent.len() as u64), self.session_dir())).unwrap_or_default();
         let said = work.and_then(|(_, _, text)| ending_text(text));
         let ending = match phase {
             AgentPhase::Done => said,
@@ -247,8 +314,30 @@ impl Hangar {
             finished: run.as_ref().filter(|run| !run.running).and_then(|run| run.finished_at),
             calls: work.map(|(calls, _, _)| calls),
             activity: activity_of(work.and_then(|(_, recent, _)| recent.last()).map(|(name, _)| name.as_str())),
-            steps, ending,
+            steps, runs, ending,
         })
+    }
+
+    fn session_dir(&self) -> Option<&str> { self.selected.as_ref().and_then(|session| session.cwd.as_deref()) }
+
+    /// Os subagentes lançados por um script que ainda roda, lidos da lista do disco.
+    pub(super) fn script_agent_lines(&self, group: &str, since: f64) -> Vec<AgentLine> {
+        let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
+        self.subs_apart(since).into_iter().map(|sub| {
+            let task = sub.title.map_or_else(|| super::activity::web("atividade_subagente"), str::to_owned);
+            let said = ending_text(sub.said).filter(|_| !sub.running);
+            AgentLine {
+                group: group.to_owned(), id: format!("script-{}", sub.id),
+                request: (sub.prompt.map(str::to_owned), task.clone()), task,
+                kind: sub.kind.map_or_else(|| conversation::tool_display_name("Agent"), str::to_owned), model: sub.model.map(str::to_owned),
+                phase: if sub.running { AgentPhase::Running } else if sub.failed { AgentPhase::Failed } else { AgentPhase::Done },
+                started: sub.started, finished: sub.ended,
+                elapsed: sub.started.and_then(|from| Duration::try_from_secs_f64((sub.ended.unwrap_or(now) - from).max(0.)).ok()),
+                calls: Some(sub.calls), steps: Vec::new(),
+                runs: run_steps(sub.recent, sub.calls.saturating_sub(sub.recent.len() as u64), self.session_dir()),
+                ending: said, activity: activity_of(sub.recent.last().map(|(name, _)| name.as_str())),
+            }
+        }).collect()
     }
 
     /// As linhas dos subagentes, uma aberta por vez. As tarefas ocupam a mesma largura, para as ações começarem juntas.
@@ -267,6 +356,17 @@ impl Hangar {
                     .on_click(cx.listener(|this, _, _, _| this.count_subagents())))
         });
         div().w_full().flex().flex_col().gap(px(1.)).children(rows).children(unread)
+    }
+
+    /// Há quanto tempo o subagente trabalha, andando sozinho, ou quanto ele levou.
+    pub(super) fn agent_time(&self, area: Area, key: &str, line: &AgentLine, live: bool) -> Div {
+        let since = line.elapsed.filter(|_| live).and_then(|elapsed| Instant::now().checked_sub(elapsed));
+        div().w(px(TIME_W)).h(px(16.)).flex_shrink_0().flex().items_center().justify_end().text_size(px(11.5)).text_color(theme::muted())
+            .map(|el| match (since, line.elapsed) {
+                (Some(since), _) => el.child(self.ago_slot(area, format!("{key}-elapsed"), since, None, chrome::ElapsedLook::End { size: 11.5, color: theme::muted() })),
+                (None, Some(elapsed)) => el.child(chrome::format_elapsed(elapsed)),
+                (None, None) => el,
+            })
     }
 
     /// `closes`: a chave que fecha a linha, quando ela está aberta.
@@ -291,13 +391,7 @@ impl Hangar {
         };
         let (summary, color) = line.summary();
         let steps = steps_look::on();
-        let since = line.elapsed.filter(|_| live).and_then(|elapsed| Instant::now().checked_sub(elapsed));
-        let time = div().w(px(TIME_W)).h(px(16.)).flex_shrink_0().flex().items_center().justify_end().text_size(px(11.5)).text_color(theme::muted())
-            .map(|el| match (since, line.elapsed) {
-                (Some(since), _) => el.child(self.ago_slot(area, format!("{key}-elapsed"), since, None, chrome::ElapsedLook::End { size: 11.5, color: theme::muted() })),
-                (None, Some(elapsed)) => el.child(chrome::format_elapsed(elapsed)),
-                (None, None) => el,
-            });
+        let time = self.agent_time(area, &key, line, live);
         let name = format!("{}. {summary}", line.task);
         let head = div().w_full().h_full().min_w_0().flex().items_center().gap(px(GAP))
             .child(div().w(px(ORB + GAP + task_w)).min_w_0().flex_shrink(1.).flex().child(lead))
@@ -327,17 +421,17 @@ impl Hangar {
             .text_color(if line.phase == AgentPhase::Failed { color } else { theme::text() }).child(ending));
         // Aberta agora, as ações já estão lá; depois disso, só a que chega entra andando.
         let settled = motion::enter(SharedString::from(format!("{key}-body")), motion::TOOL_REVEAL, window, cx);
-        let arrival = line.steps.last().map(|(n, _)| motion::enter(SharedString::from(format!("{key}-step-{n}")), motion::TOOL_REVEAL, window, cx));
+        let arrival = line.steps.last().map(|step| motion::enter(SharedString::from(format!("{key}-step-{}", step.n)), motion::TOOL_REVEAL, window, cx));
         let t = arrival.filter(|_| live && settled >= 1.).unwrap_or(1.);
         let last = line.steps.len().saturating_sub(1);
         let kept = line.steps.len().saturating_sub(STEPS);
         let from = if t < 1. { kept.saturating_sub(1) } else { kept };
-        let steps = line.steps.iter().enumerate().skip(from).map(|(at, (_, text))| {
+        let steps = line.steps.iter().enumerate().skip(from).map(|(at, step)| {
             let shown = if at < kept { 1. - t } else if at == last { t } else { 1. };
             let height = if at == last { STEP * t } else { STEP };
             div().relative().w_full().h(px(height)).flex_shrink_0().pl(px(16.)).flex().items_center().opacity(shown)
                 .child(div().absolute().left(px(3.)).top(px(-STEP_RISE)).w(px(9.)).h(px(STEP)).border_l_1().border_b_1().border_color(theme::border_strong()).rounded_bl(px(6.)))
-                .child(div().min_w_0().truncate().text_size(px(12.5)).text_color(if live && at == last { theme::text() } else { theme::muted() }).child(text.clone()))
+                .child(div().min_w_0().truncate().text_size(px(12.5)).text_color(if live && at == last { theme::text() } else { theme::muted() }).child(step.text.clone()))
         }).collect::<Vec<_>>();
         // A lista cheia não muda de altura: a ação que chega empurra a mais velha para fora por cima.
         let height = if kept > 0 { STEP * STEPS as f32 } else { STEP * (last as f32 + t) };
@@ -388,7 +482,7 @@ impl Hangar {
                 .child(chevron(turn)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)));
         let body = (turn > 0.).then(|| {
-            let max = lines.len() as f32 * (ROW + 1. + if steps_look::on() { 44. } else { 0. }) + BODY_MAX;
+            let max = lines.len() as f32 * (ROW + 1.) + BODY_MAX;
             folding(self.render_agent_lines(Area::Conversation, &lines, window, cx).pt(px(2.)), turn, max)
         });
         div().w_full().flex().flex_col()
@@ -405,7 +499,17 @@ mod tests {
 
     fn line(id: &str, phase: AgentPhase) -> AgentLine {
         AgentLine { group: "a-1".into(), id: id.into(), request: (None, String::new()), task: id.into(), kind: String::new(), model: None, phase,
-            started: Some(10.), finished: Some(20.), elapsed: None, calls: Some(1), steps: Vec::new(), ending: None, activity: OrbActivity::Think }
+            started: Some(10.), finished: Some(20.), elapsed: None, calls: Some(1), steps: Vec::new(), runs: Vec::new(), ending: None, activity: OrbActivity::Think }
+    }
+
+    #[test]
+    fn repeated_actions_in_a_row_become_one_line() {
+        crate::i18n::english_in_this_thread(false);
+        let act = |name: &str, target: &str| (name.to_owned(), target.to_owned());
+        let recent = [act("Read", "/r/a.rs"), act("Read", "/r/b.rs"), act("Read", "/r/a.rs"), act("Grep", "x"), act("Grep", "y"), act("Bash", "ls '/r/sub'/c")];
+        let texts = |first: u64| run_steps(&recent, first, Some("/r")).into_iter().map(|step| (step.n, step.text)).collect::<Vec<_>>();
+        assert_eq!(texts(0), [(0, "Leu a.rs, b.rs".to_owned()), (3, "Fez 2 buscas no código".to_owned()), (5, "ls '/r/sub'/c".replace("/r/", ""))]);
+        assert_eq!(run_steps(&recent[3..5], 9, None)[0].text, "Fez 2+ buscas no código", "a lista começa no meio da sequência");
     }
 
     #[test]

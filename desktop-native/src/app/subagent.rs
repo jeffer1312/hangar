@@ -294,7 +294,7 @@ impl SubConversation {
         let toggled = self.expanded.contains(id);
         let open = if summary.thoughts > 0 { super::capsule_look::capsule_is_open(toggled) } else { toggled };
         let toggle = id.to_owned();
-        let header = steps::header_button(format!("sub-steps-{id}"), &self.events, &calls, &summary, if open { 1. } else { 0. }, cx)
+        let header = steps::header_button(format!("sub-steps-{id}"), &self.events, &calls, &summary, false, if open { 1. } else { 0. }, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx)));
         let body = open.then(|| {
             let runs = steps::step_runs(&self.events, &calls);
@@ -313,7 +313,7 @@ impl SubConversation {
         let running = end.result.is_none() && end.tone == Tone::Accent;
         let key = format!("{}:run", first.key);
         let open = self.expanded.contains(&key);
-        let node = steps::step_node(&self.events[end.call], text.icon, false, failed == tools.len(), running, 1.);
+        let node = steps::step_node(&self.events[end.call], text.icon, false, failed == tools.len(), 1.);
         let ending = steps::run_ending(&self.events, &calls, failed, running);
         let button = steps::step_button(format!("sub-step-{key}"), &text, ending, if open { 1. } else { 0. }, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)));
@@ -344,7 +344,7 @@ impl SubConversation {
         let (failed, running) = (tool.tone == Tone::Warning, tool.result.is_none() && tool.tone == Tone::Accent);
         let line = steps::step_text(event);
         let updated = super::memory_card::updated_note(event, result);
-        let node = steps::step_node(event, line.icon, updated, failed, running, 1.);
+        let node = steps::step_node(event, line.icon, updated, failed, 1.);
         let button = steps::step_button(id, &line, steps::step_ending(event, result, failed, running), turn, cx).on_click(toggle);
         let data = result.filter(|_| open).and_then(|r| readable::cached(&tool.key, r.result.as_deref().unwrap_or_default(), event.tool_name.as_deref() == Some("WebSearch"), failed));
         let (command, asked) = if open { (steps::command_of(event), steps::asked(&format!("sub-{}", tool.key), event)) } else { (None, None) };

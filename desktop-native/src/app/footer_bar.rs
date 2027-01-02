@@ -659,6 +659,12 @@ impl Hangar {
         self.footer_drawer_state() == FooterDrawer::Agents && self.footer_has_running_agents()
     }
 
+    /// Alguém vê as ações dos subagentes agora: na gaveta ou nos ramos da conversa.
+    pub(super) fn agents_watched(&self) -> bool {
+        self.agents_drawer_live() || steps_look::on() && !self.in_tab_preview
+            && (self.footer_has_running_agents() || self.chat.in_turn() && !self.subagent_starts_apart(std::iter::empty()).is_empty())
+    }
+
     fn footer_dock_hash(&self) -> u64 {
         let readable = self.selected.as_ref().is_some_and(|s| s.readable());
         let promote_tasks = appearance::get().task_list;

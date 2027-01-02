@@ -110,10 +110,19 @@ pub(super) enum ActivityReply {
     TaskStopped(SessionKey, String, u64, Result<Value, Failure>),
 }
 
+/// Um subagente que a conversa ainda não traz, como a lista do disco o conta.
+pub(super) struct SubApart<'a> {
+    pub id: &'a str, pub kind: Option<&'a str>, pub title: Option<&'a str>, pub prompt: Option<&'a str>, pub model: Option<&'a str>,
+    pub calls: u64, pub recent: &'a [(String, String)], pub said: &'a str,
+    pub started: Option<f64>, pub ended: Option<f64>, pub running: bool, pub failed: bool,
+}
+
 /// Um subagente do disco (`GET …/subagents`), só com o que a lista mostra e casa.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SubRun {
     agent_id: String, agent_type: Option<String>, prompt: Option<String>, calls: u64, last_tool: Option<String>,
+    /// A descrição curta da tarefa, quando o servidor a tem.
+    title: Option<String>,
     /// As últimas ações: ferramenta e alvo, da mais velha para a mais nova.
     recent: Vec<(String, String)>,
     /// O último texto que ele escreveu.
@@ -168,6 +177,7 @@ fn parse_sub(item: &Value) -> Option<SubRun> {
         agent_path: text(item, "agentPath"),
         nickname: text(item, "nickname"),
         agent_type: text(item, "agentType").filter(|t| !t.is_empty()),
+        title: text(item, "description").filter(|t| !t.trim().is_empty()),
         prompt_key: prompt.as_deref().map(prompt_key),
         prompt,
         calls: item.get("toolCalls").and_then(Value::as_u64).unwrap_or(0),
@@ -1689,16 +1699,16 @@ impl Hangar {
         !self.window_tray.hidden && self.provider().0 != "codex" && self.chat.state.state == "working"
     }
 
-    /// Com a gaveta Agentes aberta, pede a lista na batida do detalhe, também com a sessão parada e no Codex: é dela que vêm as
-    /// ações de cada linha. O laço acaba sozinho quando a gaveta fecha ou ninguém mais roda.
+    /// Com a gaveta Agentes aberta ou os ramos na conversa, pede a lista na batida do detalhe, também com a sessão parada e no
+    /// Codex: é dela que vêm as ações de cada linha. O laço acaba sozinho quando ninguém mais as mostra ou roda.
     pub(super) fn watch_agents_drawer(&mut self, cx: &mut Context<Self>) {
-        if self.act.drawer_watched || !self.agents_drawer_live() { return; }
+        if self.act.drawer_watched || !self.agents_watched() { return; }
         self.act.drawer_watched = true;
         self.count_subagents();
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(DETAIL_EVERY).await;
             if this.update(cx, |this, _| {
-                this.act.drawer_watched = this.agents_drawer_live();
+                this.act.drawer_watched = this.agents_watched();
                 if this.act.drawer_watched { this.count_subagents(); }
                 this.act.drawer_watched
             }).ok() != Some(true) { break; }
@@ -1745,12 +1755,15 @@ impl Hangar {
                 let shown = |subs: &[SubRun]| subs.iter().map(|s| (s.agent_id.clone(), s.failed, s.model.clone(), s.state.clone(), s.finished, s.ended,
                     ended(s).then(|| (s.calls, s.last_text.clone())))).collect::<Vec<_>>();
                 let changed = shown(&subs) != shown(&self.act.subs);
+                // Nos ramos do estilo Etapas cada ação nova aparece na conversa.
+                let steps = |subs: &[SubRun]| subs.iter().map(|s| (s.agent_id.clone(), s.calls)).collect::<Vec<_>>();
+                let moved = steps_look::on() && steps(&subs) != steps(&self.act.subs);
                 self.act.subs = subs;
                 self.act.view.update(cx, |view, cx| view.receive_snapshot(&key, &self.act.subs, cx));
                 for tab in &self.act.tabs { tab.view.update(cx, |view, cx| view.receive_snapshot(&key, &self.act.subs, cx)); }
                 if let Some(request) = self.act.pending_tab.take() { self.resolve_agent_tab(request, cx); }
                 if first || changed { self.sync_rows(cx); self.sync_activity(cx); self.notify_areas(panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE, cx); }
-                if first || changed || recovered { self.refresh_agent_groups(cx); }
+                if first || changed || recovered || moved { self.refresh_agent_groups(cx); }
                 // Só a presença da aba e do botão depende da conta: o número dela não aparece.
                 if self.has_activity() != before { self.sync_activity(cx); self.notify_areas(panes::AreaSet::SIDE, cx); }
                 self.sync_open_subagents(cx);
@@ -1806,6 +1819,26 @@ impl Hangar {
     /// O que o subagente desta chamada fez, quando ele já está na lista: chamadas, as últimas ações e o último texto.
     pub(super) fn agent_work(&self, call: usize) -> Option<(u64, &[(String, String)], &str)> {
         self.sub_of(call).filter(|sub| !sub.unreadable).map(|sub| (sub.calls, sub.recent.as_slice(), sub.last_text.as_str()))
+    }
+
+    /// Os subagentes nascidos de `since` em diante sem chamada na conversa: a de dentro de um script só é gravada no fim dele.
+    pub(super) fn subs_apart(&self, since: f64) -> Vec<SubApart<'_>> {
+        let (agents, subs, now) = (&self.conversation.activity.agents, &self.act.subs, now_seconds());
+        let mut out: Vec<SubApart> = subs.iter()
+            .filter(|sub| !sub.unreadable && sub.started.is_some_and(|at| at >= since - 1.))
+            .filter(|sub| !agents.iter().any(|agent| match_agent(std::slice::from_ref(*sub), agent).is_some()))
+            .filter_map(|sub| {
+                let (running, failed, ended) = match sub_status(agents, subs, sub, now) {
+                    SubStatus::Running => (true, false, None),
+                    SubStatus::Finished(at) => (false, false, at),
+                    SubStatus::Failed(at) => (false, true, at),
+                    SubStatus::Silent(_) | SubStatus::Unknown => return None,
+                };
+                Some(SubApart { id: &sub.agent_id, kind: sub.agent_type.as_deref(), title: sub.title.as_deref(), prompt: sub.prompt.as_deref(), model: sub.model.as_deref(),
+                    calls: sub.calls, recent: &sub.recent, said: &sub.last_text, started: sub.started, ended, running, failed })
+            }).collect();
+        out.sort_by(|a, b| a.started.partial_cmp(&b.started).unwrap_or(std::cmp::Ordering::Equal));
+        out
     }
 
     /// O subagente desta chamada não recebe mensagem direta; nada enquanto a lista não o trouxe.
@@ -1868,7 +1901,13 @@ impl Hangar {
     /// O grupo aberto na conversa muda de altura com a lista: ações, conclusão e o aviso de leitura.
     fn refresh_agent_groups(&mut self, cx: &mut Context<Self>) {
         for (row, item) in self.conversation.items.iter().enumerate() {
-            if matches!(item, conversation::Item::Agents { id, .. } if self.expanded.contains(id)) { self.list_state.remeasure_items(row..row + 1); }
+            let grows = match item {
+                conversation::Item::Agents { id, .. } => self.expanded.contains(id),
+                conversation::Item::Group { tools, .. } => steps_look::on() && (tools.iter().any(|t| conversation::is_agent_call(self.chat.events[t.call].tool_name.as_deref()))
+                    || self.steps_group_in_turn() == Some(row)),
+                _ => false,
+            };
+            if grows { self.list_state.remeasure_items(row..row + 1); }
         }
         self.notify_areas(panes::AreaSet::CONVERSATION, cx);
         self.sync_footer_dock(cx);
@@ -2652,7 +2691,7 @@ mod tests {
     }
 
     fn sub(id: &str, prompt: &str) -> SubRun {
-        SubRun { agent_id: id.into(), agent_path: None, nickname: None, agent_type: None, prompt: Some(prompt.into()), prompt_key: Some(prompt_key(prompt)), calls: 0, last_tool: None, recent: Vec::new(), last_text: String::new(), finished: false, unreadable: false, tools: Vec::new(), failed: false, started: None,
+        SubRun { agent_id: id.into(), agent_path: None, nickname: None, agent_type: None, title: None, prompt: Some(prompt.into()), prompt_key: Some(prompt_key(prompt)), calls: 0, last_tool: None, recent: Vec::new(), last_text: String::new(), finished: false, unreadable: false, tools: Vec::new(), failed: false, started: None,
             state: None, ended: None, updated: None, can_message: false, message_blocked: None, problem: None, model: None }
     }
 

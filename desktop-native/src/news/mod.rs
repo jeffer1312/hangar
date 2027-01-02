@@ -5,6 +5,7 @@ pub(crate) use video::{ICON_PLAY, NewsVideo, hosted_media, slot as video_slot};
 
 mod account_order;
 mod account_tags;
+mod agent_branches;
 mod agent_call;
 mod agent_number;
 mod api_keys;
@@ -219,6 +220,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "atualizacoes-e-manual" => Some(updates_manual::render),
         "tutorial-gallery" => Some(tutorial_gallery::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),
+        "ramos-subagentes" => Some(agent_branches::render),
         "estilo-etapas" => Some(steps_look::render),
         "sonho-da-memoria" => Some(memory_dream::render),
         "memory-habits" => Some(private_memory::habits),

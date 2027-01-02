@@ -1070,6 +1070,24 @@ pub fn letter_ink(fill: Hsla) -> Hsla {
 /// Controles que mantêm o branco original fora do Clássico.
 pub fn on_accent_or_white() -> Hsla { if classic() { on_accent() } else { on_press() } }
 pub fn limited() -> Hsla { rgb(if colors().dark { 0xc98cff } else { 0x8a45c7 }).into() }
+/// O que uma etapa do trabalho do agente fez: cada tipo tem uma cor na conversa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work { Think, Look, Edit, Command, Web, Tool }
+pub fn work(kind: Work) -> Hsla {
+    let (light, dark) = match kind {
+        Work::Think => (0x7c4fd0, 0xb692ff), Work::Look => (0x2a5fb8, 0x7ab2ff), Work::Edit => (0xb8560b, 0xfb9a4b),
+        Work::Command => (0x0b7f86, 0x2dd4cf), Work::Web => (0x0b6f9c, 0x38bdf8), Work::Tool => (0xb83280, 0xf472b6),
+    };
+    rgb(if colors().dark { dark } else { light }).into()
+}
+/// A cor do subagente `n` do lote: vizinhos nunca repetem.
+pub fn agent_tint(n: usize) -> Hsla {
+    const TINTS: [(u32, u32); 6] = [(0x7c4fd0, 0xb692ff), (0xc0387f, 0xf57ab5), (0x8a5a00, 0xe8b84a), (0x0b6f9c, 0x38bdf8), (0xb0432a, 0xff9b80), (0x3f7420, 0x9bd66b)];
+    let (light, dark) = TINTS[n % TINTS.len()];
+    rgb(if colors().dark { dark } else { light }).into()
+}
+/// Fundo do ícone pintado de `color`.
+pub fn tint_fill(color: Hsla) -> Hsla { color.alpha(if colors().dark { 0.17 } else { 0.12 }) }
 /// No Clássico, seleção e destaque suave têm papéis distintos também nos painéis soltos.
 pub fn selected_row() -> Hsla { if see_through() && !classic() { accent_dim() } else { rgb(colors().selected).into() } }
 pub fn status(state: &str) -> Hsla {

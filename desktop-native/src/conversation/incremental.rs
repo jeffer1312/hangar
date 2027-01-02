@@ -284,7 +284,7 @@ impl Incremental {
             } else { items.extend(run.drain(..).map(|tool| (tool.call, Item::Tool(tool)))); }
         };
         for (i, event) in events.iter().enumerate().skip(start) {
-            if self.pinned.contains(&i) || self.batches.is_held(i, &self.held) { continue; }
+            if !view.agents_in_run && (self.pinned.contains(&i) || self.batches.is_held(i, &self.held)) { continue; }
             match event.kind.as_str() {
                 "tool_result" if !self.orphans.contains(&i) => continue,
                 "tool_result" if tool_key(event).is_some_and(|key| key.starts_with("task:")) => continue,
@@ -303,7 +303,7 @@ impl Incremental {
             if self.hidden[i] { continue; }
             if event.kind == "tool_use" {
                 let tool = Tool { call: i, result: self.paired.get(&i).copied() };
-                if opens_card(events, tool) {
+                if opens_card(events, tool) && !view.keeps_in_run(event) {
                     flush_run(&mut run, &mut items);
                     if !self.batches.join(items.last_mut().map(|(_, item)| item), tool, events) { items.push((i, Item::Tool(tool))); }
                 } else { run.push(tool); }

@@ -66,6 +66,8 @@ pub(super) struct CapsuleSummary {
     pub edits: usize,
     pub commands: usize,
     pub others: usize,
+    /// Subagentes chamados; só o estilo Etapas os põe no grupo.
+    pub agents: usize,
     pub failed: usize,
     /// `memory_save` que gravou: o resumo fechado conta à parte, na cor de destaque.
     pub memories: usize,
@@ -101,7 +103,7 @@ pub(super) fn summarize_capsule(
     saved_memory: impl Fn(Tool) -> bool,
 ) -> CapsuleSummary {
     let (mut thoughts, mut actions, mut searches, mut edits, mut commands, mut others, mut failed) = (0, 0, 0, 0, 0, 0, 0);
-    let mut memories = 0;
+    let (mut memories, mut agents) = (0, 0);
     let mut read_files: HashSet<&str> = HashSet::new();
     let mut pathless_reads = 0usize;
     let mut first_ts: Option<f64> = None;
@@ -136,6 +138,7 @@ pub(super) fn summarize_capsule(
             Family::Search => searches += 1,
             Family::Edit | Family::Create => edits += 1,
             Family::Run => commands += 1,
+            Family::Other if conversation::is_agent_call(ev.tool_name.as_deref()) => agents += 1,
             Family::Other => others += 1,
         }
     }
@@ -146,7 +149,7 @@ pub(super) fn summarize_capsule(
         let secs = (b - a - idle).round();
         (secs >= 1.).then(|| Duration::from_secs(secs as u64))
     });
-    CapsuleSummary { thoughts, actions, reads, searches, edits, commands, others, failed, memories, duration, first_ts }
+    CapsuleSummary { thoughts, actions, reads, searches, edits, commands, others, agents, failed, memories, duration, first_ts }
 }
 
 /// O que o grupo já fez, para a linha ao vivo: a chamada em curso já aparece nela como a ação de agora.
@@ -185,6 +188,7 @@ pub(super) fn capsule_meta_items(s: &CapsuleSummary) -> Vec<String> {
     if s.edits > 0 { out.push(rows::counted("capsule_edits", s.edits)); }
     if s.commands > 0 { out.push(rows::counted("capsule_commands", s.commands)); }
     if s.others > 0 { out.push(rows::counted("capsule_actions", s.others)); }
+    if s.agents > 0 { out.push(chrome::subagents_label(s.agents)); }
     out
 }
 
@@ -420,6 +424,7 @@ pub(super) fn timeline_step(last: bool, node: Div, content: Div) -> Div {
 }
 
 pub(super) fn thought_node() -> Div {
+    if steps_look::on() { return steps_look::tile(IconName::Brain, theme::work(theme::Work::Think), 22.).mt(px(1.)); }
     if theme::before_themes() {
         return div().flex_none().size(px(22.)).mt(px(1.)).rounded_full().bg(theme::accent().alpha(0.15))
             .flex().items_center().justify_center()
@@ -649,7 +654,7 @@ impl Hangar {
             .child(div().w_full().flex().items_center().gap(px(if spread { 10. } else { 16. }))
                 .when(spread, |el| el.justify_between())
                 .child(div().min_w_0().when(spread, |el| el.flex_1()).flex().items_center().gap(px(8.)).overflow_hidden()
-                    .child(chrome::brain_badge(24., 15., pulse_slot))
+                    .child(if steps_look::on() && pulse_slot.is_none() { steps_look::tile(IconName::Brain, theme::work(theme::Work::Think), 22.) } else { chrome::brain_badge(24., 15., pulse_slot) })
                     .child(headline_el)
                     .when(!shown_meta.is_empty(), |el| {
                         el.child(div().min_w_0().truncate().text_size(px(12.)).text_color(if block { theme::faint() } else { theme::muted() })
@@ -1130,7 +1135,7 @@ mod tests {
 
         let all_one = super::CapsuleSummary {
             thoughts: 1, actions: 5, reads: 1, searches: 1, edits: 1, commands: 1, others: 1,
-            failed: 0, memories: 0, duration: None, first_ts: None,
+            agents: 0, failed: 0, memories: 0, duration: None, first_ts: None,
         };
         assert_eq!(capsule_headline(&all_one), "Pensou 1×");
         // Só o pensamento chegando: o título diz o que há ali, e não repete o "Pensando" da linha de trabalho.

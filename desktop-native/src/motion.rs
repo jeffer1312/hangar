@@ -299,8 +299,17 @@ pub fn enter(key: impl Into<ElementId>, spec: Spec, window: &mut Window, cx: &Ap
 
 /// De 0 (fechado) a 1 (aberto), virando a cada troca de `open`; na primeira vez e por tecla já nasce no lugar.
 pub fn turn(key: impl Into<ElementId>, open: bool, spec: Spec, window: &mut Window, cx: &App) -> f32 {
-    if cx.reduce_motion() { return if open { 1. } else { 0. }; }
     let keyboard = window.last_input_was_keyboard();
+    turned(key, open, spec, keyboard, window, cx)
+}
+
+/// O mesmo de `turn` para o que muda sozinho: anima também quando a última entrada foi a mensagem digitada.
+pub fn turn_alone(key: impl Into<ElementId>, open: bool, spec: Spec, window: &mut Window, cx: &App) -> f32 {
+    turned(key, open, spec, false, window, cx)
+}
+
+fn turned(key: impl Into<ElementId>, open: bool, spec: Spec, keyboard: bool, window: &mut Window, cx: &App) -> f32 {
+    if cx.reduce_motion() { return if open { 1. } else { 0. }; }
     let start = window.with_global_id(key.into(), |id, window| window.with_element_state(id, |state: Option<(bool, Option<Instant>)>, _| {
         let start = match state { Some((was, start)) if was == open => start, Some(_) if !keyboard => Some(Instant::now()), _ => None };
         (start, (open, start))

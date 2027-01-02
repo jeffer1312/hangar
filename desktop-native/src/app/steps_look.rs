@@ -3,7 +3,7 @@
 //! edição, memória); resultado que é só dado vira campos com nome (`readable`).
 use super::*;
 use super::capsule_look::{CapsuleFilter, CapsuleSummary, summarize_capsule, timeline_step};
-use crate::{conversation::{Family, Task, TaskStatus}, editdiff};
+use crate::{conversation::{Family, Task, TaskStatus}, editdiff, theme::Work};
 use std::{cell::Cell, rc::Rc};
 
 /// Etapas à vista num bloco aberto; as de antes ficam a um clique.
@@ -21,6 +21,7 @@ const STEP_IN: motion::Spec = motion::ROW_IN.lasting(320);
 /// Um pouco mais longo que a entrada de uma etapa: enquanto o bloco se monta, nenhuma delas entra andando.
 const SETTLE: motion::Spec = motion::ROW_IN.lasting(380);
 const MARK: motion::Spec = motion::ROW_CHECK.lasting(360);
+const RETURN: motion::Spec = motion::ROW_IN.after(2400);
 const STAGGER: u64 = 28;
 const STAGGERED: usize = 9;
 /// Marca da assinatura da linha que fecha o turno.
@@ -74,7 +75,7 @@ impl Fold {
 pub(super) struct StepText { pub icon: IconName, pub verb: String, pub strong: String, pub faint: String, pub mono: bool }
 
 impl StepText {
-    fn new(icon: IconName, verb: &str, strong: String) -> Self {
+    pub fn new(icon: IconName, verb: &str, strong: String) -> Self {
         Self { icon, verb: tr(verb), strong, faint: String::new(), mono: false }
     }
 
@@ -82,7 +83,7 @@ impl StepText {
         Self { icon: IconName::Brain, verb: String::new(), strong: conversation::thought_summary(text), faint: String::new(), mono: false }
     }
 
-    fn faint(mut self, text: String) -> Self { self.faint = text; self }
+    pub fn faint(mut self, text: String) -> Self { self.faint = text; self }
     fn mono(mut self) -> Self { self.mono = true; self }
 
     pub fn name(&self) -> String {
@@ -105,6 +106,46 @@ fn family_of(call: &ChatEvent) -> Family {
         Family::Other if editdiff::is_edit(name) => Family::Edit,
         family => family,
     }
+}
+
+/// O tipo de trabalho de uma ferramenta pelo nome dela.
+pub(super) fn work_of(name: Option<&str>) -> Work {
+    match conversation::family(name) {
+        Family::Search if matches!(name, Some("WebSearch" | "WebFetch")) => Work::Web,
+        Family::Read | Family::Search => Work::Look,
+        Family::Edit | Family::Create => Work::Edit,
+        Family::Run => Work::Command,
+        Family::Other => Work::Tool,
+    }
+}
+
+/// O mesmo para uma chamada da conversa, que diz mais que o nome.
+fn work_kind(call: &ChatEvent) -> Work {
+    match family_of(call) {
+        Family::Read if command_output(editdiff::input_path(call.tool_input.as_ref())) => Work::Command,
+        Family::Edit | Family::Create => Work::Edit,
+        _ => work_of(call.tool_name.as_deref()),
+    }
+}
+
+/// O ícone de uma ação conhecida só pelo nome da ferramenta.
+pub(super) fn work_icon(name: &str) -> IconName {
+    match conversation::family(Some(name)) {
+        Family::Read => IconName::FileText,
+        Family::Edit => IconName::FilePen,
+        Family::Create => IconName::FilePlus,
+        Family::Search => match name { "WebSearch" => IconName::Globe, "WebFetch" => IconName::BookOpen, _ => IconName::Search },
+        Family::Run => if name == "REPL" { IconName::Code } else { IconName::Terminal },
+        Family::Other if name == "Skill" => IconName::Puzzle,
+        Family::Other if conversation::mcp_parts(name).is_some() => IconName::Plug,
+        Family::Other => IconName::Wrench,
+    }
+}
+
+/// O ícone num quadradinho da mesma cor.
+pub(super) fn tile(icon: IconName, color: Hsla, size: f32) -> Div {
+    div().flex_none().size(px(size)).rounded(px(size * 0.3)).bg(theme::tint_fill(color)).flex().items_center().justify_center()
+        .child(chrome::small_icon(icon, size * 0.64, color))
 }
 
 /// Os arquivos de uma edição; o `apply_patch` muda vários numa chamada só.
@@ -195,6 +236,8 @@ pub(super) fn step_text(call: &ChatEvent) -> StepText {
                 let asked = input.and_then(|i| i.get("questions")).and_then(|q| q.get(0)).and_then(|q| q.get("question")).and_then(Value::as_str);
                 StepText::new(IconName::MessageCircleQuestionMark, "steps_asked", conversation::one_line(asked.unwrap_or_default(), 130))
             }
+            tool if conversation::is_agent_call(Some(tool)) => StepText::new(IconName::Bot, "steps_called",
+                conversation::one_line(field("description").or_else(|| field("task_name")).unwrap_or_default(), 110)),
             _ if sends_files(call) => StepText::new(IconName::Send, "steps_sent", String::new()),
             tool => {
                 let hint = conversation::one_line(&summary(), 110);
@@ -224,9 +267,9 @@ fn after_cd(command: &str) -> &str {
 }
 
 /// O que junta chamadas seguidas numa linha: leituras e buscas entre si, comandos entre si, edições do mesmo arquivo, a
-/// mesma ferramenta de um servidor. O resto fica uma por linha.
+/// mesma ferramenta de um servidor, os subagentes do mesmo lote. O resto fica uma por linha.
 #[derive(Clone, Debug, PartialEq)]
-enum Same { Look, Command, Edit(String), Tool(String) }
+enum Same { Look, Command, Edit(String), Tool(String), Agents }
 
 /// O arquivo temporário em que o Claude guarda a saída de um comando: o nome é um código, e ler é parte do comando.
 fn command_output(path: &str) -> bool {
@@ -234,7 +277,8 @@ fn command_output(path: &str) -> bool {
 }
 
 fn same(event: &ChatEvent) -> Option<Same> {
-    if event.kind == "thinking" || conversation::is_agent_call(event.tool_name.as_deref()) { return None; }
+    if event.kind == "thinking" { return None; }
+    if conversation::is_agent_call(event.tool_name.as_deref()) { return Some(Same::Agents); }
     let name = event.tool_name.as_deref();
     match family_of(event) {
         Family::Read if command_output(editdiff::input_path(event.tool_input.as_ref())) => Some(Same::Command),
@@ -253,7 +297,7 @@ fn same(event: &ChatEvent) -> Option<Same> {
 pub(super) fn step_runs(events: &[ChatEvent], tools: &[Tool]) -> Vec<std::ops::Range<usize>> {
     let kinds: Vec<Option<Same>> = tools.iter().map(|t| same(&events[t.call])).collect();
     capsule_look::action_runs(&kinds).into_iter().flat_map(|run| {
-        let min = if matches!(kinds[run.start], Some(Same::Look | Same::Edit(_))) { PAIR_MIN } else { SAME_MIN };
+        let min = if matches!(kinds[run.start], Some(Same::Look | Same::Edit(_) | Same::Agents)) { PAIR_MIN } else { SAME_MIN };
         if run.len() >= min { vec![run] } else { run.map(|at| at..at + 1).collect() }
     }).collect()
 }
@@ -275,6 +319,7 @@ pub(super) fn run_text(events: &[ChatEvent], tools: &[Tool]) -> StepText {
         }
         Some(Same::Edit(_)) => StepText { faint: rows::counted("capsule_edits", tools.len()), ..step_text(last) },
         Some(Same::Tool(_)) => StepText { faint: rows::counted("steps_times", tools.len()), ..step_text(last) },
+        Some(Same::Agents) => StepText::new(IconName::Bot, "steps_called", chrome::subagents_label(tools.len())),
         _ => {
             let commands: Vec<&ChatEvent> = tools.iter().map(|t| &events[t.call])
                 .filter(|call| conversation::family(call.tool_name.as_deref()) == Family::Run).collect();
@@ -309,27 +354,48 @@ fn totals_view((added, removed): (usize, usize)) -> Option<Div> {
         .when(removed > 0, |el| el.child(div().text_color(theme::removed()).child(format!("−{removed}")))))
 }
 
-/// O título do bloco fechado e, no fim da linha, quanto durou. Sem pensamento, a duração é o próprio título.
+/// O título do bloco fechado e, no fim da linha, quanto durou. Sem pensamento ou com subagentes, a duração é o próprio título.
 fn header_title(summary: &CapsuleSummary) -> (String, Option<String>) {
     let time = summary.duration.map(chrome::format_elapsed);
-    if summary.thoughts > 0 { return (capsule_look::capsule_headline(summary), time); }
+    if summary.thoughts > 0 && summary.agents == 0 { return (capsule_look::capsule_headline(summary), time); }
     (time.map_or_else(|| tr("steps_worked"), |time| tr("steps_worked_for").replace("{time}", &time)), None)
 }
 
-/// O cabeçalho do bloco fechado: quanto pensou, o que mudou, o que falhou e quanto durou.
-pub(super) fn header_button(id: String, events: &[ChatEvent], tools: &[Tool], summary: &CapsuleSummary, turn: f32, cx: &App) -> Button {
-    let (title, clock) = header_title(summary);
-    let icon = if summary.thoughts > 0 { IconName::Brain } else { IconName::Layers2 };
+/// Quem trabalhou e que tipos de ação foram usados, no fim do bloco fechado.
+fn used(events: &[ChatEvent], tools: &[Tool]) -> Div {
+    const KINDS: [(Work, IconName); 5] = [(Work::Command, IconName::Terminal), (Work::Look, IconName::FileText), (Work::Edit, IconName::FilePen),
+        (Work::Web, IconName::Globe), (Work::Tool, IconName::Plug)];
+    const AGENTS: usize = 3;
+    let (mut agents, mut seen) = (0, [false; KINDS.len()]);
+    for event in tools.iter().map(|t| &events[t.call]).filter(|event| event.kind != "thinking") {
+        if conversation::is_agent_call(event.tool_name.as_deref()) { agents += 1; continue; }
+        // Com todos os tipos já vistos, falta só contar subagente.
+        if seen.contains(&false) { let kind = work_kind(event); if let Some(at) = KINDS.iter().position(|(k, _)| *k == kind) { seen[at] = true; } }
+    }
+    div().flex_none().flex().items_center().gap(px(5.))
+        .children((0..agents.min(AGENTS)).map(|n| steps_branches::mark(n, 18.)))
+        .children(KINDS.into_iter().zip(seen).filter(|(_, seen)| *seen).map(|((kind, icon), _)| tile(icon, theme::work(kind), 18.)))
+}
+
+/// O cabeçalho do bloco fechado: quanto pensou, o que mudou, o que falhou e quanto durou. `working`: o turno parou e algum
+/// subagente ainda trabalha.
+pub(super) fn header_button(id: String, events: &[ChatEvent], tools: &[Tool], summary: &CapsuleSummary, working: bool, turn: f32, cx: &App) -> Button {
+    let (title, clock) = if working { (tr("steps_agents_working"), None) } else { header_title(summary) };
+    let (icon, tint) = if summary.thoughts > 0 && summary.agents == 0 { (IconName::Brain, theme::work(Work::Think)) } else { (IconName::Layers2, theme::accent()) };
     let edits = edit_totals(events, tools);
     // O resumo é o de todos os estilos e conta como ação a edição que chega por outro nome.
     let renamed = tools.iter().map(|t| &events[t.call]).filter(|call| conversation::family(call.tool_name.as_deref()) != family_of(call)).count();
     let edited = summary.edits + renamed;
     let looked = [("capsule_files", summary.reads), ("capsule_searches", summary.searches)].into_iter().filter(|(_, n)| *n > 0)
         .map(|(key, n)| rows::counted(key, n)).collect::<Vec<_>>().join(" · ");
-    let fact = if edited > 0 { rows::counted("capsule_edits", edited) }
-        else if summary.commands > 0 { rows::counted("capsule_commands", summary.commands) }
-        else if !looked.is_empty() { looked }
-        else { rows::counted("capsule_actions", summary.others.max(1)) };
+    let agents = (summary.agents > 0).then(|| chrome::subagents_label(summary.agents));
+    let fact = if edited > 0 { Some(rows::counted("capsule_edits", edited)) }
+        else if summary.commands > 0 { Some(rows::counted("capsule_commands", summary.commands)) }
+        else if !looked.is_empty() { Some(looked) }
+        else if summary.others > 0 || agents.is_none() { Some(rows::counted("capsule_actions", summary.others.max(1))) }
+        else { None };
+    let thought = (summary.agents > 0 && summary.thoughts > 0).then(|| capsule_look::capsule_headline(summary).to_lowercase());
+    let fact = [agents, fact, thought].into_iter().flatten().collect::<Vec<_>>().join(" · ");
     let memory = capsule_look::capsule_memory_item(summary);
     let failed = (summary.failed > 0).then(|| rows::failed_count(summary.failed));
     let name = [Some(title.clone()), Some(fact.clone()), memory.clone(), failed.clone(), clock.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
@@ -337,44 +403,53 @@ pub(super) fn header_button(id: String, events: &[ChatEvent], tools: &[Tool], su
         .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
         .w_full().h(px(32.)).px(px(5.)).rounded(px(8.)).toggled(turn >= 0.5).accessibility_label(name)
         .child(div().w_full().min_w_0().flex().items_center().gap(px(10.)).text_size(px(12.5)).text_color(theme::muted())
-            .child(div().size(px(22.)).flex_none().flex().items_center().justify_center().child(chrome::small_icon(icon, 16., theme::faint())))
+            .child(tile(icon, tint, 22.))
             .child(div().flex_1().min_w_0().pl(px(4.)).flex().items_center().gap(px(14.)).overflow_hidden()
                 .child(div().flex_none().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
                 .child(div().min_w_0().overflow_hidden().flex().items_center().gap(px(7.)).child(div().min_w_0().truncate().child(fact)).children(totals_view(edits)))
                 .when_some(memory, |el, memory| el.child(div().flex_none().text_color(theme::accent_text()).child(memory)))
                 .when_some(failed, |el, failed| el.child(div().flex_none().flex().items_center().gap(px(5.)).text_color(theme::danger())
                     .child(chrome::small_icon(IconName::CircleX, 14., theme::danger())).child(failed))))
+            .when(turn < 1., |el| el.child(used(events, tools).opacity(1. - turn)))
             .when_some(clock, |el, clock| el.child(div().flex_none().text_size(px(12.)).text_color(theme::faint()).child(clock)))
             .child(agent_group::chevron(turn)))
 }
 
+/// A chave dos ramos do lote `batch` lançado por script.
+pub(super) fn script_branches(row: &str, batch: usize) -> String { format!("{row}-script-{batch}") }
+
+/// O texto de uma etapa: o que foi feito, em quê e, apagado, o detalhe.
+pub(super) fn step_label(text: &StepText) -> Div {
+    let detailed = !text.faint.is_empty();
+    div().flex_1().min_w_0().flex().items_center().gap(px(7.)).text_size(px(13.))
+        .when(!text.verb.is_empty(), |el| el.child(div().flex_none().text_color(theme::muted()).child(text.verb.clone())))
+        .when(!text.strong.is_empty(), |el| el.child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme::text())
+            .when(detailed, |el| el.flex_none().max_w(relative(0.7))).child(text.strong.clone())))
+        .when(detailed, |el| el.child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::faint())
+            .when(text.mono, |el| el.font_family(theme::CODE_MONO).text_size(px(11.5))).child(text.faint.clone())))
+}
+
 /// A linha de uma etapa. A coluna da seta fica no mesmo lugar em todas.
 pub(super) fn step_button(id: String, text: &StepText, ending: Option<AnyElement>, turn: f32, cx: &App) -> Button {
-    let detailed = !text.faint.is_empty();
     Button::new(SharedString::from(id))
         .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
         .w_full().h(px(24.)).px(px(4.)).rounded(px(6.)).toggled(turn >= 0.5).accessibility_label(text.name())
         .child(div().w_full().min_w_0().flex().items_center().gap(px(10.))
-            .child(div().flex_1().min_w_0().flex().items_center().gap(px(7.)).text_size(px(13.))
-                .when(!text.verb.is_empty(), |el| el.child(div().flex_none().text_color(theme::muted()).child(text.verb.clone())))
-                .when(!text.strong.is_empty(), |el| el.child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme::text())
-                    .when(detailed, |el| el.flex_none().max_w(relative(0.7))).child(text.strong.clone())))
-                .when(detailed, |el| el.child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::faint())
-                    .when(text.mono, |el| el.font_family(theme::CODE_MONO).text_size(px(11.5))).child(text.faint.clone()))))
+            .child(step_label(text))
             .children(ending)
             .child(agent_group::chevron(turn)))
 }
 
-/// O ícone da etapa no trilho. `mark`: de 0 a 1 desde que ela terminou; a que falhou balança.
-pub(super) fn step_node(call: &ChatEvent, icon: IconName, updated: bool, failed: bool, running: bool, mark: f32) -> Div {
+/// O ícone da etapa no trilho, na cor do tipo de trabalho. `mark`: de 0 a 1 desde que ela terminou; a que falhou balança.
+pub(super) fn step_node(call: &ChatEvent, icon: IconName, updated: bool, failed: bool, mark: f32) -> Div {
     let name = call.tool_name.as_deref();
-    let size = 16. * (0.72 + 0.28 * mark);
-    let color = if running { theme::accent() } else { theme::faint() };
-    let icon = if failed { chrome::small_icon(IconName::CircleX, size, theme::danger()).into_any_element() }
+    let size = 14. * (0.72 + 0.28 * mark);
+    let color = if failed { theme::danger() } else if conversation::is_agent_call(name) { theme::accent() } else { theme::work(work_kind(call)) };
+    let icon = if failed { chrome::small_icon(IconName::CircleX, size, color).into_any_element() }
         else if memory_card::memory_action(name).is_some() { rows::tool_icon(name, updated, size, color) }
         else { chrome::small_icon(icon, size, color).into_any_element() };
     let shake = if failed { (mark * std::f32::consts::TAU * 1.5).sin() * 3. * (1. - mark) } else { 0. };
-    div().flex_none().size(px(22.)).mt(px(1.)).relative().left(px(shake)).opacity(0.3 + 0.7 * mark).flex().items_center().justify_center().child(icon)
+    div().flex_none().size(px(22.)).mt(px(1.)).rounded(px(7.)).bg(theme::tint_fill(color)).relative().left(px(shake)).opacity(0.3 + 0.7 * mark).flex().items_center().justify_center().child(icon)
 }
 
 /// Fim da linha: o tamanho da edição, a falha, o que ainda roda ou quanto levou.
@@ -513,7 +588,7 @@ impl Hangar {
             .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
             .w_full().h(px(38.)).px(px(11.)).rounded(px(11.)).toggled(open).accessibility_label(title.clone())
             .child(div().w_full().min_w_0().flex().items_center().gap(px(10.)).text_size(px(13.))
-                .child(div().size(px(22.)).flex_none().flex().items_center().justify_center().child(chrome::small_icon(IconName::FileDiff, 16., theme::faint())))
+                .child(tile(IconName::FileDiff, theme::work(Work::Edit), 22.))
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(title))
                 .children(totals_view(total).map(|total| total.opacity(1. - fold.turn)))
                 .child(agent_group::chevron(fold.turn)))
@@ -528,7 +603,7 @@ impl Hangar {
                     .w_full().h(px(30.)).px(px(11.)).rounded(px(8.)).accessibility_label(label)
                     .child(div().w_full().min_w_0().flex().items_center().gap(px(10.)).text_size(px(13.))
                         .child(div().size(px(22.)).flex_none().flex().items_center().justify_center()
-                            .child(chrome::small_icon(if file.created { IconName::FilePlus } else { IconName::FilePen }, 15., theme::faint())))
+                            .child(chrome::small_icon(if file.created { IconName::FilePlus } else { IconName::FilePen }, 15., theme::work(Work::Edit))))
                         .child(div().flex_none().max_w(relative(0.6)).truncate().child(name))
                         .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::faint()).child(dir))
                         .children(totals_view((file.added, file.removed))))
@@ -543,11 +618,21 @@ impl Hangar {
     /// O trabalho de um trecho do turno. Rodando, nasce aberto e mostra cada etapa chegando; terminado, recolhe na linha
     /// que resume. Só pensamento continua no desenho dele.
     pub(super) fn render_steps_group(&mut self, row: &str, parts: &[Tool], window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let summary = summarize_capsule(&self.chat.events, parts, |call| self.agent_failed(call), |tool| self.memory_saved(tool));
+        let mut summary = summarize_capsule(&self.chat.events, parts, |call| self.agent_failed(call), |tool| self.memory_saved(tool));
+        let mut branched = false;
+        if summary.agents > 0 {
+            branched = parts.iter().any(|tool| self.branch_open(tool.call));
+            // O resultado de quem roda em segundo plano só confirma o lançamento: o bloco dura até o último deles terminar.
+            let ended = parts.iter().filter_map(|tool| self.branch_end(tool.call)).reduce(f64::max);
+            let lasted = summary.first_ts.zip(ended).and_then(|(from, to)| Duration::try_from_secs_f64((to - from).round()).ok());
+            summary.duration = summary.duration.max(lasted);
+        }
         if summary.actions == 0 && summary.thoughts > 0 { return self.render_capsule_group(row, parts, cx); }
         self.deactivate_capsule_scrolls(row);
         let hosts = self.work_line_host() == Some(row);
         let live = hosts || self.steps_group_in_turn().is_some_and(|at| self.prefix_items()[at].id(&self.chat.events) == row);
+        let script = parts.iter().map(|tool| &self.chat.events[tool.call]).find(|call| live && !self.in_tab_preview && is_script(call));
+        let apart = script.and_then(|call| call.ts).map(|since| self.script_agent_lines(row, since)).unwrap_or_default();
         let absorbed = live && self.live_group_at().is_some() && !self.chat.live_thinking.trim().is_empty();
         let mut visible: Vec<Tool> = parts.iter().copied().filter(|&tool| {
             let event = &self.chat.events[tool.call];
@@ -557,7 +642,11 @@ impl Hangar {
         // Só o carregador de ferramentas: sem ele o bloco viria vazio.
         if visible.is_empty() { visible = parts.to_vec(); }
         let mut runs = step_runs(&self.chat.events, &visible);
-        if !live && runs.len() == 1 && runs[0].len() == 1 {
+        // Com subagente trabalhando o bloco segue aberto depois do turno: fechado, ele esconderia quem ainda roda. E espera um
+        // pouco depois do último, para dar tempo de ver os ramos voltarem.
+        let returning = summary.agents > 0 && { let left = motion::turn_alone(SharedString::from(format!("{row}-returning")), branched, RETURN, window, cx); branched || left > 0. };
+        let live = live || returning;
+        if !live && runs.len() == 1 && runs[0].len() == 1 && summary.agents == 0 {
             let step = self.render_step(visible[0], row, summary.first_ts, true, window, cx);
             return div().w_full().py(px(2.)).pl(px(5.)).pr(px(4.)).child(step).into_any_element();
         }
@@ -581,12 +670,16 @@ impl Hangar {
             let done = capsule_look::done_so_far(&self.chat.events, parts, |call| self.agent_failed(call), |tool| self.memory_saved(tool));
             self.work_line_header(row, toggle_key, open, &done, cx)
         } else {
-            header_button(format!("steps-{row}"), &self.chat.events, parts, &summary, fold_state.turn, cx)
+            header_button(format!("steps-{row}"), &self.chat.events, parts, &summary, branched, fold_state.turn, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)))
         };
         let mut sent_inside: HashSet<usize> = HashSet::new();
         let body = fold_state.shown().then(|| {
             let hidden = if runs.len() > RECENT + 2 { runs.len() - RECENT } else { 0 };
+            // Os subagentes não ficam atrás de "etapas anteriores", a não ser que o bloco tenha seguido muito além deles.
+            let hidden = runs.iter().position(|run| self.branch_open(visible[run.start].call))
+                .or_else(|| runs.iter().rposition(|run| conversation::is_agent_call(self.chat.events[visible[run.start].call].tool_name.as_deref())))
+                .filter(|at| returning || runs.len() - at <= 2 * RECENT).map_or(hidden, |at| hidden.min(at));
             let settled = !live || still || motion::enter(SharedString::from(format!("{row}-settled")), SETTLE, window, cx) >= 1.;
             let mut rows: Vec<AnyElement> = Vec::new();
             if tabs {
@@ -606,26 +699,38 @@ impl Hangar {
                 if older.shown() {
                     let mut old = div().w_full().flex().flex_col().gap(px(8.));
                     for (n, run) in runs[..hidden].iter().enumerate() {
-                        let step = self.render_steps_run(&visible[run.clone()], row, summary.first_ts, false, &mut sent_inside, window, cx);
+                        let step = self.render_steps_run(&visible[run.clone()], row, None, summary.first_ts, false, &mut sent_inside, window, cx);
                         old = old.child(older.row(n, step));
                     }
                     rows.push(older.wrap(old).into_any_element());
                 }
             }
             let recent = &runs[hidden..];
+            let scripted = |run: &std::ops::Range<usize>, events: &[ChatEvent]| {
+                let first = &events[visible[run.start].call];
+                conversation::is_agent_call(first.tool_name.as_deref()) && conversation::is_script_call(&first.id)
+            };
+            let order: Vec<bool> = runs.iter().map(|run| scripted(run, &self.chat.events)).collect();
+            // Quantos lotes de script vieram antes: o desenho ao vivo e o da conversa usam a mesma conta e seguem como um só.
+            let batches = |at: usize| order[..at].iter().filter(|scripted| **scripted).count();
             for (n, run) in recent.iter().enumerate() {
                 let tools = &visible[run.clone()];
-                let last = !absorbed && n + 1 == recent.len();
-                let step = self.render_steps_run(tools, row, summary.first_ts, last, &mut sent_inside, window, cx);
+                let last = !absorbed && apart.is_empty() && n + 1 == recent.len();
+                let agents = conversation::is_agent_call(self.chat.events[tools[0].call].tool_name.as_deref());
+                let scripted = agents && conversation::is_script_call(&self.chat.events[tools[0].call].id);
+                let batch = scripted.then(|| batches(hidden + n));
+                let step = self.render_steps_run(tools, row, batch, summary.first_ts, last, &mut sent_inside, window, cx);
                 let step = fold_state.row(n, step);
-                let arrived = if live && !still {
+                // Os ramos de um script já estavam na tela quando a chamada deles chega.
+                let arrived = if live && !still && !scripted {
                     motion::enter(SharedString::from(format!("steps-in-{}", self.chat.events[tools[0].call].id)), STEP_IN, window, cx)
                 } else { 1. };
                 // Com o bloco já montado, só a etapa que chega abre o lugar dela.
-                rows.push(if settled && arrived < 1. {
+                rows.push(if settled && arrived < 1. && agents { motion::fade_in(step, arrived).into_any_element() } else if settled && arrived < 1. {
                     div().w_full().max_h(px(48. * arrived)).overflow_hidden().child(motion::fade_in(step, arrived)).into_any_element()
                 } else { step.into_any_element() });
             }
+            if !apart.is_empty() { rows.push(self.render_branch_lines(script_branches(row, batches(runs.len())), &apart, row, !absorbed, window, cx).into_any_element()); }
             if absorbed { rows.push(self.render_live_step(row, cx).into_any_element()); }
             track(rows)
         });
@@ -650,8 +755,9 @@ impl Hangar {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_steps_run(&mut self, tools: &[Tool], row: &str, start: Option<f64>, last: bool, sent: &mut HashSet<usize>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_steps_run(&mut self, tools: &[Tool], row: &str, batch: Option<usize>, start: Option<f64>, last: bool, sent: &mut HashSet<usize>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         sent.extend(tools.iter().filter(|t| sends_files(&self.chat.events[t.call])).map(|t| t.call));
+        if let Some(branches) = self.render_branches(tools, row, batch, last, window, cx) { return branches; }
         let &[first, .., end] = tools else { return self.render_step(tools[0], row, start, last, window, cx) };
         let events = &self.chat.events;
         let id = events[first.call].id.clone();
@@ -663,7 +769,7 @@ impl Hangar {
         let open = self.expanded.contains(&key);
         let fold = fold(format!("{key}-fold"), open, self.in_tab_preview, window, cx);
         // Uma falha no meio não pinta a linha inteira: o contador ao lado já diz.
-        let node = step_node(&self.chat.events[end.call], text.icon, false, failed == tools.len(), running, 1.);
+        let node = step_node(&self.chat.events[end.call], text.icon, false, failed == tools.len(), 1.);
         let line = step_button(format!("steps-run-{id}"), &text, ending, fold.turn, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)));
         let body = fold.shown().then(|| {
@@ -689,7 +795,7 @@ impl Hangar {
         let ending = step_ending(call, result, failed, running);
         let settled = motion::turn(SharedString::from(format!("{key}-mark")), !running, MARK, window, cx);
         let mark = if running || self.in_tab_preview { 1. } else { settled };
-        let node = step_node(call, text.icon, self.memory_updated(tool), failed, running, mark);
+        let node = step_node(call, text.icon, self.memory_updated(tool), failed, mark);
         let open = self.expanded.contains(&key);
         let fold = fold(format!("{key}-fold"), open, self.in_tab_preview, window, cx);
         let toggle = key.clone();
@@ -797,7 +903,7 @@ impl Hangar {
             .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
             .w_full().h(px(38.)).px(px(11.)).rounded(px(11.)).toggled(open).accessibility_label(format!("{count}. {now}"))
             .child(div().w_full().min_w_0().flex().items_center().gap(px(10.)).text_size(px(13.))
-                .child(div().size(px(22.)).flex_none().flex().items_center().justify_center().child(chrome::small_icon(IconName::ListChecks, 16., theme::faint())))
+                .child(tile(IconName::ListChecks, theme::accent(), 22.))
                 .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(count))
                 .child(div().w(px(40.)).h(px(4.)).flex_none().rounded_full().overflow_hidden().bg(theme::border_strong()).child(div().h_full().w(relative(share)).rounded_full().bg(color)))
                 .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme::muted()).child(now))
@@ -816,7 +922,7 @@ pub(crate) fn sample_block(id: &str, events: &[ChatEvent], open: bool, detail: O
         .map(|call| Tool { call, result: events.get(call + 1).filter(|next| next.kind == "tool_result").map(|_| call + 1) }).collect();
     let summary = summarize_capsule(events, &tools, |_| false, |_| false);
     let opening = fold(format!("{id}-fold"), open, false, window, cx);
-    let header = header_button(format!("{id}-head"), events, &tools, &summary, opening.turn, cx).tab_stop(false);
+    let header = header_button(format!("{id}-head"), events, &tools, &summary, false, opening.turn, cx).tab_stop(false);
     let body = opening.shown().then(|| {
         let runs = step_runs(events, &tools);
         let count = runs.len();
@@ -827,7 +933,7 @@ pub(crate) fn sample_block(id: &str, events: &[ChatEvent], open: bool, detail: O
             let text = if thought {
                 StepText::thought(call.text.as_deref().unwrap_or_default())
             } else if run.len() > 1 { run_text(events, &tools[run.clone()]) } else { step_text(call) };
-            let node = if thought { capsule_look::thought_node() } else { step_node(call, text.icon, false, false, false, 1.) };
+            let node = if thought { capsule_look::thought_node() } else { step_node(call, text.icon, false, false, 1.) };
             let ending = if run.len() > 1 { None } else { step_ending(call, result, false, false) };
             let shown = fold(format!("{id}-{n}-fold"), detail == Some(n), false, window, cx);
             let line = step_button(format!("{id}-{n}"), &text, ending, shown.turn, cx).tab_stop(false);
@@ -842,7 +948,7 @@ pub(crate) fn sample_block(id: &str, events: &[ChatEvent], open: bool, detail: O
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatEvent, StepText, Tool, changed_files, header_title, place, run_text, step_runs, step_text, summarize_capsule, without_numbers};
+    use super::{ChatEvent, StepText, Tool, Work, changed_files, header_title, place, run_text, step_runs, step_text, summarize_capsule, without_numbers};
     use serde_json::json;
     use std::collections::HashMap;
 
@@ -860,6 +966,8 @@ mod tests {
         let title = |events: &[ChatEvent]| header_title(&summarize_capsule(events, &tools(events), |_| false, |_| false));
         assert_eq!(title(&[thought("a", 100.), thought("b", 105.), read(139.)]), ("Pensou 2×".into(), Some("39s".into())));
         assert_eq!(title(&[read(100.), read(139.)]), ("Trabalhou por 39s".into(), None));
+        let agent = ChatEvent { ts: Some(139.), ..call("d", "Agent", json!({"prompt": "x"})) };
+        assert_eq!(title(&[thought("a", 100.), agent]), ("Trabalhou por 39s".into(), None), "com subagentes, o pensamento vai para o resumo");
     }
 
     #[test]
@@ -906,6 +1014,28 @@ mod tests {
         assert_eq!(step_text(&call("p7", "apply_patch", json!({"code": quoted}))).strong, "d.rs");
         let events = [patch("p3", &["src/a.rs"]), patch("p4", &["src/a.rs"]), patch("p5", &["src/a.rs", "src/b.rs"])];
         assert_eq!(step_runs(&events, &tools(&events)), vec![0..2, 2..3]);
+    }
+
+    #[test]
+    fn agents_launched_together_are_one_run_and_what_comes_between_splits_them() {
+        crate::i18n::english_in_this_thread(false);
+        let agent = |id: &str| call(id, "Agent", json!({"description": id, "prompt": id}));
+        let events = [agent("a"), agent("b"), call("c", "Read", json!({"file_path": "/a"})), agent("d")];
+        let tools = tools(&events);
+        assert_eq!(step_runs(&events, &tools), vec![0..2, 2..3, 3..4]);
+        assert_eq!(run_text(&events, &tools[0..2]).strong, "2 subagentes");
+        let summary = summarize_capsule(&events, &tools, |_| false, |_| false);
+        assert_eq!((summary.agents, summary.reads, summary.others), (3, 1, 0));
+    }
+
+    #[test]
+    fn each_kind_of_work_has_its_color() {
+        let kind = |name: &str, input| super::work_kind(&call("a", name, input));
+        assert_eq!(kind("Grep", json!({"pattern": "x"})), Work::Look);
+        assert_eq!(kind("WebFetch", json!({"url": "https://example.org"})), Work::Web);
+        assert_eq!(kind("apply_patch", json!({"file_path": ["a.rs"]})), Work::Edit);
+        assert_eq!(kind("Read", json!({"file_path": "/tmp/claude-1000/repo/abc/tasks/b1.output"})), Work::Command);
+        assert_eq!(kind("mcp__hangar__send", json!({})), Work::Tool);
     }
 
     #[test]

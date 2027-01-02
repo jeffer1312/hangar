@@ -292,14 +292,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   dois. Tema muda cor, nunca liga nem desliga a folha. Na folha, painel solto de tema claro sobre fundo liso é opaco, e a Solidez não
   age nele. [Decisão](#folha-única-como-opção-e-paleta-nova-do-claro-30122026).
 - **Na conversa, o trabalho do agente usa um tom só (`theme::work_fill`), e a resposta fica no fundo da página.** Linhas seguidas de
-  ferramenta, pensamento, subagente e a linha ao vivo formam um bloco (`work_frame`), sem borda, cartão ou selo com fundo dentro dele. A
+  ferramenta, pensamento, subagente e a linha ao vivo formam um bloco (`work_frame`), sem borda, cartão ou selo com fundo dentro dele; no
+  estilo Etapas, os ícones, o estado e o desenho dos subagentes têm fundo na cor deles. A
   altura da linha não pode depender das vizinhas: a lista é virtual e não mede de novo quando elas mudam; só o arredondamento das pontas
   depende. A faixa acima da caixa de mensagem usa o mesmo tom e encaixa atrás dela (`bar_tucked`). Nada disso vale para quem ficou no
   visual anterior (`before_themes`). [Motivo](#trabalho-do-agente-num-tom-só-na-conversa-31122026).
 - **No estilo Etapas (`ToolLook::Steps`, `app/steps_look.rs`), cada etapa diz em palavras o que foi feito, e nunca mostra código como nome.**
   Bloco com pensamento mantém "Pensou N×", as abas e o "Copiar raciocínio", iguais aos do Claude e da Árvore. Resultado que é dado vira campos
   (`app/readable.rs`), sempre com o original a um clique. Edição, memória, arquivo, pergunta e permissão abrem nos visualizadores de todos os
-  estilos. [Motivo](#estilo-etapas-na-conversa-do-computador-01012027).
+  estilos. [Motivo](#estilo-etapas-na-conversa-do-computador-01012027). Cada tipo de trabalho tem uma cor (`theme::work`), e vermelho é só de
+  falha. O subagente do agente fica no grupo das chamadas em volta, também enquanto roda (`View::agents_in_run`), num ramo com a cor dele
+  (`app/steps_branches.rs`); o que anima ali é pintado pelos lugares de `panes.rs`, nunca redesenhando a conversa.
+  [Motivo](#subagentes-em-ramos-e-ícones-coloridos-no-etapas-02012027).
 - **O rodapé da conversa é uma linha só: branch, revisão, contexto e conta** (`lean_composer`). Item novo entra no "+" da caixa (o que vai na
   mensagem), no "⋯" (o que abre um painel) ou no cartão do anel de contexto (medida da sessão); na linha, só enquanto pede atenção. Nota, grupo,
   mods, tarefas e agentes dividem a bandeja acima da caixa. Central, conversa nova, prévias e o visual anterior ficam fora.
@@ -4250,6 +4254,25 @@ Três relatos do dono no mesmo dia, com vídeo do aparelho (iOS com o gesto de v
 - **Codex.** O servidor só reconhece o comando e o patch escritos entre aspas duplas dentro da chamada. Nos outros formatos chega só o código: o
   Etapas mostra "Rodou um script" e tira dele o nome dos arquivos, mas a contagem de linhas pode faltar.
 - **Sem prova ainda.** Cartão da lista de tarefas, pensamento aberto por padrão, o texto copiado e Windows.
+
+## Subagentes em ramos e ícones coloridos no Etapas (02/01/2027)
+
+- **Pedido.** O dono viu uma linha do tempo que se divide por agente num vídeo e quis o mesmo aqui, com cor nos ícones: cinza, leitura, edição e
+  comando se confundiam. Aprovou por um mock em vídeo, feito com duas revisões reais. Isto troca a decisão de 31/12 de não dar uma cor por
+  tipo de trabalho, só no Etapas; nos outros estilos ela continua.
+- **Um bloco só.** Antes o subagente partia o trabalho em blocos separados, e rodando ele só aparecia na gaveta do rodapé. Agora fica no grupo,
+  e o bloco segue aberto enquanto algum trabalha, mesmo com o turno parado. A gaveta continua igual.
+- **A volta fica logo depois dos ramos.** Com o subagente em segundo plano, o que o agente fez nesse meio tempo aparece abaixo da volta, e não
+  ao lado dos ramos: levar os ramos por trás das etapas seguintes apertaria o texto.
+- **Chamados por um script.** A chamada feita de dentro de um script só entra na conversa no fim dele. Até lá os ramos saem da lista de
+  subagentes: os nascidos depois do script e sem chamada na conversa.
+- **Ações juntas e título.** Ações seguidas do mesmo tipo viram uma linha ("Rodou 5 comandos"), como no mock; a lista traz só as 12 últimas, e
+  a conta que começa no corte leva "+". O bloco com subagentes se chama pelo tempo que levou, e a conta de pensamentos vai para o resumo.
+- **Depois do último.** O bloco fica aberto um instante para dar tempo de ver as linhas se juntarem; a animação vale também quando a última
+  tecla foi a mensagem enviada (`motion::turn_alone`).
+- **Leitura da lista.** As ações vêm da lista de subagentes, pedida a cada 2,5 s enquanto algum roda na conversa aberta, como já era com a
+  gaveta aberta.
+- **Fora desta entrega.** O celular, a pedido dele. Os subagentes que são sessões do Hangar seguem com a linha própria.
 
 ## Folha única como opção, e paleta nova do Claro (30/12/2026)
 

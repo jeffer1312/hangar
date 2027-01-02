@@ -563,10 +563,12 @@ impl RenderOnce for Elapsed {
 pub struct ShimmerStyle {
     pub size: f32,
     pub weight: FontWeight,
+    /// Cor da faixa que passa; sem ela, a do texto.
+    pub lit: Option<Hsla>,
 }
 
 impl Default for ShimmerStyle {
-    fn default() -> Self { Self { size: 14., weight: FontWeight::NORMAL } }
+    fn default() -> Self { Self { size: 14., weight: FontWeight::NORMAL, lit: None } }
 }
 
 /// Texto apagado com uma faixa clara passando (o brilho do título do grupo que roda, como no Zeron), numa view própria no relógio comum; fora da área visível para de pedir
@@ -609,7 +611,7 @@ pub(super) fn lit_letters(text: &str, base: Hsla, lit: Hsla, amount: impl Fn(f32
 impl Render for LiveLabel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let base = theme::muted();
-        let lit = theme::text();
+        let lit = self.style.lit.unwrap_or_else(theme::text);
         let highlights = if cx.reduce_motion() { Vec::new() } else {
             let phase = (self.born.elapsed().as_secs_f32() / crate::motion::TOOL_SHIMMER.as_secs_f32()).fract();
             lit_letters(&self.text, base, lit, |x| crate::motion::shimmer_amount(x, phase))

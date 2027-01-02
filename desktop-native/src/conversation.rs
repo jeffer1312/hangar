@@ -22,8 +22,9 @@ pub enum Item {
 /// Escolhas de Aparência que mudam quais linhas a conversa tem. Pensamentos e chamadas intercaladas do turno formam um
 /// grupo em todo visual. `merge_thinking` (visual Árvore): chamadas seguidas viram grupo de qualquer tamanho.
 /// `every_run_groups` (visual Terminal): idem, para a linha dobrada somá-las como o Claude Code.
+/// `agents_in_run` (visual Etapas): o subagente fica no grupo das chamadas em volta, também enquanto trabalha.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct View { pub tasks: bool, pub merge_thinking: bool, pub every_run_groups: bool, pub filter_child_chatter: bool, pub show_internal: bool }
+pub struct View { pub tasks: bool, pub merge_thinking: bool, pub every_run_groups: bool, pub agents_in_run: bool, pub filter_child_chatter: bool, pub show_internal: bool }
 
 impl View {
     /// As linhas que cada visual de ferramentas pede; a conversa principal, a prévia da aba e o subagente montam por aqui.
@@ -32,10 +33,14 @@ impl View {
             tasks,
             merge_thinking: look == ToolLook::Tree,
             every_run_groups: matches!(look, ToolLook::Terminal | ToolLook::ClaudeDesktop | ToolLook::Steps),
+            agents_in_run: look == ToolLook::Steps,
             filter_child_chatter: false,
             show_internal: false,
         }
     }
+
+    /// A chamada que fica no grupo em vez de abrir linha própria.
+    fn keeps_in_run(self, event: &ChatEvent) -> bool { self.agents_in_run && is_agent_call(event.tool_name.as_deref()) }
 
     /// Ativa ou desativa o filtro O(1) de trocas internas da Nova coordenação (`[filha]` e `[coord-interno]`).
     pub fn with_child_filter(mut self, filter_child_chatter: bool) -> Self {
@@ -405,7 +410,8 @@ pub(crate) fn has_visible_thinking(events: &[ChatEvent], tools: &[Tool]) -> bool
     tools.iter().any(|t| events.get(t.call).is_some_and(is_visible_thinking))
 }
 
-/// `pinned`: chamadas de agente ainda rodando. Saem do meio da conversa (e do grupo) porque o cartão delas fica fixo no fim.
+/// `pinned`: chamadas de agente ainda rodando. Saem do meio da conversa (e do grupo) porque o cartão delas fica fixo no fim,
+/// menos no visual que as mostra dentro do grupo.
 pub fn build(events: &[ChatEvent], view: View, pinned: &HashSet<usize>) -> Vec<Item> {
     build_with_children(events, view, pinned, &HashSet::new())
 }
@@ -488,7 +494,7 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
         } else { items.extend(run.drain(..).map(Item::Tool)); }
     };
     for (i, event) in events.iter().enumerate() {
-        if pinned.contains(&i) || batches.is_held(i, &held) { continue; }
+        if !view.agents_in_run && (pinned.contains(&i) || batches.is_held(i, &held)) { continue; }
         match event.kind.as_str() {
             "tool_result" if !orphans.contains(&i) => continue,
             // Sinal sintético de fim de tarefa em segundo plano: não é saída de ferramenta.
@@ -511,7 +517,7 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
         if hidden[i] { continue; }
         if event.kind == "tool_use" {
             let tool = Tool { call: i, result: paired.get(&i).copied() };
-            if opens_card(events, tool) {
+            if opens_card(events, tool) && !view.keeps_in_run(event) {
                 flush_run(&mut run, &mut items);
                 if !batches.join(items.last_mut(), tool, events) { items.push(Item::Tool(tool)); }
             } else { run.push(tool); }
@@ -1392,6 +1398,15 @@ mod tests {
             Item::Tool(tool(2)),
             Item::Group { id: "g-c".into(), tools: vec![tool(3), tool(4), tool(5)] },
         ]);
+    }
+
+    #[test]
+    fn steps_keeps_the_agents_among_the_calls_around_them_even_while_they_work() {
+        let events = vec![call("a", "1", "Bash"), call("g", "2", "Agent"), call("h", "3", "Agent"), call("c", "4", "Read"), ev("assistant_msg", "m")];
+        let view = View::for_look(crate::appearance::ToolLook::Steps, false);
+        let whole = vec![Item::Group { id: "g-a".into(), tools: (0..4).map(|call| Tool { call, result: None }).collect() }, Item::Event(4)];
+        assert_eq!(super::build(&events, view, &HashSet::new()), whole);
+        assert_eq!(super::build(&events, view, &HashSet::from([1, 2])), whole, "rodando, o lugar é o mesmo");
     }
 
     #[test]

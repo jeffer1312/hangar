@@ -50,6 +50,7 @@ mod edits;
 mod terminal_look;
 mod desktop_look;
 mod steps_look;
+mod steps_branches;
 mod readable;
 mod capsule_look;
 mod nested_scroll;
@@ -172,6 +173,7 @@ pub(crate) use assistant::{and_list, card_view as assistant_card_view, engine_ch
 pub(crate) use assistant::{BoardWeight, CharacterFace, board_item, mix_colors as mix_board_colors, page_button as board_button, piece_card as board_piece, speech as board_speech};
 pub(crate) use quotes::ref_chip;
 pub(crate) use steps_look::sample_block as steps_sample_block;
+pub(crate) use steps_branches::{SampleAgent, sample as steps_sample_branches};
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
 pub(crate) use session_tabs::{PlateMark, PlateSegment, plate, tab_frame, tab_title, with_context_ring};
 pub(crate) use tags::{account_icon, machine_icon};
@@ -6930,6 +6932,8 @@ impl Hangar {
                 if absorbs_live { format!("{signature}|cap-live:{}", self.chat.live_thinking.len()) }
                 else { format!("{signature}|cap-live") }
             } else if waiting == Some(from + n) { format!("{signature}|cap-live:waiting") } else { signature };
+            // O subagente que termina muda a altura do bloco sem mudar as chamadas dele.
+            let signature = match self.branches_open(item) { 0 => signature, open => format!("{signature}|branches:{open}") };
             let signature = match self.turn_end_size(from + n) { Some(files) => format!("{signature}{}:{files}", steps_look::TURN_END), None => signature };
             // Entrar ou sair do painel muda a altura da linha sem mudar o evento. A enviada com a sessão parada e a que é
             // destino de uma viagem ficam na conversa mesmo listadas na fila.
@@ -7762,9 +7766,6 @@ impl Hangar {
     }
 
     fn render_tool(&mut self, tool: Tool, row: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if steps_look::on() && let Some(line) = self.agent_line(row, tool.call) {
-            return self.render_agent_lines(panes::Area::Conversation, &[line], window, cx).into_any_element();
-        }
         if let Some(card) = self.render_agent_card(tool, cx) { return card; }
         match appearance::get().tool_look {
             appearance::ToolLook::Chips => return self.render_single_chip(tool, row, cx),

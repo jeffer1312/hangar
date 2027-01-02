@@ -87,7 +87,7 @@ pub(super) struct Panes {
 
 /// O que se pinta num lugar: a marca animada, o avatar trabalhando ou os segundos da linha "trabalhando".
 #[derive(Clone)]
-pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla), SpinRing(Hsla), Tunnel(TunnelLook), Glow(GlowLook), MemoryMap(MapLook), MusicWalk(super::music::Walk), Character(Option<std::sync::Arc<RenderImage>>, u32, bool) }
+pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), OrbLabel(super::working_orb::OrbActivity, SharedString, super::working_orb::OrbLabelStyle), BrainPulse(f32), SlideBar(Hsla), SpinRing(Hsla), Tunnel(TunnelLook), Glow(GlowLook), MemoryMap(MapLook), MusicWalk(super::music::Walk), Character(Option<std::sync::Arc<RenderImage>>, u32, bool), AgentMark(usize), BranchPulse(Hsla) }
 
 /// Um lugar vazio deixado por uma área guardada: posição, recorte dela e quando o lugar nasceu. A área que não repinta
 /// deixa os lugares do último desenho, que continuam certos; a que redesenha apaga os seus e grava os que aparecerem.
@@ -405,6 +405,16 @@ impl Hangar {
         div().absolute().inset_0().child(self.place(Area::Bottom, key, Floating::Glow(look))).into_any_element()
     }
 
+    /// O desenho do subagente `n` do lote enquanto ele trabalha; ocupa a caixa de quem o põe.
+    pub(super) fn agent_mark_slot(&self, area: Area, key: impl Into<SharedString>, n: usize) -> AnyElement {
+        self.place(area, key, Floating::AgentMark(n))
+    }
+
+    /// O pulso que desce o ramo de um subagente; ocupa a caixa de quem o põe.
+    pub(super) fn branch_pulse_slot(&self, area: Area, key: impl Into<SharedString>, color: Hsla) -> AnyElement {
+        self.place(area, key, Floating::BranchPulse(color))
+    }
+
     /// O mapa da memória no cartão da Central; ocupa a caixa de quem o põe.
     pub(super) fn memory_map_slot(&self, key: impl Into<SharedString>, look: MapLook) -> AnyElement {
         self.place(Area::Bottom, key, Floating::MemoryMap(look))
@@ -530,6 +540,8 @@ impl Element for FloatingMark {
                 Floating::Glow(look) => ComposerGlow::new(place.key.clone(), look).into_any_element(),
                 Floating::MemoryMap(look) => MapPreview::new(place.key.clone(), look).into_any_element(),
                 Floating::MusicWalk(walk) => super::music::Walking::new(place.key.clone(), walk).into_any_element(),
+                Floating::AgentMark(n) => super::steps_branches::LiveMark::new(place.key.clone(), n).into_any_element(),
+                Floating::BranchPulse(color) => super::steps_branches::BranchPulse::new(place.key.clone(), color).into_any_element(),
                 Floating::Character(picture, accent, dark) => super::assistant::CharacterFace::new(place.key.clone(), picture, accent, dark).into_any_element(),
             };
             let mut child = div().size_full().opacity(t).child(inner).into_any_element();
