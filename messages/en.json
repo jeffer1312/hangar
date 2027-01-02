@@ -17582,6 +17582,7 @@
   "heavy_not_linux_mac": "It is a Mac. For now, only Linux helps.",
   "heavy_not_linux_windows": "It runs Windows. For now, only Linux helps.",
   "heavy_offline": "No answer. Turn it on to choose.",
+  "heavy_failed_read": "It answered with an error. Try again in a moment.",
   "heavy_try": "Try",
   "heavy_outdated": "Old Hangar. Update it to choose.",
   "heavy_update": "Update",

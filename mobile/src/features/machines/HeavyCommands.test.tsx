@@ -17,11 +17,11 @@ vi.mock('../../stores/sessions', async () => {
 });
 
 import { AppState } from 'react-native';
-import { configureApi, _limparEsfriamentoParaTestes, _resetRotasForTests, type HeavyMachine, type HeavyRole, type Server } from '@hangar/core';
+import { configureApi, _limparEsfriamentoParaTestes, _resetRotasForTests, parkServer, registrarFalha, type HeavyMachine, type HeavyRole, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import HeavyCommands from './HeavyCommands';
-import { HEAVY_READ_MS, _resetHeavyForTests } from './heavyMachines';
+import { HEAVY_OUT_READ_MS, HEAVY_READ_MS, _resetHeavyForTests } from './heavyMachines';
 
 const GB = 1024 ** 3;
 const NOW = new Date('2026-12-30T15:00:00Z');
@@ -54,6 +54,7 @@ const reads = (id: string) => calls.filter((call) => call === `GET ${id}`).lengt
 const button = (label: string) => [...container.querySelectorAll('button')].find((one) => one.getAttribute('aria-label') === label);
 const radio = (name: string, role: string) => [...container.querySelectorAll('[role="radiogroup"]')]
   .find((one) => one.getAttribute('aria-label') === name)?.querySelector<HTMLButtonElement>(`[aria-label="${role}"]`);
+const cards = () => [...container.querySelectorAll('[role="radiogroup"]')].map((one) => one.getAttribute('aria-label'));
 const chosen = (name: string) => [...container.querySelectorAll('[role="radiogroup"]')]
   .find((one) => one.getAttribute('aria-label') === name)?.querySelector('[aria-checked="true"]')?.getAttribute('aria-label');
 async function press(target: HTMLElement | null | undefined) {
@@ -232,8 +233,144 @@ it('só as máquinas do dono, uma vez cada', async () => {
   own(server('casa'), server('casavpn'), server('amigo', { invite: true }));
   await open();
   await tick();
-  expect([...container.querySelectorAll('[role="radiogroup"]')].map((one) => one.getAttribute('aria-label'))).toEqual(['casa']);
+  expect(cards()).toEqual(['casa']);
   expect(reads('amigo')).toBe(0);
+});
+
+it('com o primeiro endereço fora do ar, a máquina segue no cartão e a escolha vai pelo outro', async () => {
+  machines = { casa: { view: base }, casavpn: { view: base, ident: 'casa' } };
+  own(server('casa'), server('casavpn'));
+  await open();
+  await tick();
+  expect([reads('casa'), reads('casavpn')]).toEqual([1, 1]);
+  machines.casa.down = true;
+  await tick(HEAVY_READ_MS);
+  await tick(HEAVY_READ_MS);
+  await tick();
+  expect(cards()).toEqual(['casa']);
+  expect(text()).not.toContain(m.heavy_offline());
+  await press(radio('casa', m.heavy_role_help()));
+  await tick();
+  expect(calls.filter((call) => call.startsWith('PUT'))).toEqual(['PUT casavpn']);
+  expect(chosen('casa')).toBe(m.heavy_role_help());
+
+  machines.casavpn.down = true;
+  await tick(HEAVY_READ_MS);
+  await tick(HEAVY_READ_MS);
+  await tick();
+  expect(cards()).toEqual([]);
+  expect(text().split(m.heavy_offline())).toHaveLength(2);
+});
+
+it.each([['down', () => m.heavy_offline()], ['status', () => m.heavy_failed_read()]] as const)('a primeira leitura perdida (%s) não tira o cartão; a segunda tira', async (how, reason) => {
+  machines.casa = { view: base };
+  own(server('casa'));
+  await open();
+  if (how === 'down') machines.casa.down = true; else machines.casa.status = 500;
+  await tick(HEAVY_READ_MS);
+  await tick();
+  expect(cards()).toEqual(['casa']);
+  expect(text()).not.toContain(reason());
+  await tick(HEAVY_READ_MS);
+  await tick();
+  expect(cards()).toEqual([]);
+  expect(text()).toContain(reason());
+  // Ninguém respondeu: não se afirma que nada roda.
+  expect(text()).not.toContain(m.heavy_running_none());
+
+  machines.casa.down = false;
+  machines.casa.status = undefined;
+  await press(button(`${m.heavy_try()}, casa`));
+  await tick();
+  expect(cards()).toEqual(['casa']);
+  // De volta, o ritmo é o da que responde.
+  const before = reads('casa');
+  await tick(HEAVY_READ_MS);
+  expect(reads('casa')).toBe(before + 1);
+});
+
+it('uma leitura boa entre duas perdidas recomeça a conta', async () => {
+  machines.casa = { view: base };
+  own(server('casa'));
+  await open();
+  for (const status of [500, undefined, 500]) {
+    machines.casa.status = status;
+    await tick(HEAVY_READ_MS);
+    await tick();
+    expect(cards()).toEqual(['casa']);
+  }
+});
+
+it('a espera das outras telas após falha não segura a segunda tentativa', async () => {
+  machines.casa = { view: base };
+  own(server('casa'));
+  await open();
+  machines.casa.down = true;
+  await tick(HEAVY_READ_MS);
+  await tick();
+  // A lista de sessões também falhou com ela: a espera passa do ritmo da página.
+  await tick(2_000);
+  registrarFalha('casa');
+  machines.casa.down = false;
+  await tick(HEAVY_READ_MS - 2_000);
+  await tick();
+  expect(reads('casa')).toBe(2);
+  expect(cards()).toEqual(['casa']);
+});
+
+it('para a máquina parada nada sai sozinho; Tentar a consulta', async () => {
+  machines.casa = { view: base };
+  own(server('casa'));
+  parkServer('casa');
+  await open();
+  await tick(HEAVY_OUT_READ_MS);
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => /remote-runs|identificador/.test(String(url)))).toEqual([]);
+  await press(button(`${m.heavy_try()}, casa`));
+  await tick();
+  expect(cards()).toEqual(['casa']);
+});
+
+it('a que não pode ajudar é relida a cada dez segundos', async () => {
+  machines = { estudio: { view: { ...base, supported: false, os: 'macos' } }, garagem: { view: {}, status: 404 }, porao: { view: {}, status: 500 } };
+  own(...Object.keys(machines).map((id) => server(id)));
+  await open();
+  await tick(HEAVY_OUT_READ_MS - 1);
+  expect(Object.keys(machines).map(reads)).toEqual([1, 1, 1]);
+  await tick(1);
+  expect(Object.keys(machines).map(reads)).toEqual([2, 2, 2]);
+});
+
+it('avisos na ordem falha, disco, liberação; gravando, disco e liberação são os da escolha anterior', async () => {
+  const put = gate();
+  machines.casa = { view: { ...base, role: 'sandbox', disk_free: 9.4 * GB }, refuse: true, holdPut: put.held };
+  own(server('casa'));
+  await open();
+  await press(radio('casa', m.heavy_role_off()));
+  expect(text()).toContain(m.heavy_saving());
+  expect(text()).toContain(m.heavy_disk_title({ free: 9 }));
+  expect(text()).toContain(m.heavy_unlock_title());
+  put.release();
+  await tick();
+  const order = [m.heavy_failed_title(), m.heavy_disk_title({ free: 9 }), m.heavy_unlock_title()].map((title) => text().indexOf(title));
+  expect(order.every((at) => at >= 0)).toBe(true);
+  expect(order).toEqual([...order].sort((a, b) => a - b));
+});
+
+it('a carga fica entre 0 e 100%, e sem medida mostra um traço', async () => {
+  machines = { casa: { view: { ...base, cpu_pct: 140 } }, oficina: { view: { ...base, cpu_pct: null } } };
+  own(server('casa'), server('oficina'));
+  await open();
+  const cpu = [...container.querySelectorAll('[role="progressbar"]')].filter((one) => one.getAttribute('aria-label') === m.heavy_cpu());
+  expect(cpu.map((one) => one.getAttribute('aria-valuetext'))).toEqual(['100%', '–']);
+});
+
+it('o recuo da opção não soma na largura, que é a do fundo que desliza', async () => {
+  machines.casa = { view: base };
+  own(server('casa'));
+  await open();
+  const option = radio('casa', m.heavy_role_off());
+  expect(option).toBeTruthy();
+  expect(option?.getAttribute('style') ?? '').not.toContain('padding');
 });
 
 it('relê a cada três segundos sem sobrepor leituras, e para ao sair da tela', async () => {

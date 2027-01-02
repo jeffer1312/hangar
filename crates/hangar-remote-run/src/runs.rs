@@ -153,7 +153,8 @@ pub fn activity(home: &Path, now: SystemTime) -> Activity {
         }
     }
     seen.running.sort_by(|a, b| a.started_at.total_cmp(&b.started_at));
-    seen.last_at = last.map(secs);
+    // Numa máquina parada ninguém limpa os trabalhos velhos.
+    seen.last_at = last.filter(|at| now.duration_since(*at).is_ok_and(|age| age < KEEP)).map(secs);
     seen
 }
 
@@ -213,7 +214,9 @@ mod tests {
         assert_eq!(activity(home.path(), asked + NOT_TAKEN).running.len(), 1);
         run.set_status(&Status { state: RunState::Exited { code: 0 }, ..running() }).unwrap();
         date("status.json", asked + Duration::from_secs(90));
-        assert_eq!(activity(home.path(), asked), Activity { running: Vec::new(), last_at: Some(1_700_000_090.0) });
+        let after = asked + Duration::from_secs(100);
+        assert_eq!(activity(home.path(), after), Activity { running: Vec::new(), last_at: Some(1_700_000_090.0) });
+        assert_eq!(activity(home.path(), after + KEEP), Activity::default());
     }
 
     #[test]

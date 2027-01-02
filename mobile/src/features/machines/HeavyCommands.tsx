@@ -3,7 +3,7 @@ import { Text, useWindowDimensions, View } from 'react-native';
 import Animated, { useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 import { useIsFocused, useRouter } from 'expo-router';
-import { heavyHeadline, type HeavyReading } from '@hangar/core';
+import { heavyHeadline } from '@hangar/core';
 import { InfoNotice } from '../config/InfoNotice';
 import { Pagina } from '../config/Pagina';
 import { useSettingsColors } from '../config/colors';
@@ -21,9 +21,6 @@ import * as m from '@hangar/core/src/paraglide/messages';
 const TWO_COLUMNS = 640;
 // Mais que isto não cabe lado a lado nem no tablet.
 const OUT_IN_LINE = 3;
-
-/** Sem resposta de ninguém não se sabe o que roda. */
-const answered = (reading: HeavyReading) => 'machine' in reading || reading.out !== 'offline';
 
 /** O que cada máquina faz pelas outras quando um comando pesado sai daqui: todas juntas, com o que roda agora em cada uma. */
 export default function HeavyCommands() {
@@ -55,21 +52,21 @@ export default function HeavyCommands() {
     <WorkingMarkPaused.Provider value={!watching}>
       <ScrollWatch.Provider value={scroll.value}>
         <Pagina onScroll={scroll.onScroll}>
-          <HeavyHeading title={!readings.length ? m.native_server_loading() : readings.some(answered) ? heavyHeadline(readings) : ''} />
+          <HeavyHeading title={readings.length ? heavyHeadline(readings) : m.native_server_loading()} />
           <View onLayout={(event) => setMeasured(event.nativeEvent.layout.width)} style={[styles.cards, wide && styles.grid]}>
-            {rows.map(({ server, name, icon, entry }) => {
+            {rows.map(({ id, server, name, icon, entry }) => {
               const cell = wide ? { width: Math.floor((width - SPACE[3]) / 2) } : undefined;
               const { reading } = entry;
-              if (!reading) return <HeavyPendingCard key={server.id} name={name} icon={icon} style={cell} />;
+              if (!reading) return <HeavyPendingCard key={id} name={name} icon={icon} style={cell} />;
               if ('out' in reading) return null;
-              return <HeavyMachineCard key={server.id} name={name} icon={icon} machine={reading.machine} choosing={entry.choosing} failed={entry.failed}
+              return <HeavyMachineCard key={id} name={name} icon={icon} machine={reading.machine} choosing={entry.choosing} failed={entry.failed}
                 nameOf={nameOf} onChoose={(role) => { void chooseHeavyRole(server, role); }} wide={wide} style={cell} />;
             })}
           </View>
           {outs.length ? <Animated.View layout={still ? undefined : SLIDE} style={styles.outs}>
             <Text accessibilityRole="header" style={[styles.outTitle, { color: c.muted }]}>{m.heavy_cannot()}</Text>
             <HeavyOutCard inLine={inLine}>
-              {outs.map((row, index) => <HeavyOutRow key={row.server.id} name={row.name} icon={row.icon} out={row.out} first={index === 0} inLine={inLine}
+              {outs.map((row, index) => <HeavyOutRow key={row.id} name={row.name} icon={row.icon} out={row.out} first={index === 0} inLine={inLine}
                 onRetry={() => retryHeavy(row.server)} onUpdate={() => update(row)} />)}
             </HeavyOutCard>
           </Animated.View> : null}

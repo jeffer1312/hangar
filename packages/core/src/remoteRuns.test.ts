@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
+import { _limparEsfriamentoParaTestes } from './esfriamento';
 import * as m from './paraglide/messages';
 import { heavyElapsed, heavyHeadline, heavyIdleText, heavyMemoryPct, heavyShortDisk, readHeavyMachine, saveHeavyRole, type HeavyMachine } from './remoteRuns';
 
@@ -13,6 +14,7 @@ const run = { id: 'a', command: 'cargo test', from: 'nb', started_at: 100 };
 
 beforeEach(() => {
   _resetApiEnvForTests();
+  _limparEsfriamentoParaTestes();
   configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
 });
 afterEach(() => { vi.restoreAllMocks(); _resetApiEnvForTests(); });
@@ -31,13 +33,15 @@ it('separa quem pode ajudar de quem não pode, com o motivo', async () => {
   expect(await readHeavyMachine(pc)).toEqual({ out: 'outdated' });
   answers(200, { role: 'help', supported: true });
   expect(await readHeavyMachine(pc)).toEqual({ out: 'outdated' });
+  answers(500, { detail: 'disco' });
+  expect(await readHeavyMachine(pc)).toEqual({ out: 'failed' });
   vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
   expect(await readHeavyMachine(pc)).toEqual({ out: 'offline' });
 });
 
 it('a escolha que não gravou sobe como erro', async () => {
   answers(500, { detail: 'disco' });
-  await expect(saveHeavyRole(pc, 'sandbox')).rejects.toThrow();
+  await expect(saveHeavyRole(pc, 'sandbox')).rejects.toMatchObject({ status: 500 });
 });
 
 it('diz o que roda, o último e a falta de disco', () => {
@@ -45,13 +49,24 @@ it('diz o que roda, o último e a falta de disco', () => {
   expect(heavyHeadline([{ machine }, { out: 'offline' }])).toBe(m.heavy_running_none());
   expect(heavyHeadline([{ machine: { ...machine, running: [run] } }])).toBe(m.heavy_running_one());
   expect(heavyHeadline([{ machine: { ...machine, running: [run, run] } }])).toBe(m.heavy_running_many({ n: 2 }));
-  expect(heavyIdleText(machine, time)).toBe(m.heavy_free());
-  expect(heavyIdleText({ ...machine, last_at: 9 }, time)).toBe(m.heavy_free_last({ time: 'h9' }));
+  expect(heavyHeadline([{ out: 'offline' }, { out: 'failed' }])).toBe('');
+  const now = new Date(2027, 0, 2, 16, 30).getTime() / 1000;
+  expect(heavyIdleText(machine, now, time)).toBe(m.heavy_free());
+  expect(heavyIdleText({ ...machine, last_at: now - 120 }, now, time)).toBe(m.heavy_free_last({ time: `h${now - 120}` }));
+  expect(heavyIdleText({ ...machine, last_at: now - 86_400 }, now, time)).toBe(m.heavy_free());
   const full = { ...machine, disk_free: 9.7 * GB };
   expect(heavyShortDisk(full)).toEqual({ free: 9, needed: 15 });
-  expect(heavyIdleText(full, time)).toBe(m.heavy_no_room());
+  expect(heavyIdleText(full, now, time)).toBe(m.heavy_no_room());
   expect(heavyShortDisk({ ...full, role: 'off' })).toBeNull();
   expect(heavyMemoryPct(machine)).toBe(25);
+});
+
+it('passa as horas da máquina para o relógio daqui', async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  answers(200, { ...machine, now: 960, last_at: 950, running: [run] });
+  try {
+    expect(await readHeavyMachine(pc)).toMatchObject({ machine: { last_at: 990, running: [{ started_at: 140 }] } });
+  } finally { vi.useRealTimers(); }
 });
 
 it('conta o tempo sem ficar negativo', () => {

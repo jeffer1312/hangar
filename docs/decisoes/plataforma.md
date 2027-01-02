@@ -2088,7 +2088,12 @@ O dono aprovou uma tela única com todas as máquinas, no lugar de uma escolha d
   esconderia as outras quando ela estivesse desligada.
 - **O que roda sai da pasta dos trabalhos, e não da memória do servidor.** O comando sobrevive ao reinício do servidor, e a tela também
   precisa vê-lo depois. Pedido que ninguém assumiu em 60 s não conta: o supervisor não abriu.
-- **A hora do último some com a limpeza dos trabalhos**, depois de 2 dias. A tela diz só "Livre".
+- **A hora do último vale por 2 dias, e a tela só a mostra no mesmo dia.** Depois disso, "Livre".
+- **CPU medida entre duas leituras.** A carga média do balanceamento continuaria alta minutos depois do comando e passa de 100%.
+- **`now` na resposta.** O tempo corre no relógio do aparelho, e relógio diferente entre as máquinas começaria a contagem em 0:40.
+- **Só a liberação já dada fica guardada, por 60 s.** Cada conferência abre um `sudo`; guardar o "não" esconderia quem acabou de liberar.
+- **Erro da máquina não é máquina desligada.** Com 401 ou 500 a tela diz que ela respondeu com erro. Uma leitura perdida não tira o cartão do
+  lugar: compilando, a máquina pode demorar mais que o prazo.
 
 ## Comando em outra máquina (01/01/2027)
 

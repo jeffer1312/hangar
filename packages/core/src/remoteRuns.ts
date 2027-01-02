@@ -9,6 +9,8 @@ export const HEAVY_ROLES: readonly HeavyRole[] = ['off', 'help', 'sandbox'];
 export interface HeavyRun { id: string; command: string; from: string; started_at: number }
 export interface HeavyMachine {
   role: HeavyRole;
+  /** A hora da máquina ao responder. */
+  now?: number;
   supported: boolean;
   os: string;
   packages_ready: boolean;
@@ -23,7 +25,7 @@ export interface HeavyMachine {
 }
 
 /** Por que a máquina fica no fim da tela, sem a escolha. */
-export type HeavyOut = 'mac' | 'windows' | 'offline' | 'outdated';
+export type HeavyOut = 'mac' | 'windows' | 'offline' | 'outdated' | 'failed';
 export type HeavyReading = { machine: HeavyMachine } | { out: HeavyOut };
 
 const WAIT = 8000;
@@ -33,7 +35,10 @@ const reading = (raw: HeavyMachine): HeavyReading => {
   // A versão que já tinha a rota, mas não dizia o que está rodando.
   if (!Array.isArray(raw.running)) return { out: 'outdated' };
   if (!raw.supported) return { out: raw.os === 'macos' ? 'mac' : 'windows' };
-  return { machine: raw };
+  // As horas passam para o relógio daqui, que é o que conta o tempo na tela.
+  const shift = raw.now === undefined ? 0 : Date.now() / 1000 - raw.now;
+  return { machine: { ...raw, last_at: raw.last_at === null ? null : raw.last_at + shift,
+    running: raw.running.map((run) => ({ ...run, started_at: run.started_at + shift })) } };
 };
 
 /** Nunca falha: a máquina que não respondeu também aparece, com o motivo. */
@@ -41,7 +46,8 @@ export async function readHeavyMachine(server: Server): Promise<HeavyReading> {
   try {
     return reading(await apiFetchForServer<HeavyMachine>(server, '/api/remote-runs/config', undefined, WAIT));
   } catch (error) {
-    return { out: (error as { status?: number }).status === 404 ? 'outdated' : 'offline' };
+    const status = (error as { status?: number }).status;
+    return { out: status === undefined ? 'offline' : status === 404 ? 'outdated' : 'failed' };
   }
 }
 
@@ -55,10 +61,11 @@ export const heavyRoleName = (role: HeavyRole) =>
 export const heavyRoleText = (role: HeavyRole) =>
   ({ off: m.heavy_role_off_desc, help: m.heavy_role_help_desc, sandbox: m.heavy_role_sandbox_desc })[role]();
 export const heavyOutText = (out: HeavyOut) =>
-  ({ mac: m.heavy_not_linux_mac, windows: m.heavy_not_linux_windows, offline: m.heavy_offline, outdated: m.heavy_outdated })[out]();
+  ({ mac: m.heavy_not_linux_mac, windows: m.heavy_not_linux_windows, offline: m.heavy_offline, outdated: m.heavy_outdated, failed: m.heavy_failed_read })[out]();
 
-/** A frase do topo. */
+/** A frase do topo; vazia quando nenhuma máquina respondeu, porque não se sabe o que está rodando. */
 export function heavyHeadline(readings: readonly HeavyReading[]): string {
+  if (readings.every((one) => 'out' in one && (one.out === 'offline' || one.out === 'failed'))) return '';
   const n = readings.reduce((sum, one) => sum + ('machine' in one ? one.machine.running.length : 0), 0);
   return n === 0 ? m.heavy_running_none() : n === 1 ? m.heavy_running_one() : m.heavy_running_many({ n });
 }
@@ -69,10 +76,11 @@ export function heavyShortDisk(machine: HeavyMachine): { free: number; needed: n
   return { free: Math.floor(machine.disk_free / GB), needed: Math.round(machine.disk_needed / GB) };
 }
 
-/** A linha embaixo do nome quando nada roda; `time` escreve a hora no fuso e no formato do aparelho. */
-export function heavyIdleText(machine: HeavyMachine, time: (seconds: number) => string): string {
+/** A linha embaixo do nome quando nada roda; `time` escreve a hora no formato do aparelho. Ontem às 16:28 pareceria hoje. */
+export function heavyIdleText(machine: HeavyMachine, now: number, time: (seconds: number) => string): string {
   if (heavyShortDisk(machine)) return m.heavy_no_room();
-  return machine.last_at === null ? m.heavy_free() : m.heavy_free_last({ time: time(machine.last_at) });
+  const day = (seconds: number) => new Date(seconds * 1000).toDateString();
+  return machine.last_at === null || day(machine.last_at) !== day(now) ? m.heavy_free() : m.heavy_free_last({ time: time(machine.last_at) });
 }
 
 /** `0:07`, `12:30`, `1:02:05`. Relógio adiantado da outra máquina não vira tempo negativo. */

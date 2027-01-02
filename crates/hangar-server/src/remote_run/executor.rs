@@ -1,17 +1,20 @@
 //! A máquina que roda: só o dono, e só para outra máquina dele que a pessoa autorizou aqui. O servidor grava e lê a
 //! pasta do trabalho; quem roda é o supervisor, fora dele.
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
+use hangar_api::status::{DirSize, HostBlock};
 use hangar_machine_move::incoming::blocking;
 use hangar_remote_run::{copies, output, packages};
 use hangar_remote_run::protocol::{CHUNK_BYTES, Chunk, FailReason, Package, RunRequest, RunState, Status};
 use hangar_remote_run::role::{self, Config, Role};
 use hangar_remote_run::runs::{self, Order, Run};
+use hangar_status::host::HostReader;
 use serde_json::{Value, json};
 
 use super::{body, io};
@@ -38,22 +41,50 @@ pub async fn config(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     reply(blocking(move || {
         if let Some(config) = chosen { role::save(&home, config).map_err(io)?; }
         let server = std::env::current_exe().map_err(io)?;
-        let (seen, load) = (runs::activity(&home, std::time::SystemTime::now()), hangar_status::host::placement_load());
+        let now = SystemTime::now();
+        let seen = runs::activity(&home, now);
+        // Quem não ajuda só diz o motivo: medir no Windows custa uma espera.
+        let host = if cfg!(target_os = "linux") { host(&home) } else { None };
         Ok((StatusCode::OK, json!({
             "role": role::load(&home).map_err(io)?.role,
             "supported": cfg!(target_os = "linux"),
             "os": std::env::consts::OS,
-            "packages_ready": packages::ready(),
+            "now": now.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
+            "packages_ready": packages_ready(),
             "packages_command": format!("sudo {} remote-run-allow-packages", server.display()),
             "running": seen.running,
             "last_at": seen.last_at,
-            "disk_free": hangar_status::host::free_bytes(&home),
+            "disk_free": host.as_ref().map(|host| host.disk_home.total.saturating_sub(host.disk_home.used)),
             "disk_needed": copies::DISK_TO_START,
-            "cpu_pct": load.cpu_pct,
-            "mem_total": load.mem_total,
-            "mem_available": load.mem_available,
+            "cpu_pct": host.as_ref().and_then(|host| host.cpu_pct),
+            "mem_total": host.as_ref().map_or(0, |host| host.mem_total),
+            "mem_available": host.as_ref().map_or(0, |host| host.mem_available),
         })))
     }).await)
+}
+
+/// A máquina agora. O uso da CPU é o de entre duas leituras: a carga média continuaria alta minutos depois do comando.
+fn host(home: &Path) -> Option<HostBlock> {
+    static LAST: Mutex<Option<(HostReader, Instant, Option<HostBlock>)>> = Mutex::new(None);
+    /// Dois aparelhos com a tela aberta: entre leituras coladas não há uso a medir.
+    const FRESH: Duration = Duration::from_secs(1);
+    const NONE: DirSize = DirSize { bytes: None, computing: false };
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, at, block)) = last.as_ref() && at.elapsed() < FRESH { return block.clone(); }
+    let mut reader = last.take().map(|(reader, ..)| reader).unwrap_or_default();
+    let block = reader.read_at(home, &std::env::temp_dir(), NONE, NONE);
+    *last = Some((reader, Instant::now(), block.clone()));
+    block
+}
+
+/// Só o "já liberou" fica guardado: cada conferência abre um `sudo`, e quem acabou de liberar vê na hora.
+fn packages_ready() -> bool {
+    static SEEN: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if seen.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) { return true; }
+    let ready = packages::ready();
+    *seen = ready.then(Instant::now);
+    ready
 }
 
 /// `POST /api/remote-runs`: aceita o comando e abre quem o roda. Repetido, é o mesmo trabalho.

@@ -31,8 +31,8 @@ pub(crate) struct Face {
     /// A escolha marcada; gravando, a que a pessoa acabou de fazer.
     pub(crate) role: HeavyRole,
     pub(crate) saving: bool,
-    /// Não gravou: a escolha em que a máquina continua.
-    pub(crate) kept: Option<HeavyRole>,
+    /// Não gravou: a escolha em que a máquina continua e a que a pessoa fez, para repetir.
+    pub(crate) kept: Option<(HeavyRole, HeavyRole)>,
     /// GB livres e necessários, quando faltam.
     pub(crate) disk: Option<(u64, u64)>,
     pub(crate) unlock: Option<Unlock>,
@@ -48,7 +48,7 @@ fn place(index: usize) -> (f32, f32) {
     (SHARES[..index].iter().sum::<f32>() / all, SHARES[index] / all)
 }
 
-fn code_of(value: impl Hash) -> u64 {
+pub(super) fn code_of(value: impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
     hasher.finish()
@@ -107,10 +107,14 @@ pub(crate) fn machine_head(face: &Face, window: &mut Window, cx: &mut App) -> Di
         .children(alone.map(|run| run_clock(&face.id(&run.id), run.time.clone(), 15.)))
 }
 
+/// Quanto a barra enche, de 0 a 100, e o número ao lado dela.
+fn load_of(pct: Option<f32>) -> (f32, String) {
+    pct.map(|pct| pct.clamp(0., 100.)).map_or_else(|| (0., "–".to_owned()), |pct| (pct, format!("{pct:.0}%")))
+}
+
 fn load_bar(id: SharedString, label: String, pct: Option<f32>, window: &mut Window, cx: &App) -> Stateful<Div> {
-    let value = pct.unwrap_or_default().clamp(0., 100.);
+    let (value, number) = load_of(pct);
     let filled = glide(SharedString::from(format!("{id}-fill")), value / 100., motion::HEAVY_LOAD, window, cx);
-    let number = pct.map_or_else(|| "–".to_owned(), |pct| format!("{pct:.0}%"));
     div().id(id).role(Role::Meter).aria_label(format!("{label}: {number}")).aria_min_numeric_value(0.).aria_max_numeric_value(100.)
         .aria_numeric_value(f64::from(value)).flex_1().min_w_0().flex().items_center().gap(px(8.))
         .child(div().flex_shrink_0().child(label))
@@ -150,16 +154,21 @@ fn role_control(face: &Face, pick: Option<&Pick>, window: &mut Window, cx: &App)
 /// O que um bloco extra guarda entre desenhos: o conteúdo que ainda está fechando e a altura medida dele.
 struct Fold<T> { shown: Option<T>, height: Rc<Cell<f32>>, was_closed: bool }
 
+impl<T: Clone> Fold<T> {
+    /// O que desenhar agora: sem conteúdo novo, o último, enquanto fecha.
+    fn keep(&mut self, content: Option<T>) -> Option<T> {
+        if content.is_some() { self.shown = content; } else { self.was_closed = true; }
+        self.shown.clone()
+    }
+}
+
 /// Bloco que abre e fecha com a altura animada. Fechando, desenha o último conteúdo; já aberto quando a página aparece,
 /// nasce no lugar.
 fn fold<T: Clone + 'static>(key: SharedString, content: Option<T>, window: &mut Window, cx: &mut App,
     draw: impl FnOnce(T, &mut Window, &mut App) -> AnyElement) -> Option<AnyElement> {
     let open = content.is_some();
     let state = window.use_keyed_state(SharedString::from(format!("{key}-fold")), cx, |_, _| Fold::<T> { shown: None, height: Rc::default(), was_closed: false });
-    let (shown, height, was_closed) = state.update(cx, |fold, _| {
-        if open { fold.shown = content; } else { fold.was_closed = true; }
-        (fold.shown.clone(), fold.height.clone(), fold.was_closed)
-    });
+    let (shown, height, was_closed) = state.update(cx, |fold, _| (fold.keep(content), fold.height.clone(), fold.was_closed));
     let natural = height.get();
     let in_place = open && natural <= 0. && !was_closed;
     let tall = if in_place { 0. } else { glide(SharedString::from(format!("{key}-height")), if open { natural } else { 0. }, motion::HEAVY_FOLD, window, cx) };
@@ -223,10 +232,9 @@ fn unlock_box(face_id: SharedString, name: &str, unlock: Unlock, window: &mut Wi
         .into_any_element()
 }
 
-/// O cartão inteiro. Sem `live` é só para mostrar (a novidade); com ele, a escolha e a que não gravou, para repetir.
-pub(crate) fn machine_card(face: &Face, live: Option<(Pick, Option<HeavyRole>)>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+/// O cartão inteiro. Sem `pick` é só para mostrar (a novidade).
+pub(crate) fn machine_card(face: &Face, pick: Option<Pick>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let lit = glide(face.id("lit"), if face.runs.is_empty() { 0. } else { 1. }, motion::HEAVY_LIGHT, window, cx);
-    let (pick, retry) = live.map_or((None, None), |(pick, retry)| (Some(pick), retry));
     let head = machine_head(face, window, cx);
     let bars = div().flex().gap(px(16.)).mt(px(11.)).mb(px(12.)).text_size(px(12.5)).text_color(theme::muted())
         .child(load_bar(face.id("cpu"), tr_shared("heavy_cpu", &[]), face.cpu, window, cx))
@@ -236,8 +244,8 @@ pub(crate) fn machine_card(face: &Face, live: Option<(Pick, Option<HeavyRole>)>,
     let entered = since_change(face.id("hint-swap"), code, motion::HEAVY_LIGHT, window, cx);
     let hint = div().id(face.id("hint")).role(Role::Status).mt(px(8.)).min_h(px(18.)).px(px(1.)).text_size(px(13.)).text_color(theme::body_text())
         .whitespace_normal().opacity(entered).child(hint);
-    let failed = fold(face.id("failed"), face.kept, window, cx, |kept, _, cx| {
-        let again = pick.zip(retry).map(|(pick, wanted)| soft_button(face.id("retry"), tr_shared("heavy_retry", &[]), &face.name, cx)
+    let failed = fold(face.id("failed"), face.kept, window, cx, |(kept, wanted), _, cx| {
+        let again = pick.map(|pick| soft_button(face.id("retry"), tr_shared("heavy_retry", &[]), &face.name, cx)
             .on_click(move |_, _, cx| pick(wanted, cx)));
         notice(theme::Alert::Danger, IconName::TriangleAlert, tr_shared("heavy_failed_title", &[]),
             tr_shared("heavy_failed_body", &[("role", kept.name().as_str())]), again).id(face.id("failed-notice")).role(Role::Alert).into_any_element()
@@ -281,7 +289,8 @@ pub(super) fn unable_list(machines: Vec<(String, IconName, Away, Option<Button>)
                 .when(column > 0, |el| el.border_l_1().border_color(theme::settings_card_border()));
             // A última linha incompleta guarda as colunas.
             let Some((at, (name, icon, away, action))) = machines.next() else { return cell.into_any_element() };
-            let dot = match away { Away::Mac | Away::Windows => theme::success(), Away::Offline => theme::faint(), Away::Outdated => theme::warning() };
+            let dot = match away { Away::Mac | Away::Windows => theme::success(), Away::Offline => theme::faint(),
+                Away::Outdated | Away::Failed => theme::warning() };
             cell.id(("heavy-unable-machine", at)).role(Role::ListItem).aria_label(format!("{name}. {}", away.text()))
                 .child(tile(icon, 36., theme::muted(), dot))
                 .child(div().flex_1().min_w_0().flex().flex_col()
@@ -298,7 +307,7 @@ pub(super) fn unable_list(machines: Vec<(String, IconName, Away, Option<Button>)
 
 #[cfg(test)]
 mod tests {
-    use super::{HeavyRole, place};
+    use super::{Fold, HeavyRole, load_of, place};
 
     #[test]
     fn the_indicator_covers_each_choice_without_gaps() {
@@ -307,5 +316,23 @@ mod tests {
         assert!(close(parts[0].0, 0.) && close(parts[0].0 + parts[0].1, parts[1].0) && close(parts[1].0 + parts[1].1, parts[2].0));
         assert!(close(parts[2].0 + parts[2].1, 1.));
         assert!(parts[2].1 > parts[0].1 && parts[0].1 > parts[1].1, "o texto mais longo tem mais espaço");
+    }
+
+    #[test]
+    fn the_load_stays_between_0_and_100() {
+        let shown = |pct, value: f32, number: &str| assert_eq!(load_of(pct), (value, number.to_owned()));
+        shown(Some(7.4), 7.4, "7%");
+        shown(Some(143.), 100., "100%");
+        shown(Some(-2.), 0., "0%");
+        shown(None, 0., "–");
+    }
+
+    #[test]
+    fn a_closing_block_keeps_what_it_showed() {
+        let mut fold = Fold::<(HeavyRole, HeavyRole)> { shown: None, height: Default::default(), was_closed: false };
+        let failed = Some((HeavyRole::Off, HeavyRole::Help));
+        assert_eq!(fold.keep(None), None);
+        assert_eq!(fold.keep(failed), failed);
+        assert_eq!(fold.keep(None), failed, "o aviso fecha com a frase e o botão que tinha");
     }
 }

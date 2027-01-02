@@ -84,10 +84,11 @@ function Tile({ icon, dot, small = false }: { icon: IconName; dot?: string; smal
 
 function LoadBar({ label, pct }: { label: string; pct: number | null }) {
   const c = useSettingsColors();
-  const share = Math.min(1, Math.max(0, (pct ?? 0) / 100));
+  const shown = pct === null ? null : Math.round(Math.min(100, Math.max(0, pct)));
+  const share = (shown ?? 0) / 100;
   const fill = useTo(share, BAR_MS, 0, OUT, share);
   const bar = useAnimatedStyle(() => ({ transform: [{ scaleX: fill.value }] }));
-  const text = pct === null ? '—' : `${Math.round(pct)}%`;
+  const text = shown === null ? '–' : `${shown}%`;
   return <View accessible accessibilityRole="progressbar" accessibilityLabel={label} accessibilityValue={{ text }} style={styles.load}>
     <Text style={[styles.loadText, { color: c.muted }]}>{label}</Text>
     <View style={[styles.track, { backgroundColor: c.borderStrong }]}><Animated.View style={[styles.fill, { backgroundColor: c.accent }, bar]} /></View>
@@ -239,13 +240,14 @@ export function HeavyMachineCard({ name, icon, machine, choosing, failed, nameOf
   const { theme } = useUnistyles();
   const still = useReducedMotion();
   const { success, warning, error } = theme.tokens.status;
-  const shown: HeavyMachine = { ...machine, role: choosing ?? machine.role };
-  const short = heavyShortDisk(shown);
+  // Só a escolha muda na hora: disco e liberação dependem do que a máquina gravar.
+  const role = choosing ?? machine.role;
+  const short = heavyShortDisk(machine);
   const { running } = machine;
   const only = running.length === 1 ? running[0] : null;
   const fade = still ? undefined : FadeIn.duration(200);
-  const idle = heavyIdleText(shown, clock);
-  const legend = choosing === undefined ? heavyRoleText(shown.role) : m.heavy_saving();
+  const idle = heavyIdleText(machine, Date.now() / 1000, clock);
+  const legend = choosing === undefined ? heavyRoleText(role) : m.heavy_saving();
   return <Card lit={running.length > 0} style={style}>
     <View style={styles.head}>
       <Tile icon={icon} dot={short ? warning : success} />
@@ -263,24 +265,24 @@ export function HeavyMachineCard({ name, icon, machine, choosing, failed, nameOf
       <LoadBar label={m.heavy_cpu()} pct={machine.cpu_pct} />
       <LoadBar label={m.heavy_memory()} pct={heavyMemoryPct(machine)} />
     </View>
-    <RoleSwitch name={name} role={shown.role} busy={choosing !== undefined} onChoose={onChoose} />
+    <RoleSwitch name={name} role={role} busy={choosing !== undefined} onChoose={onChoose} />
     <View accessibilityLiveRegion="polite" style={styles.legend}>
       <Animated.Text key={legend} entering={fade} style={[styles.hint, { color: c.muted }]}>{legend}</Animated.Text>
     </View>
     {failed !== undefined ? <Extra key="failed">
-      <CardNotice icon="TriangleAlert" color={error} title={m.heavy_failed_title()} body={m.heavy_failed_body({ role: heavyRoleName(shown.role) })} alert>
+      <CardNotice icon="TriangleAlert" color={error} title={m.heavy_failed_title()} body={m.heavy_failed_body({ role: heavyRoleName(role) })} alert>
         <SmallButton label={m.heavy_retry()} name={name} onPress={() => { haptic.selection(); onChoose(failed); }} />
       </CardNotice>
     </Extra> : null}
-    {shown.role !== 'sandbox' ? null : machine.packages_ready ? <Extra key="unlocked">
+    {short ? <Extra key="disk">
+      <CardNotice icon="HardDrive" color={warning} title={m.heavy_disk_title({ free: short.free })} body={m.heavy_disk_body({ needed: short.needed })} />
+    </Extra> : null}
+    {machine.role !== 'sandbox' ? null : machine.packages_ready ? <Extra key="unlocked">
       <View style={styles.line}>
         <Icon name="Check" size={16} color={success} />
         <Text style={[styles.smallText, { color: success }]}>{m.heavy_unlocked()}</Text>
       </View>
     </Extra> : <Extra key="unlock"><Unlock name={name} command={machine.packages_command} wide={wide} /></Extra>}
-    {short ? <Extra key="disk">
-      <CardNotice icon="HardDrive" color={warning} title={m.heavy_disk_title({ free: short.free })} body={m.heavy_disk_body({ needed: short.needed })} />
-    </Extra> : null}
   </Card>;
 }
 
@@ -322,12 +324,12 @@ export function HeavyOutRow({ name, icon, out, first, inLine, onRetry, onUpdate 
   };
   const edge = first ? undefined : inLine ? { borderLeftWidth: 1, borderLeftColor: c.border } : { borderTopWidth: 1, borderTopColor: c.border };
   return <View style={[styles.outRow, inLine && styles.flex, edge]}>
-    <Tile icon={icon} small dot={out === 'offline' ? c.faint : out === 'outdated' ? warning : success} />
+    <Tile icon={icon} small dot={out === 'offline' ? c.faint : out === 'outdated' || out === 'failed' ? warning : success} />
     <View style={styles.texts}>
       <Text style={[styles.outName, { color: c.text }]}>{name}</Text>
       <Text style={[styles.hint, { color: c.muted }]}>{heavyOutText(out)}</Text>
     </View>
-    {out === 'offline' ? <SmallButton label={m.heavy_try()} name={name} busy={trying} onPress={() => { void retry(); }} /> : null}
+    {out === 'offline' || out === 'failed' ? <SmallButton label={m.heavy_try()} name={name} busy={trying} onPress={() => { void retry(); }} /> : null}
     {out === 'outdated' ? <SmallButton label={m.heavy_update()} name={name} onPress={onUpdate} /> : null}
   </View>;
 }
@@ -362,8 +364,9 @@ const styles = StyleSheet.create((theme) => ({
   switch: { padding: theme.base.space[0.5], borderWidth: 1, borderRadius: theme.base.radius.md, borderCurve: 'continuous' },
   options: { flexDirection: 'row' },
   thumb: { position: 'absolute', top: 0, bottom: 0, borderRadius: theme.base.radius.sm, borderCurve: 'continuous', overflow: 'hidden' },
-  option: { minWidth: 0, minHeight: 34, alignItems: 'center', justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
-  optionText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
+  option: { minWidth: 0, minHeight: 34, alignItems: 'center', justifyContent: 'center' },
+  // O recuo fica no texto: na opção ele somaria na largura, e o fundo que desliza não cairia em cima dela.
+  optionText: { paddingHorizontal: theme.base.space[1], fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
   legend: { marginTop: theme.base.space[2], minHeight: 19 },
   hint: { fontSize: theme.base.text.xs, lineHeight: 19 },
   extra: { paddingTop: theme.base.space[3] },
