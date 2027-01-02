@@ -7,10 +7,9 @@ bin=$(realpath "$1"); version=$2; out=$(realpath "$3"); name=$4
 here=$(cd "$(dirname "$0")/.." && pwd)
 # A glibc mais velha em que o app promete abrir (Ubuntu 24.04).
 max_glibc=2.39
-needed=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
-echo "hangar-native exige $needed"
-[[ "$(printf '%s\n' "$needed" "GLIBC_$max_glibc" | sort -V | tail -1)" == "GLIBC_$max_glibc" ]] \
-  || { echo "o binário exige $needed, acima da GLIBC_$max_glibc: não abriria no Ubuntu 24.04" >&2; exit 1; }
+needed=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | cut -d_ -f2 | sort -uV | tail -1)
+printf '%s\n' "$needed" "$max_glibc" | sort -VC \
+  || { echo "o binário exige a glibc $needed, acima da $max_glibc: não abriria no Ubuntu 24.04" >&2; exit 1; }
 root=$(mktemp -d); trap 'rm -rf "$root"' EXIT
 pkg="$root/pkg"
 install -Dm755 "$bin" "$pkg/usr/bin/hangar-native"
@@ -29,9 +28,8 @@ printf '[Desktop Entry]\nType=Application\nName=Hangar\nExec=/usr/bin/hangar-nat
 deb="$root/deb"
 cp -a "$pkg" "$deb"
 mkdir -p "$deb/DEBIAN"
-# Sem o Depends da glibc, o dpkg instala num sistema mais velho um app que não abre. O libxkbcommon-x11 e o curl, que o
-# assistente de instalação exige, não vêm no Ubuntu recém-instalado. As outras bibliotecas ligadas (alsa, xcb, xkbcommon)
-# vêm em todo desktop Debian/Ubuntu; o dpkg-shlibdeps gravaria os nomes t64 do runner e exigiria uma árvore debian/ só para isto.
+# O libxkbcommon-x11 e o curl (o assistente de instalação o exige) não vêm no Ubuntu recém-instalado; as outras bibliotecas
+# ligadas vêm. O dpkg-shlibdeps gravaria os nomes t64 do runner e exigiria uma árvore debian/ só para isto.
 cat > "$deb/DEBIAN/control" <<EOF
 Package: hangar
 Version: $version

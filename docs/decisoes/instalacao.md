@@ -2419,9 +2419,8 @@ o sistema aceitava instalar. O `.rpm`, o `.tar.gz` e o binário que o app baixa 
 No Ubuntu 26.04 limpo havia mais duas faltas: sem o `libxkbcommon-x11-0` a janela não abre, e sem o `curl` o assistente
 trava em "Antes de começar, resolva" com o botão de instalar apagado. O `ubuntu-desktop-minimal` não traz nenhum dos dois.
 
-A imagem ficou fixa em `ubuntu-24.04`, o `package-linux.sh` confere a glibc do binário antes de empacotar e os pacotes
-declaram as duas dependências. A imagem entrou na chave do cache de compilação: com a mesma chave, o 24.04 herdaria
-os executáveis de build feitos no 26.04, que não rodam nele. O `.tar.gz` não tem como declarar dependência: nele o aviso do `curl` continua.
+A imagem do Linux entrou na chave do cache de compilação: com a mesma chave, o 24.04 herdaria os executáveis de build
+feitos no 26.04, que não rodam nele. O `.tar.gz` não tem como declarar dependência: nele o aviso do `curl` continua.
 Compilar para uma glibc mais velha com o `zigbuild`, como o servidor, ficou de fora: o app liga em bibliotecas do sistema
 (xcb, xkbcommon, alsa), e a promessa publicada já é o 24.04.
 

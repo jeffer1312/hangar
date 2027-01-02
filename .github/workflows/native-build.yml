@@ -66,8 +66,8 @@ jobs:
       # Só a main grava; as outras branches leem o dela. Cada branch gravando a própria cópia estourava o limite de
       # cache do repositório e o GitHub despejava a da main. O perfil entra na chave: com LTO as dependências saem
       # em bitcode, e o cache da main (dist) não serve à branch (release), que lê o do job `cache-release`.
-      # O vendor do GPUI também: com ele igual ao do cache, o passo seguinte o reaproveita. E a imagem do runner: script
-      # de build compilado numa glibc mais nova não roda numa mais velha.
+      # O vendor do GPUI também: com ele igual ao do cache, o passo seguinte o reaproveita. No Linux, a imagem
+      # do runner também: script de build compilado numa glibc mais nova não roda numa mais velha.
       - uses: actions/cache/restore@v4
         id: cache-rust
         with:
@@ -75,10 +75,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             desktop-native/target
-          key: &chave-native native-${{ matrix.os }}-${{ runner.arch }}-${{ env.PERFIL }}-${{ hashFiles('desktop-native/Cargo.lock', 'desktop-native/rust-toolchain.toml') }}-${{ hashFiles('desktop-native/vendor/**') }}
+          key: &chave-native native-${{ runner.os == 'Linux' && matrix.os || runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-${{ hashFiles('desktop-native/Cargo.lock', 'desktop-native/rust-toolchain.toml') }}-${{ hashFiles('desktop-native/vendor/**') }}
           restore-keys: &chave-native-parcial |
-            native-${{ matrix.os }}-${{ runner.arch }}-${{ env.PERFIL }}-${{ hashFiles('desktop-native/Cargo.lock', 'desktop-native/rust-toolchain.toml') }}-
-            native-${{ matrix.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
+            native-${{ runner.os == 'Linux' && matrix.os || runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-${{ hashFiles('desktop-native/Cargo.lock', 'desktop-native/rust-toolchain.toml') }}-
+            native-${{ runner.os == 'Linux' && matrix.os || runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
       # O cargo julga crate de caminho pela data dos arquivos, e o checkout novo data tudo de agora: o GPUI
       # vendorizado recompilava inteiro a cada push, com o cache achado. Só com a chave exata (vendor igual ao
       # compilado no cache) a data antiga é verdade.
@@ -156,7 +156,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          PREFIXO: native-${{ matrix.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
+          PREFIXO: native-${{ runner.os == 'Linux' && matrix.os || runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
           CHAVE: ${{ steps.cache-rust.outputs.cache-primary-key }}
         run: &apagar-antigos |
           set -o pipefail
@@ -227,6 +227,6 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          PREFIXO: native-${{ matrix.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
+          PREFIXO: native-${{ runner.os == 'Linux' && matrix.os || runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
           CHAVE: ${{ steps.consulta.outputs.cache-primary-key }}
         run: *apagar-antigos
