@@ -125,7 +125,7 @@ export function PairAcceptSheet({ target, onClose }: { target: PairAcceptTarget 
           </>
         )}
         <Text style={[styles.secao, { color: theme.tokens.text.secondary }]}>{m.pair_level_title()}</Text>
-        <LevelChoice level={level} onChange={setLevel} opens={escolhida ? [escolhida, ...(sessao?.pair_peers ?? []).filter((p) => !p.includes('::'))] : []} />
+        <LevelChoice level={level} onChange={setLevel} opens={escolhida ? [escolhida, ...(sessao?.pair_peers ?? []).filter((p) => !p.includes('::'))] : []} disabled={busy} />
       </>
     );
     // Preso embaixo: com muitas sessões abertas, o botão no fim da lista ficava fora da tela.

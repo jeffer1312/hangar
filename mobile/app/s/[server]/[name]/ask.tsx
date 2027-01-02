@@ -9,7 +9,6 @@ import { useServers } from '../../../../src/stores/servers';
 import { AskStepper } from '../../../../src/features/ask/AskStepper';
 import { useAskColor } from '../../../../src/ui/AskFill';
 import { Icon } from '../../../../src/ui/Icon';
-import { OverlayPanel } from '../../../../src/ui/OverlayPanel';
 import { askDraftScope } from '../../../../src/features/ask/askDraft';
 import { NightAskCountdown } from '../../../../src/features/night/NightAskCountdown';
 import { answerQuestions, skipQuestion } from '@hangar/core';
@@ -26,13 +25,6 @@ const askKey = (payload: AskQuestionPayload) => JSON.stringify([
 const android = Platform.OS === 'android';
 
 export default function AskSheet() {
-  const router = useRouter();
-  const close = () => { if (router.canGoBack()) router.back(); };
-  const content = <AskContent onClose={close} />;
-  return android ? <OverlayPanel onClose={close}>{content}</OverlayPanel> : content;
-}
-
-function AskContent({ onClose }: { onClose: () => void }) {
   const { theme } = useUnistyles();
   const askColor = useAskColor();
   const amber = askColor === theme.tokens.status.warning;
@@ -190,9 +182,11 @@ function AskContent({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const close = () => { if (router.canGoBack()) router.back(); };
+
   return (
     <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.root}>
-      <View style={styles.inner} accessibilityViewIsModal onAccessibilityEscape={onClose}>
+      <View style={styles.inner} accessibilityViewIsModal onAccessibilityEscape={close}>
         <View collapsable={false} style={styles.status}>
           <View style={[styles.symbol, amber && { backgroundColor: theme.tokens.pill.input.bg }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
             <Text style={[styles.questionMark, amber && { color: askColor }]}>?</Text>
@@ -205,7 +199,7 @@ function AskContent({ onClose }: { onClose: () => void }) {
             <Text style={styles.waitLabel}>{m.estado_aguardando()}</Text>
           </View>
           {android ? (
-            <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel={m.native_close()} style={styles.close}>
+            <Pressable onPress={close} accessibilityRole="button" accessibilityLabel={m.native_close()} style={styles.close}>
               <Icon name="X" size={20} color={theme.tokens.text.secondary} />
             </Pressable>
           ) : null}

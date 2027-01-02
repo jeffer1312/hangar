@@ -1,7 +1,7 @@
-import { useContext, useMemo } from 'react';
+import { useContext } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
-import { Stack, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
+import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../../../src/ui/Icon';
 import { WorkingMarkPaused } from '../../../../src/ui/WorkingMark';
@@ -16,8 +16,6 @@ export default function WorkReviewSheet() {
   const name = Array.isArray(params.name) ? params.name[0] : (params.name ?? '');
   const router = useRouter();
   const { theme } = useUnistyles();
-  const backgroundColor = theme.tokens.bg.base;
-  const screenOptions = useMemo(() => ({ headerShown: false, contentStyle: { backgroundColor } }), [backgroundColor]);
   // Outra tela por cima mantém a folha montada: o pulso da etapa para com ela coberta.
   const paused = useContext(WorkingMarkPaused);
   const focused = useIsFocused();
@@ -27,7 +25,6 @@ export default function WorkReviewSheet() {
   };
   return (
     <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.root}>
-      <Stack.Screen options={screenOptions} />
       {/* O formSheet precisa medir o cabeçalho junto da rolagem, sem o cabeçalho nativo. */}
       <View collapsable={false} style={styles.header}>
         <Text accessibilityRole="header" style={styles.title} numberOfLines={1}>{name}</Text>

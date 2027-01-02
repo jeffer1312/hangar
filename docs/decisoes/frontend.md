@@ -345,8 +345,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Motivo](#folhas-de-custos-no-tamanho-do-conteúdo-22122026).
 - **Folha `scrollable` no Expo cujo conteúdo pode passar da tela tem uma `ScrollView` (ou lista) dentro.** Com `View` comum ela não
   rola, e o fim fica embaixo da barra do Android. Fica fora a câmera do leitor de QR, que usa `scrollable` só para ter altura. [Motivo](#folha-rolável-sem-rolagem-dentro-01012027).
-- **A pergunta e a Atividade abrem no `OverlayPanel` no Android, não na folha nativa.** Lá o arrasto para baixo fecha a folha em vez de
-  voltar o texto ao começo. No iPhone seguem `formSheet`. [Motivo](#pergunta-longa-presa-no-android-01012027).
+- **Folha de rota no Android é o `OverlayPanel`, nunca `formSheet`.** O `_layout` põe a moldura (`sheetLayout`) em toda rota com
+  `sheetOptions`; a tela não escolhe `presentation` nem põe `contentStyle`, que taparia a tela de baixo. Na folha nativa de lá, rolar de
+  volta ao começo fecha a tela. No iPhone segue `formSheet`. [Motivo](#pergunta-longa-presa-no-android-01012027).
 - **Escolher modelo no Expo é uma peça só (`ModelPicker`), na conversa nova e na aberta:** agentes ao lado, lista em cartões por
   provedor, raciocínio no pé, favoritos e busca entre todos. Modelo de outro agente leva a conversa, sempre com confirmação. Folha
   com rodapé fixo tem altura calculada (`tallSheetHeight`), nunca `scrollable`; conteúdo que pode passar da tela vai no `SheetBody`
@@ -3455,9 +3456,9 @@ Decisão:
 - **Causa.** O `BottomSheetBehavior` fica com o arrasto para baixo, porque a `ScrollView` do React Native nasce sem rolagem aninhada no Android.
 - **Tentado e insuficiente.** `nestedScrollEnabled` faz o arrasto curto rolar, mas o embalo que chega ao topo ainda fecha a folha
   (visto no emulador, Android 16).
-- **Solução.** `mobile/src/ui/OverlayPanel.tsx` sobre a conversa, com X, voltar e toque fora. Quem abre a
-  pergunta fecha o teclado antes: a folha nativa tirava o foco da caixa, o painel não. O texto da pergunta tem três tamanhos,
-  pelo comprimento (`questionSize`); o menor empata com o nome das opções.
+- **Solução.** `mobile/src/ui/OverlayPanel.tsx` sobre a tela de baixo, com alça, voltar e toque fora. Primeiro só na pergunta e na
+  Atividade; depois em todas as rotas de folha, que tinham a mesma causa. O painel solta o teclado antes de montar o conteúdo, como a
+  folha nativa fazia. O texto da pergunta tem três tamanhos, pelo comprimento (`questionSize`); o menor empata com o nome das opções.
 
 ## Folha rolável sem rolagem dentro (01/01/2027)
 
