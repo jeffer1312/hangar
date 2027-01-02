@@ -120,6 +120,12 @@ impl Run {
     }
 }
 
+/// O supervisor do trabalho vive. Na dúvida, sim: a reserva dele continua contando.
+#[cfg(target_os = "linux")]
+pub(crate) fn alive(home: &Path, id: &str) -> bool {
+    Run::at(runs_dir(home).join(id)).supervised().unwrap_or_else(|error| error.kind() != io::ErrorKind::NotFound)
+}
+
 /// Tira os trabalhos velhos que ninguém supervisiona.
 pub fn sweep(home: &Path, now: SystemTime) {
     for entry in fs::read_dir(runs_dir(home)).into_iter().flatten().flatten() {
