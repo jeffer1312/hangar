@@ -88,14 +88,15 @@ fn card(f: &Facts) -> Card {
     let action = action(f);
     let idle = |tone, title: &str, detail: String| Card { tone, title: tr(title), detail, progress: None,
         button: tr(if action == Action::Search { "settings_about_search" } else { "app_update_now" }), action: Some(action) };
+    // Tentar de novo repete o que falhou, não o que seria a vez agora.
     let failed = match (&f.step, &f.run) {
-        (PageStep::Failed(reason), _) => Some(reason),
-        (_, Some(Run::Done { ok: false, text })) => Some(text),
+        (PageStep::Failed(reason), _) => Some((reason, (f.offers.is_some() || f.waiting.is_some()).then_some(Action::All))),
+        (_, Some(Run::Done { ok: false, text })) => Some((text, (!f.offline).then_some(Action::Server))),
         _ => None,
     };
-    if let Some(reason) = failed {
+    if let Some((reason, retry)) = failed {
         let card = idle(Tone::Bad, "settings_about_update_failed", reason.clone());
-        return if action == Action::Search { card } else { Card { button: tr("app_update_retry"), ..card } };
+        return if retry.is_some() { Card { button: tr("app_update_retry"), action: retry, ..card } } else { card };
     }
     match action {
         Action::Server if f.draft => return idle(Tone::Plain, "settings_about_new", tr("settings_channel_pending")),
@@ -130,7 +131,7 @@ impl Hangar {
             waiting: match &check { Some(AppCheck::Available(text)) => Some(text.clone()), _ => None },
             pending: d.search.clone(),
             covered: self.api.as_ref().zip(updater).is_some_and(|(api, u)| u.covers(&api.identity())),
-            force: self.api.as_ref().zip(updater).is_some_and(|(api, u)| u.needs_force(&api.identity(), d.about.ok().is_some_and(|v| v.skipped))),
+            force: self.api.as_ref().zip(updater).is_some_and(|(api, u)| u.needs_force(&api.identity(), d.about.ok().is_some_and(|v| v.forceable))),
             draft: d.channel.is_dirty(),
             applied: d.channel.applied,
             searching: d.searching || matches!(check, Some(AppCheck::Checking)),
@@ -152,11 +153,11 @@ impl Hangar {
             Action::All => if let Some(updater) = Self::updater(cx) {
                 // App novo à espera de um servidor de fora: o atualizador só relê o desta máquina, então a página procura no outro.
                 let elsewhere = self.api.as_ref().is_some_and(|api| !api.is_loopback());
-                if elsewhere && updater.read(cx).page_offer().is_none() && !self.device.channel.blocks_update() { self.load_about(true, cx); }
+                if elsewhere && updater.read(cx).page_offer().is_none() { self.load_about(true, cx); }
                 updater.update(cx, |u, cx| u.start_update(window, cx));
             },
             Action::Search => {
-                if !self.device.channel.blocks_update() { self.load_about(true, cx); }
+                self.load_about(true, cx);
                 if let Some(updater) = Self::updater(cx) { updater.update(cx, |u, cx| u.search(cx)); }
             }
         }
@@ -190,7 +191,7 @@ impl Hangar {
             .child(side.version.text_size(px(13.)).whitespace_normal())
             .children(side.lines.into_iter().map(|line| div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::warning_text())
                 .child(chrome::small_icon(IconName::GitBranch, 13., theme::warning_text())).child(line)))
-            .children(side.note.map(|(text, color)| div().text_size(px(12.5)).text_color(color).child(text))), side.key);
+            .children(side.note.map(|(text, color)| div().text_size(px(12.5)).text_color(color).whitespace_normal().child(text))), side.key);
         let [server, app] = self.about_sides(cx);
         self.mark(settings_box().child(head)
             .when_some(card.progress, |el, value| el.child(div().px(px(20.)).pb(px(18.)).child(Progress::new("update-progress")
@@ -231,6 +232,9 @@ impl Hangar {
         let note = match updater.map(|u| (u.offer_version(), u.app_check())) {
             Some((Some(version), _)) => Some(next(&version)),
             Some((None, AppCheck::UpToDate)) => Some(current()),
+            // O cartão pode estar oferecendo só o servidor: a falha do app não some por isso.
+            Some((None, AppCheck::Failed(_))) => Some((tr("settings_about_search_failed"), theme::danger_text())),
+            Some((None, AppCheck::NoRelease(reason))) => Some((reason, theme::danger_text())),
             _ => None,
         };
         let app = Side { key: "settings_about_app", label: crate::i18n::tr_shared("update_all_app_label", &[]),
@@ -388,5 +392,8 @@ mod tests {
         assert_eq!(batch.action, Some(Action::All), "o botão reabre a lista das máquinas");
         let failed = card(&Facts { step: PageStep::Failed("motivo".into()), offers: Some("app".into()), ..Facts::default() });
         assert_eq!((failed.tone, failed.detail.as_str(), failed.action), (Tone::Bad, "motivo", Some(Action::All)));
+        // A atualização do servidor pela página falhou: tentar de novo é ela, mesmo com app novo à espera.
+        let server = card(&Facts { run: Some(Run::Done { ok: false, text: "recusou".into() }), offers: Some("app".into()), covered: true, ..Facts::default() });
+        assert_eq!(server.action, Some(Action::Server));
     }
 }

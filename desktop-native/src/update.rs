@@ -441,8 +441,9 @@ fn update_hold(state: &Value) -> Option<Hold> {
     hold(&without_checkout)
 }
 
-/// Mudanças locais ou branch de trabalho: o Atualizar do topo e o lote deixam este servidor de fora.
-pub(crate) fn skipped(state: &Value) -> bool { behind(state) && update_hold(state).is_some_and(|hold| !hold.stops()) }
+/// Mudanças locais ou branch de trabalho: o Atualizar do topo e o lote deixam este servidor de fora, e a página o força. No
+/// modo desenvolvedor não há o que forçar: o servidor recusa o checkout editado.
+pub(crate) fn forceable(state: &Value) -> bool { state["modo"].as_str() != Some("desenvolvedor") && behind(state) && update_hold(state).is_some_and(|hold| !hold.stops()) }
 
 /// O que o "Atualizar tudo" faz: `need` é a API que a release do app exige, `server` o `GET /api/atualizacao` do servidor
 /// desta máquina (nenhum = não há servidor local) e `run` a API no ar (a do local, ou a do ativo sem local; `None` =
@@ -1450,10 +1451,14 @@ impl Updater {
                     return;
                 }
                 if matches!(step, Some(Follow::Running { .. })) { saw = true; }
+                // A falha já mostrada é só relida à espera do relatório.
+                let shown = failed_at.is_some();
                 let report_wait = matches!(step, Some(Follow::Done(Outcome::Failed(_))))
                     && read.as_ref().is_ok_and(|value| report_pending(&value["estado"]))
                     && failed_at.get_or_insert_with(std::time::Instant::now).elapsed() < REPORT_WAIT;
                 let finished = handle.update(cx, |_, window, cx| this.update(cx, |this, cx| {
+                    // A pessoa seguiu em frente (procurou de novo, mandou outra): a falha antiga não volta por cima.
+                    if shown && this.batch.is_none() && !matches!(this.run, Run::Failed(_)) { return true; }
                     if let Ok(value) = &read { this.receive_server(Some(value.clone()), cx); }
                     match step {
                         Some(Follow::Done(Outcome::Failed(reason))) if report_wait => {

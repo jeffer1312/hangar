@@ -1939,8 +1939,8 @@ impl Hangar {
         // O aviso de servidor desatualizado mora na barra desta view e vem do estado do atualizador.
         if let Some(updater) = cx.try_global::<crate::update::Handle>().map(|handle| handle.0.clone()) {
             cx.observe(&updater, |this, updater, cx| {
-                let busy = updater.read(cx).is_busy();
-                this.updater_settled(busy, cx);
+                let (busy, step) = { let updater = updater.read(cx); (updater.is_busy(), updater.page_step()) };
+                this.updater_moved(busy, step, cx);
                 cx.notify();
             }).detach();
         }

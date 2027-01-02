@@ -118,8 +118,8 @@ pub(super) struct Diary { days: u64, bytes: u64, keep: u64, lines: Vec<DiaryLine
 pub(super) struct ServerVersion { version: String, local: bool, ts: Option<String>, channel: String,
     /// A publicada, quando difere da que está no ar.
     next: Option<String>,
-    /// O Atualizar do topo o pula.
-    skipped: bool }
+    /// O Atualizar do topo o pula, e a página o atualiza à força.
+    forceable: bool }
 
 /// Onde está a atualização que este app mandou (ou achou rodando).
 #[derive(Clone, PartialEq)]
@@ -241,8 +241,9 @@ pub(super) struct Device {
     searching: bool,
     /// "Avançado" da página Sobre aberto.
     advanced_open: bool,
-    /// O atualizador estava trabalhando no último aviso dele.
+    /// No último aviso, o atualizador estava ocupado, e se passou da procura (trocou servidor, app ou máquinas).
     updater_busy: bool,
+    updater_worked: bool,
     /// Lendo avisos e novidades antes do "Atualizar?" (Sobre e Servidores).
     pub(super) notes_loading: bool,
     run: Option<Run>,
@@ -356,7 +357,7 @@ fn parse_version(value: &Value) -> ServerVersion {
         .or_else(|| value.pointer("/versoes/backend").and_then(Value::as_str)).unwrap_or("?");
     let (version, local) = legible(raw);
     let next = value.pointer("/versao_legivel/remoto").and_then(Value::as_str).map(|raw| legible(raw).0).filter(|next| *next != version);
-    ServerVersion { version, local, next, skipped: crate::update::skipped(value), ts: value.pointer("/estado/ts").and_then(Value::as_str).map(str::to_owned), channel: crate::update::alvo(value) }
+    ServerVersion { version, local, next, forceable: crate::update::forceable(value), ts: value.pointer("/estado/ts").and_then(Value::as_str).map(str::to_owned), channel: crate::update::alvo(value) }
 }
 
 /// Mudanças à espera: commits novos, o servidor rodando código diferente do que está no disco, ou um aviso a aceitar.
@@ -372,8 +373,15 @@ fn found(value: &Value) -> Result<usize, String> {
 
 impl Hangar {
     /// O atualizador terminou: a página aberta relê o servidor, senão ofereceria de novo a versão que acabou de entrar.
-    pub(super) fn updater_settled(&mut self, busy: bool, cx: &mut Context<Self>) {
+    pub(super) fn updater_moved(&mut self, busy: bool, step: crate::update::PageStep, cx: &mut Context<Self>) {
+        use crate::update::PageStep;
+        self.device.updater_worked |= matches!(step, PageStep::Server { .. } | PageStep::Restarting | PageStep::App | PageStep::Machines);
         let finished = std::mem::replace(&mut self.device.updater_busy, busy) && !busy;
+        // Uma rodada que deu certo vale mais que o desfecho anterior da página e que o canal recém-aplicado.
+        if finished && std::mem::take(&mut self.device.updater_worked) && !matches!(step, PageStep::Failed(_)) {
+            if matches!(self.device.run, Some(Run::Done { .. })) { self.device.run = None; }
+            self.device.channel.applied = false;
+        }
         // Uma procura da página em curso já traz o estado novo.
         if !finished || self.device.searching { return; }
         self.device.search = None;
@@ -801,6 +809,7 @@ impl Hangar {
                     // Só o aviso estava pendente: aceito, a linha relida deixa de oferecer o Atualizar.
                     Launch::Nothing => {
                         (self.device.run, self.device.search) = (None, None);
+                        self.device.channel.applied = false;
                         self.load_about(false, cx);
                     }
                 }
@@ -1933,9 +1942,12 @@ mod tests {
         assert_eq!(pending(&edited), 0, "edição no checkout não é versão nova");
         let offline = serde_json::json!({"versoes": {"repo": "a", "backend": "a"}, "atras": 0, "pre_voo": {"erro": "fetch_falhou", "detalhe": "sem rede"}});
         let mut edited_behind = serde_json::json!({"versoes": {"repo": "a", "backend": "a"}, "atras": 2, "atualizacao_disponivel": true, "pre_voo": {"sujo": 1}});
-        assert!(parse_version(&edited_behind).skipped, "o lote pula o servidor com mudanças locais");
+        assert!(parse_version(&edited_behind).forceable, "o lote pula o servidor com mudanças locais");
+        edited_behind["modo"] = "desenvolvedor".into();
+        assert!(!parse_version(&edited_behind).forceable, "o servidor recusa o checkout editado");
+        edited_behind["modo"] = "pacote".into();
         edited_behind["pre_voo"]["sujo"] = 0.into();
-        assert!(!parse_version(&edited_behind).skipped);
+        assert!(!parse_version(&edited_behind).forceable);
         assert_eq!((found(&offline), found(&v)), (Err("sem rede".into()), Ok(0)), "não conseguir procurar não é estar em dia");
         let warning = serde_json::json!({"versoes": {"repo": "a", "backend": "a"}, "atras": 0, "atualizacao_disponivel": false, "pending_warning": true});
         assert_eq!(pending(&warning), 1, "aviso a aceitar mostra o Atualizar");
