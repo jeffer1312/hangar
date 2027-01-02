@@ -36,6 +36,24 @@ vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+describe('perguntas: texto longo', () => {
+  it('a pergunta longa sai com letra menor que a curta', async () => {
+    const sizeOf = async (question: string) => {
+      const root = createRoot(document.createElement('div'));
+      try {
+        await act(async () => root.render(createElement(AskStepper, {
+          scope: 'size-test', payload: { interaction_id: question, questions: [{ header: '', question, multiSelect: false, options: [] }] }, onSubmit: vi.fn(),
+        })));
+        const styles = native.texts.findLast((props) => props.children === question)?.style as { fontSize?: number }[];
+        return Math.max(...styles.map((style) => style.fontSize ?? 0));
+      } finally { await act(async () => root.unmount()); }
+    };
+    const [short, medium, long] = [await sizeOf('Qual?'), await sizeOf('palavra '.repeat(15).trim()), await sizeOf('palavra '.repeat(40).trim())];
+    expect(short).toBeGreaterThan(medium);
+    expect(medium).toBeGreaterThan(long);
+  });
+});
+
 describe('perguntas: selecionar sem responder', () => {
   it.each(['classic', 'neutral'])('%s preserva a seleção de texto e só o toque curto avança', async palette => {
     native.palette = palette;

@@ -94,6 +94,9 @@ export default function Layout() {
     presentation: 'formSheet' as const, headerShown: false, sheetAllowedDetents: [0.92], sheetGrabberVisible: true,
     contentStyle: { backgroundColor: windowColor },
   };
+  const overlayOptions = Platform.OS === 'android'
+    ? { presentation: 'transparentModal' as const, animation: 'slide_from_bottom' as const, headerShown: false }
+    : sheetOptions;
   const serverId = Array.isArray(params.server) ? params.server[0] : params.server;
   const name = Array.isArray(params.name) ? params.name[0] : params.name;
   const selected = pathname.startsWith('/s/') && serverId && name ? { serverId, name } : undefined;
@@ -342,11 +345,9 @@ export default function Layout() {
           <Stack.Screen name="s/[server]/[name]/index" options={tablet ? { animation: 'none' } : {}} />
           {/* Página inteira, como a do T3: voltar pelo cabeçalho e pelo gesto. */}
           <Stack.Screen name="s/[server]/[name]/page" options={{ headerShown: false }} />
-          <Stack.Screen name="s/[server]/[name]/ask" options={sheetOptions} />
-          {/* No Android, a folha nativa captura o arrasto da conversa do subagente. */}
-          <Stack.Screen name="s/[server]/[name]/activity" options={Platform.OS === 'android'
-            ? { presentation: 'transparentModal', animation: 'slide_from_bottom' }
-            : sheetOptions} />
+          {/* No Android, a folha nativa captura o arrasto: fecharia a pergunta ou a conversa do subagente ao voltar ao começo. */}
+          <Stack.Screen name="s/[server]/[name]/ask" options={overlayOptions} />
+          <Stack.Screen name="s/[server]/[name]/activity" options={overlayOptions} />
           <Stack.Screen name="s/[server]/[name]/orchestration" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/loop" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/pair" options={sheetOptions} />
