@@ -52,7 +52,7 @@
     "projects": ["project_folders", "sessions", "placement", "worktrees", "attachments"],
     "agents": ["assistant", "memory", "harnesses", "scheduled", "orchestration", "orchestration_history", "windows", "jev", "bench"],
     "accounts": ["accounts", "limit_switch", "api_keys", "vault"],
-    "integrations": ["integrations", "whatsapp", "webhooks", "plugins", "resource_catalog"],
+    "integrations": ["integrations", "outside_apps", "whatsapp", "webhooks", "plugins", "resource_catalog"],
     "machines": ["servers", "heavy_commands", "connect", "devices", "guests", "company"],
     "system": ["status", "diary", "updates", "beta", "advanced", "manual"]
   },
@@ -112,6 +112,10 @@
     "connect": {
       "area": "blue",
       "icon": "radio-tower"
+    },
+    "outside_apps": {
+      "area": "amber",
+      "icon": "app-window"
     },
     "webhooks": {
       "area": "amber",

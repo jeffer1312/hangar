@@ -154,8 +154,15 @@ fn line(head: String, advice: Option<&str>) -> String {
     match advice { Some(advice) => format!("{head} {advice}"), None => head }
 }
 
+/// O app de fora (`[de: app:muse]`, ou `[de: servidor::app:muse]` de outra máquina) que escreveu em nome do dono.
+fn outside_app(prompt: &str) -> Option<&str> {
+    let (sender, _) = hangar_delegation::coord_marker::parse_peer_header(prompt)?;
+    sender.rsplit("::").next()?.strip_prefix("app:")
+}
+
 /// A linha do contexto para o prompt `prompt` da sessão `me`; `None` sem registro que diga a origem.
 pub(crate) fn text(prompt: &str, me: impl FnOnce() -> Option<String>, home: &Path, now: f64) -> Option<String> {
+    if let Some(app) = outside_app(prompt) { return Some(format!("[hangar] Pedido do dono pelo app {app}, e não de outra sessão.")); }
     if RELAY.is_match(prompt) {
         // Pelo registro que não se consome: o da mensagem o gancho da outra sessão já levou.
         let seen = read_map(&last_file(home));
@@ -217,6 +224,15 @@ mod tests {
         let relay = text("[de: pai] faça X", me("filha"), home.path(), 600.0).unwrap();
         assert!(relay.starts_with("[hangar] Recado de sessão, não do dono. O dono falou por último pelo celular, há 10 min."), "{relay}");
         assert_eq!(text("[de: pai] faça X", me("filha"), home.path(), LAST_SEEN_SECS + 1.0), None);
+    }
+
+    #[test]
+    fn what_an_outside_app_asks_counts_as_the_owner() {
+        let home = tempfile::tempdir().unwrap();
+        for prompt in ["[de: app:muse] posta a novidade", "[de: casa::app:muse] posta a novidade"] {
+            let line = text(prompt, me("s"), home.path(), 10.0).unwrap();
+            assert!(line.contains("dono") && line.contains("muse") && !line.contains("Recado de sessão"), "{line}");
+        }
     }
 
     #[test]

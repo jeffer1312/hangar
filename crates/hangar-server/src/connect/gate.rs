@@ -55,6 +55,7 @@ pub async fn device_token_layer(State(st): State<Arc<AppState>>, mut req: Reques
     if !connect {
         return next.run(req).await;
     }
+    if crate::outside_apps::owns(req.uri().path()) { return crate::outside_apps::admit(&st, req, next).await; }
     // Robô na porta da internet manda credencial à vontade: o que a memória já descarta não ocupa o pool.
     if let Some(token) = token.as_ref().filter(|token| !st.login_guests.store.rules_out(token)) {
         let (service, lookup) = (st.login_guests.clone(), token.clone());

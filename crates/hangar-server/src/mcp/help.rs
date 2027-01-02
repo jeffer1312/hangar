@@ -353,6 +353,18 @@ Falta de tool não quer dizer que o Hangar não faz: o app chama rotas do servid
 - **`org_pair_request`:** envia pedido de par somente-leitura (`view`) para um colega da empresa; o colega decide na interface dele se aceita e qual sessão entra."#,
     },
     HelpEntry {
+        topic: "outside_apps",
+        aliases: &["apps", "muse", "chatgpt", "grok", "recado"],
+        summary: "Apps de fora que o dono conectou (Muse, ChatGPT, Claude, Grok): de quem é `[de: app:<nome>]` e como deixar recado (`send` para `app:<nome>`).",
+        tools: &[],
+        doc: r#"# Apps de fora conectados ao Hangar
+
+- **Quem é `[de: app:muse]`:** um app que o dono autorizou a agir por ele. O pedido vale como do dono, com os mesmos limites de sempre (confirmação antes do que não tem volta, aprovação de integração, WhatsApp só com o envio dele).
+- **Responder:** termine o turno normalmente. A resposta final é lida pelo app no `session_wait`; não a mande também por `send`.
+- **Recado:** `send` com `alvo: "app:muse"` guarda o texto para quando o app se conectar. Ninguém o acorda: se o dono precisa ver agora, use `notify_owner`. Sem app com esse nome, a recusa lista os conectados.
+- **Conectar ou desconectar:** só o dono, em Configurações › Hangar em outros apps."#,
+    },
+    HelpEntry {
         topic: "music",
         aliases: &["musica", "música", "player", "mpris", "smtc"],
         summary: "O que toca no PC deste servidor (`music`): estado, tocar, pausar, pular, posição e volume pelo controle de mídia do sistema.",

@@ -92,7 +92,7 @@ fn resolve_target_session<'a>(
     caller_name: &'a str,
     explicit_session: Option<&'a str>,
 ) -> Option<&'a str> {
-    if origin == CallOrigin::Voice {
+    if origin.is_outside_sessions() {
         explicit_session.map(str::trim).filter(|s| !s.is_empty())
     } else {
         Some(caller_name)
@@ -756,7 +756,7 @@ async fn remote_call(
             "server_id": me,
             "session": target_session.unwrap_or(caller_name),
             "project_paths": paths,
-            "origin": origin,
+            "origin": origin.on_the_wire(),
             "voice_confirmed": voice_confirmed,
             "night": night,
         },
@@ -802,7 +802,7 @@ pub async fn call_pinned_tool(
     external_started: Arc<AtomicBool>,
 ) -> Result<CallToolResult, String> {
     let (caller_name, origin) = resolve_caller(st, headers).await?;
-    let target_session = if origin == CallOrigin::Voice {
+    let target_session = if origin.is_outside_sessions() {
         None
     } else {
         Some(caller_name.as_str())
@@ -1367,7 +1367,7 @@ pub async fn list_pinned_tools(
     let Ok((me, origin)) = resolve_caller(st, headers).await else {
         return Vec::new();
     };
-    if origin == CallOrigin::Voice {
+    if origin.is_outside_sessions() {
         return Vec::new();
     }
     if st.ensure_unshared(api, &me).await.is_err() {

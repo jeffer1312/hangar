@@ -11,6 +11,7 @@ pub mod music;
 mod local;
 pub(crate) mod main_machine;
 pub(crate) mod machine_send;
+pub(crate) mod outside_apps;
 mod recent;
 pub(crate) use local::is_loopback;
 pub use recent::RecentFailure;

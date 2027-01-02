@@ -10,6 +10,7 @@ use stage::{Clock, Flow, Machine, Scene, Turn};
 mod decide;
 mod differences;
 pub(crate) mod news;
+pub(in crate::app) mod parts;
 #[cfg(any(test, debug_assertions))]
 mod preview;
 mod send;
@@ -24,6 +25,10 @@ const SETTLE_EVERY: Duration = Duration::from_secs(300);
 #[derive(Default)]
 pub(super) struct MainMachine {
     reads: Reads,
+    /// Cada leitura que chega é uma volta.
+    round: u64,
+    /// As que acabaram de faltar pela primeira vez: uma falta isolada ainda não é máquina desligada.
+    missed: HashSet<String>,
     failed: Vec<MachineFailure>,
     /// A última escolha que este app viu, também em disco: com a principal desligada, quem ainda não a recebeu não sabe dela.
     remembered: Option<Choice>,
@@ -61,6 +66,20 @@ pub(super) struct MainMachine {
 }
 
 impl MainMachine {
+    fn take(&mut self, reads: Reads) {
+        self.round += 1;
+        self.missed = reads.iter().filter(|(id, read)| matches!(read, rules::Read::Offline) && matches!(self.reads.get(*id), Some(rules::Read::Ok(_))))
+            .map(|(id, _)| id.clone()).collect();
+        self.reads = reads;
+    }
+
+    fn host<'a>(&'a self, servers: &'a [ServerEntry]) -> rules::MainHost<'a> {
+        match rules::main_host(servers, &self.reads, self.remembered.as_ref()) {
+            rules::MainHost::Off(entry) if self.missed.contains(&entry.id) => rules::MainHost::Ready(entry),
+            host => host,
+        }
+    }
+
     /// Refaz o que as telas mostram; `true` quando algo mudou.
     fn derive(&mut self, servers: &[ServerEntry]) -> bool {
         self.remembered = rules::choice_to_remember(servers, &self.reads, self.remembered.as_ref());
@@ -191,8 +210,8 @@ impl Hangar {
         // Leitura pedida antes de gravar: a resposta da gravação é mais nova.
         if m.saving { return; }
         match outcome {
-            Some(outcome) => (m.reads, m.failed, m.settled) = (outcome.reads, outcome.failed, Some(Instant::now())),
-            None => m.reads = reads,
+            Some(outcome) => { m.take(outcome.reads); (m.failed, m.settled) = (outcome.failed, Some(Instant::now())); }
+            None => m.take(reads),
         }
         self.refresh_main_machine(cx);
         self.show_main_machine(window, cx);
@@ -201,7 +220,8 @@ impl Hangar {
 
     fn refresh_main_machine(&mut self, cx: &mut Context<Self>) {
         let before = self.main_machine.remembered.clone();
-        if self.main_machine.derive(&self.servers) { cx.notify(); }
+        // A página dos apps de fora mostra também quem falta responder e a falta de escolha, que não mudam o que se deriva aqui.
+        if self.main_machine.derive(&self.servers) || self.settings == Some(Page::OutsideApps) { cx.notify(); }
         self.inform_decider(cx);
         self.inform_send(cx);
         let Some(choice) = self.main_machine.remembered.clone().filter(|_| self.main_machine.loaded && self.main_machine.remembered != before) else { return };
@@ -256,8 +276,45 @@ impl Hangar {
             Some(false) => 5,
             None if m.blocked => 5,
             None if self.settings == Some(Page::Servers) => if m.progress.as_ref().is_some_and(|progress| !progress.finished) { 2 } else { 10 },
+            // Com a principal desligada a página espera por ela.
+            None if self.settings == Some(Page::OutsideApps) => 10,
             None => SETTLE_EVERY.as_secs(),
         })
+    }
+
+    // ---- Os apps de fora entram pela principal ----
+
+    pub(in crate::app) fn main_machine_host(&self) -> rules::MainHost<'_> {
+        self.main_machine.host(&self.servers)
+    }
+
+    pub(in crate::app) fn main_machine_round(&self) -> u64 { self.main_machine.round }
+
+    pub(in crate::app) fn main_machine_count(&self) -> usize { rules::machine_count(&self.servers, &self.main_machine.reads) }
+
+    /// As outras máquinas e se cada uma está respondendo.
+    pub(in crate::app) fn main_machine_others(&self, host: Option<&ServerEntry>) -> Option<Vec<(ServerEntry, bool)>> {
+        let reads = &self.main_machine.reads;
+        rules::other_machines(&self.servers, reads, host).map(|others| others.into_iter().map(|entry| {
+            let answers = matches!(reads.get(&entry.id), Some(rules::Read::Ok(_)));
+            (entry, answers)
+        }).collect())
+    }
+
+    /// A página dos apps de fora abriu: a leitura guardada pode ser de minutos atrás.
+    pub(in crate::app) fn outside_apps_opened(&mut self, cx: &mut Context<Self>) {
+        if let Some(strays) = &self.outside_strays { strays.update(cx, |strays, _| strays.read_again()); }
+        self.read_main_machine(Duration::ZERO, cx);
+    }
+
+    /// Abre a pergunta da principal, mesmo adiada. Sem máquina que possa ser escolhida agora, a página de Máquinas diz o que há com cada uma.
+    pub(in crate::app) fn choose_main_machine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !rules::gate(&self.servers, &self.main_machine.reads, self.main_machine.remembered.as_ref()).ask {
+            self.open_settings(Page::Servers, window, cx);
+            return;
+        }
+        self.main_machine.postponed = false;
+        self.show_main_machine(window, cx);
     }
 
     fn main_machine_icons(&self, machines: &[GateMachine]) -> Vec<IconName> {
@@ -295,7 +352,8 @@ impl Hangar {
         match outcome {
             Some(outcome) if outcome.choice.is_some() => {
                 let m = &mut self.main_machine;
-                (m.reads, m.failed, m.settled) = (outcome.reads, outcome.failed, Some(Instant::now()));
+                m.take(outcome.reads);
+                (m.failed, m.settled) = (outcome.failed, Some(Instant::now()));
                 self.refresh_main_machine(cx);
                 let progress = self.main_machine.progress.clone();
                 if let Some(chooser) = chooser { chooser.update(cx, |chooser, cx| { chooser.progress = progress; cx.notify(); }); }
@@ -342,10 +400,10 @@ fn save_error(failed: Vec<MachineFailure>, name: String) -> SaveError {
 
 // ---- O diálogo ----
 
-const WIDTH: f32 = 600.;
-const RADIUS: f32 = 22.;
+pub(in crate::app) const WIDTH: f32 = 600.;
+pub(in crate::app) const RADIUS: f32 = 22.;
 /// As faixas do diálogo, de cima para baixo: palco (`stage::HEIGHT`), título, lista e rodapé.
-const TITLE: f32 = 92.;
+pub(in crate::app) const TITLE: f32 = 92.;
 const ROW: f32 = 66.;
 const STEPS: f32 = 226.;
 const FOOT: f32 = 103.;
@@ -376,7 +434,7 @@ fn follow(chooser: &Entity<Chooser>, gate: &Gate, icons: Vec<IconName>, progress
 }
 
 /// A altura do diálogo numa janela de `viewport` e quanto o palco encolhe nela. `0.`: sem lugar para duas linhas da lista, ele some.
-fn bands(viewport: f32, rows: usize, error: bool) -> (f32, f32) {
+pub(in crate::app) fn bands(viewport: f32, rows: usize, error: bool) -> (f32, f32) {
     let list = (rows as f32 * ROW + 8.).max(STEPS + 8.);
     let fixed = TITLE + FOOT + if error { 20. } else { 0. };
     let height = (stage::HEIGHT + fixed + list).min(viewport - 64.).max(fixed);
@@ -417,9 +475,7 @@ struct Chooser {
     opened: Instant,
     /// Hora parada, das prévias e dos testes.
     frozen: Option<f32>,
-    /// O relógio do que se mexe sozinho anda só até `lively`: tela esquecida aberta não gasta quadro.
-    ambient: f32,
-    frame_at: f32,
+    drift: parts::Drift,
     lively: f32,
     focus: HashMap<String, FocusHandle>,
     button: FocusHandle,
@@ -437,7 +493,7 @@ impl Chooser {
             hangar, dialog: None, rows: Vec::new(), machines: Vec::new(), phase: Phase::Choose, before: None, phase_at: 0.95, main: None,
             picked: Turn::default(), linked: Turn::default(), flow: Flow::default(), progress: None, kept: None, error: None,
             foot: Foot::Pick, foot_before: None, foot_at: 0., pressed_at: -1., opened: Instant::now(), frozen: None,
-            ambient: 0., frame_at: 0., lively: LIVELY, focus: HashMap::new(), button: cx.focus_handle().tab_stop(true), scroll: ScrollHandle::new(),
+            drift: Default::default(), lively: LIVELY, focus: HashMap::new(), button: cx.focus_handle().tab_stop(true), scroll: ScrollHandle::new(),
             release: None,
             // Os quadros param com a janela sem foco; na volta é preciso pedir o primeiro.
             _active: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
@@ -609,9 +665,7 @@ impl Chooser {
     fn title(&self, clock: Clock) -> Stateful<Div> {
         let block = |phase: Phase, shown: f32, from: f32| {
             let (title, body) = self.texts(phase, clock);
-            div().absolute().left(px(24.)).right(px(24.)).top(px((1. - shown) * from)).opacity(shown).flex().flex_col().items_center().text_center()
-                .child(div().text_size(px(27.)).line_height(px(31.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().mt(px(8.)).max_w(px(530.)).text_size(px(15.)).line_height(px(21.)).text_color(theme::muted()).whitespace_normal().child(body))
+            parts::headline(title, body).absolute().left(px(24.)).right(px(24.)).top(px((1. - shown) * from)).opacity(shown)
         };
         let leaving = 1. - clock.run(self.phase_at, SHOW.lasting(200));
         let (title, body) = self.texts(self.phase, clock);
@@ -637,13 +691,9 @@ impl Chooser {
         let spoken = if swap > 0.5 { &other } else { &row.text };
         let (radio, check) = ((1. - 2. * receiving).clamp(0., 1.), (2. * receiving - 1.).clamp(0., 1.));
         let dot = if is_main { self.picked.value(clock, 50, SHOW.lasting(150)) } else { 0. };
-        let dot_side = 21. * (0.6 + 0.4 * self.picked.spring(clock, 0.05, 0.45));
         let checked = 1. - apart;
         let slot = div().relative().size(px(22.)).flex_shrink_0()
-            .when(radio > 0.01, |el| el.child(div().absolute().right_0().top_0().size(px(21.)).rounded_full().border_2().border_color(theme::faint()).opacity(radio)
-                .flex().items_center().justify_center()
-                .when(dot > 0.01, |el| el.child(div().absolute().left(px((17. - dot_side) / 2.)).top(px((17. - dot_side) / 2.)).size(px(dot_side)).rounded_full().bg(theme::accent()).opacity(dot)
-                    .flex().items_center().justify_center().child(chrome::small_icon(IconName::Check, 13., theme::on_accent()))))))
+            .when(radio > 0.01, |el| el.child(parts::radio(radio, dot, self.picked.spring(clock, 0.05, 0.45))))
             .when(check > 0.01 && is_main, |el| el.child(pill(tr_shared("main_machine_badge", &[]), theme::accent_text(), theme::accent().opacity(0.18))
                 .absolute().right_0().top_0().opacity(check)))
             .when(check > 0.01 && !is_main, |el| el.child(div().absolute().right_0().top_0().size(px(22.)).rounded(px(7.)).border_2().border_color(theme::faint()).opacity(check)
@@ -652,22 +702,18 @@ impl Chooser {
         let checking = self.phase == Phase::Receive && !is_main;
         let on = if checking { !machine.apart.on } else { is_main && self.picked.on };
         let (server, toggled) = (row.server.clone(), if on { Toggled::True } else { Toggled::False });
-        div().id(SharedString::from(format!("main-machine-row-{}", row.server))).debug_selector(|| format!("main-machine-row-{}", row.server))
+        // Uma frase em cima da outra, para a linha não mudar de altura na troca.
+        let hint = div().relative().child(div().opacity(first).child(row.text.clone()))
+            .when(second > 0.01, |el| el.child(div().absolute().left_0().top_0().whitespace_nowrap().opacity(second).child(other.clone())));
+        parts::row(SharedString::from(format!("main-machine-row-{}", row.server)))
             .role(if checking { Role::CheckBox } else { Role::RadioButton }).aria_toggled(toggled).aria_label(format!("{}. {spoken}", row.name))
             .when_some(self.focus.get(&row.server), |el, focus| el.track_focus(focus))
-            .relative().top(px((1. - shown) * 12.)).opacity(shown * base * (1. - 0.4 * apart))
-            .mb(px(8.)).min_h(px(58.)).px(px(15.)).py(px(8.)).flex_shrink_0().rounded(px(14.)).border_1().border_color(theme::border()).bg(theme::text().opacity(0.035))
-            .flex().items_center().gap(px(13.))
+            .top(px((1. - shown) * 12.)).opacity(shown * base * (1. - 0.4 * apart))
             .when(enabled, |el| el.cursor_pointer().hover(|el| el.bg(theme::hover())).on_click(cx.listener(move |this, _, _, cx| this.click_row(&server, cx))))
             .focus_visible(|el| el.border_color(theme::accent_focus()))
-            .when(marked > 0.01, |el| el.child(div().absolute().left(px(-1.)).top(px(-1.)).right(px(-1.)).bottom(px(-1.)).rounded(px(14.)).opacity(marked)
-                .border(px(1.5)).border_color(theme::accent()).bg(theme::accent().opacity(0.15))))
+            .when(marked > 0.01, |el| el.child(parts::row_mark(marked)))
             .child(chrome::small_icon(machine.icon, 21., theme::body_text()))
-            .child(div().flex_1().min_w_0().flex().flex_col()
-                .child(div().truncate().text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(row.name.clone()))
-                .child(div().relative().min_h(px(19.)).text_size(px(13.)).line_height(px(19.)).text_color(theme::muted())
-                    .child(div().whitespace_normal().opacity(first).child(row.text.clone()))
-                    .when(second > 0.01, |el| el.child(div().absolute().left_0().top_0().whitespace_nowrap().opacity(second).child(other.clone())))))
+            .child(parts::row_text(row.name.clone(), hint))
             .child(slot)
             .into_any_element()
     }
@@ -693,28 +739,21 @@ impl Chooser {
                 let enter = self.linked.value(clock, 400 + 70 * index as u64, RISE);
                 let (now, done) = (clock.since(step.start, SHOW.lasting(200)), clock.since(step.end, SHOW.lasting(300)));
                 let grown = step.end.map_or(0., |end| clock.spring(end, 0.5));
-                let (icon, ink, fill, end_text) = if step.failed { (IconName::TriangleAlert, theme::warning_text(), theme::warning().opacity(0.16), "main_machine_step_failed") }
-                    else { (IconName::Check, theme::success_text(), theme::success().opacity(0.16), "main_machine_sent") };
-                let kind = stage::STEP_ICONS[index];
-                let face = |shown: f32| div().absolute().left(px(-1.)).top(px(-1.)).size(px(44.)).rounded(px(13.)).opacity(shown).flex().items_center().justify_center();
+                let (end, end_text) = if step.failed {
+                    (parts::StepEnd { icon: IconName::TriangleAlert, ink: theme::warning_text(), fill: theme::warning().opacity(0.16) }, "main_machine_step_failed")
+                } else { (parts::StepEnd::good(), "main_machine_sent") };
                 let line = |text: String, shown: f32, color: Hsla| div().absolute().left_0().top_0().whitespace_nowrap().opacity(shown).text_color(color).child(text);
                 let said = tr_shared(if step.end.is_some() { end_text } else if step.start.is_some() { "main_machine_sending" } else { "main_machine_waiting" }, &[]);
                 div().id(("main-machine-step", index)).role(Role::ListItem).aria_label(format!("{title}. {said}")).relative().top(px((1. - enter) * 14.)).opacity(enter)
                     .h(px(72.)).flex_shrink_0().pl(px(8.)).flex().gap(px(16.))
-                    .child(div().relative().size(px(44.)).flex_shrink_0().rounded(px(13.)).border_1().border_color(theme::glass_border()).bg(theme::elevated())
-                        .flex().items_center().justify_center().child(chrome::small_icon(kind, 20., theme::faint()))
-                        .when(now * (1. - done) > 0.01, |el| el.child(face(now * (1. - done)).bg(theme::text()).shadow(vec![stage::halo(theme::text().opacity(0.08), 0., 6., 0.)])
-                            .child(chrome::small_icon(kind, 20., theme::raised()))))
-                        .when(done > 0.01, |el| el.child(face(done).bg(theme::elevated()))
-                            .child(face(done).bg(fill).border_1().border_color(ink.opacity(0.4)).child(chrome::small_icon(icon, 21. * (0.9 + 0.1 * grown), ink)))))
-                    .when(index < 2, |el| el.child(div().absolute().left(px(29.)).top(px(49.)).w(px(2.)).h(px(18.)).bg(theme::border_strong())
-                        .child(div().w_full().h(px(18. * clock.since(step.end.map(|end| end + 0.05), SHOW.lasting(250)))).bg(ink))))
+                    .child(parts::step_mark(stage::STEP_ICONS[index], end, now, done, grown))
+                    .when(index < 2, |el| el.child(parts::step_line(clock.since(step.end.map(|end| end + 0.05), SHOW.lasting(250)), end.ink)))
                     .child(div().flex_1().min_w_0().flex().flex_col()
                         .child(div().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
                         .child(div().relative().h(px(20.)).text_size(px(14.))
                             .child(line(hint, 1. - now, theme::muted()))
                             .child(line(tr_shared("main_machine_sending", &[]), now * (1. - done), theme::muted()))
-                            .child(line(tr_shared(end_text, &[]), done, ink))))
+                            .child(line(tr_shared(end_text, &[]), done, end.ink))))
             }))
     }
 
@@ -726,9 +765,7 @@ impl Chooser {
                 let icon = self.machines.iter().find(|known| known.server == machine.server).map_or(IconName::Laptop, |known| known.icon);
                 let head = if unlinked { format!("{} · {}", machine.name, tr_shared("main_machine_unlinked", &[])) } else { machine.name.clone() };
                 let server = machine.server.clone();
-                div().id(SharedString::from(format!("main-machine-trouble-{}", machine.server))).role(Role::ListItem).aria_label(format!("{head}. {}", machine.reason))
-                    .mb(px(8.)).min_h(px(58.)).px(px(15.)).py(px(10.)).flex_shrink_0().rounded(px(14.)).border_1().border_color(theme::border()).bg(theme::text().opacity(0.035))
-                    .flex().items_center().gap(px(13.))
+                parts::row(SharedString::from(format!("main-machine-trouble-{}", machine.server))).role(Role::ListItem).aria_label(format!("{head}. {}", machine.reason)).py(px(10.))
                     .child(chrome::small_icon(icon, 21., theme::body_text()))
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                         .child(div().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(head))
@@ -763,14 +800,8 @@ impl Chooser {
     }
 
     fn footer(&self, clock: Clock, cx: &mut Context<Self>) -> Div {
-        let shown = clock.run(self.foot_at, SHOW.lasting(200));
         let enabled = matches!(self.foot, Foot::Link(_) | Foot::Continue);
-        let press = clock.bump(self.pressed_at - 0.06, 0.24);
-        let button = div().id("main-machine-go").debug_selector(|| "main-machine-go".into()).role(Role::Button).aria_label(foot_label(&self.foot)).track_focus(&self.button)
-            .relative().flex_1().h(px(50. - 2. * press)).mx(px(8. * press)).rounded(px(14.))
-            .focus_visible(|el| el.shadow(vec![stage::halo(theme::accent_focus(), 0., 2., 0.)]))
-            .children(self.foot_before.as_ref().filter(|_| shown < 0.99).map(foot_face))
-            .child(foot_face(&self.foot).opacity(shown))
+        let button = parts::big_button("main-machine-go", clock, (self.foot_at, self.pressed_at), self.foot_before.as_ref().map(foot_face), foot_face(&self.foot), &self.button)
             .when(enabled, |el| el.cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.press_foot(window, cx))));
         // Ao lado do principal: repetir para quem não recebeu ou, se nada gravou, seguir e responder na próxima abertura.
         let second = match self.phase {
@@ -782,10 +813,7 @@ impl Chooser {
         let note = |id: &'static str, text: String, color: Hsla| div().id(id).text_size(px(13.)).text_color(color).whitespace_normal().child(text);
         div().flex_shrink_0().px(px(26.)).pb(px(22.)).flex().flex_col().text_center().opacity(clock.run(1.5, SHOW))
             .child(div().h(px(50.)).flex().items_center().gap(px(10.))
-                .when_some(second, |el, (id, text)| el.child(div().id(id).debug_selector(move || id.into()).role(Role::Button).aria_label(tr_shared(text, &[]))
-                    .focusable().tab_stop(true).flex_1().h(px(50.)).rounded(px(14.)).border_1().border_color(theme::border_strong()).flex().items_center().justify_center()
-                    .text_size(px(16.)).font_weight(FontWeight::MEDIUM).cursor_pointer().hover(|el| el.bg(theme::hover())).focus_visible(|el| el.border_color(theme::accent_focus()))
-                    .child(tr_shared(text, &[])).on_click(cx.listener(move |this, _, window, cx| if again { this.link(cx) } else { this.close(None, window, cx) }))))
+                .when_some(second, |el, (id, text)| el.child(parts::side_button(id, tr_shared(text, &[])).on_click(cx.listener(move |this, _, window, cx| if again { this.link(cx) } else { this.close(None, window, cx) }))))
                 .child(button))
             .map(|el| match &self.error {
                 Some(error) => el.child(div().mt(px(12.)).flex().flex_col().gap(px(2.))
@@ -796,26 +824,16 @@ impl Chooser {
     }
 }
 
-fn pill(text: String, ink: Hsla, fill: Hsla) -> Div {
+pub(in crate::app) fn pill(text: String, ink: Hsla, fill: Hsla) -> Div {
     div().flex_shrink_0().px(px(9.)).py(px(2.)).rounded_full().bg(fill).text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(ink).whitespace_nowrap().child(text)
 }
 
-fn foot_label(foot: &Foot) -> String {
+fn foot_face(foot: &Foot) -> (parts::Look, String) {
     match foot {
-        Foot::Pick => tr_shared("main_machine_pick", &[]),
-        Foot::Link(text) => text.clone(),
-        Foot::Syncing => tr_shared("main_machine_syncing", &[]),
-        Foot::Continue => tr_shared("main_machine_continue", &[]),
-    }
-}
-
-fn foot_face(foot: &Foot) -> Div {
-    let face = div().absolute().inset_0().rounded(px(14.)).flex().items_center().justify_center().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(foot_label(foot));
-    match foot {
-        Foot::Pick => face.bg(theme::text().opacity(0.07)).text_color(theme::faint()),
-        Foot::Link(_) => face.bg(stage::accent_fill()).text_color(theme::on_accent()),
-        Foot::Syncing => face.bg(theme::accent_dim()).text_color(theme::accent_text()),
-        Foot::Continue => face.bg(theme::text()).text_color(theme::raised()),
+        Foot::Pick => (parts::Look::Off, tr_shared("main_machine_pick", &[])),
+        Foot::Link(text) => (parts::Look::Go, text.clone()),
+        Foot::Syncing => (parts::Look::Busy, tr_shared("main_machine_syncing", &[])),
+        Foot::Continue => (parts::Look::Next, tr_shared("main_machine_continue", &[])),
     }
 }
 
@@ -835,28 +853,19 @@ impl Render for Chooser {
             self.foot_before = Some(std::mem::replace(&mut self.foot, foot));
             self.foot_at = clock.now;
         }
-        if self.frozen.is_none() && !clock.still && clock.now < self.lively {
-            self.ambient += (clock.now - self.frame_at).clamp(0., 0.1);
-            window.request_animation_frame();
-        }
-        self.frame_at = clock.now;
+        self.drift.advance(clock, self.lively, self.frozen.is_some(), window);
 
         let viewport = window.viewport_size();
         let width = (WIDTH - 2.).min(f32::from(viewport.width) - 50.);
         // Em janela baixa quem encolhe é o palco e a lista rola; o botão está sempre à vista.
         let (height, squeeze) = bands(f32::from(viewport.height), self.rows.len(), self.error.is_some());
-        let glow = clock.run(0.35, SHOW.lasting(900)) * if clock.still { 1. } else { 0.8 + 0.2 * (self.ambient * 1.7).sin() };
-        let accent = theme::accent();
-        let light = |top: f32, height: f32, from: f32, to: f32| div().absolute().left_0().right_0().top(px(top * squeeze)).h(px(height * squeeze)).opacity(glow)
-            .bg(linear_gradient(180., linear_color_stop(accent.opacity(from), 0.), linear_color_stop(accent.opacity(to), 1.)));
-        let scene = Scene { width, squeeze, clock, ambient: self.ambient, machines: &self.machines, main: self.main.as_deref(), picked: self.picked,
+        let scene = Scene { width, squeeze, clock, ambient: self.drift.ambient, machines: &self.machines, main: self.main.as_deref(), picked: self.picked,
             linked: self.linked, flow: &self.flow, progress: self.progress.as_ref() };
         // Sem ninguém para receber não há etapas: a lista fica como a pessoa deixou.
         let steps = if self.receivers() > 0 { self.linked.value(clock, 150, SHOW.lasting(220)) } else { 0. };
         let trouble = if self.phase == Phase::Done && !self.troubled().is_empty() { clock.since(self.flow.end, SHOW) } else { 0. };
         div().id("main-machine").debug_selector(|| "main-machine".into()).relative().w_full().h(px(height)).flex().flex_col().text_color(theme::text())
-            .child(light(0., 144., 0.10, 0.24).rounded_t(px(RADIUS - 1.)))
-            .child(light(144., 236., 0.24, 0.))
+            .children(parts::backlight(squeeze, self.drift.glow(clock)))
             .map(|el| if squeeze > 0. { el.child(div().flex_shrink_0().flex().justify_center().child(stage::stage(&scene))) } else { el.child(div().flex_shrink_0().h(px(22.))) })
             .child(self.title(clock))
             .child(div().relative().flex_1().min_h_0()
@@ -1166,5 +1175,21 @@ mod tests {
         let mut state = MainMachine { reads, remembered: Some(kept), ..Default::default() };
         state.derive(&servers);
         assert!(state.progress.is_some() && !rules::gate(&servers, &state.reads, state.remembered.as_ref()).ask);
+    }
+
+    #[test]
+    fn one_missed_answer_does_not_turn_the_main_machine_off() {
+        let servers = preview::servers();
+        let chosen = preview::sent(["done"; 3]);
+        let mut state = MainMachine::default();
+        state.take(chosen.clone());
+        state.derive(&servers);
+        let rules::MainHost::Ready(main) = state.host(&servers) else { panic!("a principal da amostra responde") };
+        let mut missing = chosen;
+        missing.insert(main.id.clone(), rules::Read::Offline);
+        state.take(missing.clone());
+        assert!(matches!(state.host(&servers), rules::MainHost::Ready(_)));
+        state.take(missing);
+        assert!(matches!(state.host(&servers), rules::MainHost::Off(_)));
     }
 }

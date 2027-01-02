@@ -5,6 +5,7 @@ mod child_answer;
 mod fleet;
 mod help;
 pub mod identity;
+pub(crate) mod outside;
 mod remote_fs;
 pub(crate) mod shared_guard;
 pub(crate) mod tools;
