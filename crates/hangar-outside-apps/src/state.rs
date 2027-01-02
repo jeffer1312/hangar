@@ -58,8 +58,8 @@ pub(crate) struct App {
     pub approved_by: Option<String>,
     pub access: Vec<Access>,
     pub refresh: String,
-    /// As renovações entregues e ainda não usadas: a anterior vale até lá, porque a resposta pode ter se perdido, e dois processos do
-    /// app podem renovar juntos.
+    /// As renovações entregues e ainda não usadas: a anterior vale até lá, porque a resposta pode ter se perdido. A primeira usada
+    /// encerra as outras.
     #[serde(default)]
     pub next_refresh: Vec<String>,
     #[serde(default)]

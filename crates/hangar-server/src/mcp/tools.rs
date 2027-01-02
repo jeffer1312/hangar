@@ -1945,7 +1945,7 @@ impl Tools {
             self.st.peers.call(&server, reqwest::Method::POST, &path, Some(&json!({"text": text, "from": from}))).await.map_err(|error| peer_failed(&error, &server))?;
             return Ok(kept(app["name"].as_str().unwrap_or(address)));
         }
-        let Some((id, name)) = here else { return Err(unknown(apps.addresses())) };
+        let Some((id, name)) = here else { return Err(unknown(apps.addresses(crate::outside_apps::device_active(&self.st)))) };
         let (text, from) = (text.to_owned(), me.to_owned());
         let left = tokio::task::spawn_blocking(move || apps.leave_note(&id, &text, Some(&from))).await.map_err(|_| "outside_apps_write_failed: recado não gravado")?;
         match left {

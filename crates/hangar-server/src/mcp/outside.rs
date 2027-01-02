@@ -26,7 +26,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::watch;
-use tokio::task::{AbortHandle, JoinSet};
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::identity;
@@ -47,6 +47,8 @@ const MIN_WAIT: u64 = 15;
 const QUIET: Duration = Duration::from_secs(12);
 /// A aprovação da pessoa pode demorar mais que a chamada do app: passado isto, ele acompanha pelo `integration_wait`.
 const APPROVAL_WAIT: Duration = Duration::from_secs(45);
+/// O mesmo pedido repetido logo depois do fim é o app que perdeu a resposta; passado isto, é um pedido novo.
+const RETRY: Duration = Duration::from_secs(120);
 /// Por quanto tempo o resultado que o app não veio buscar fica guardado.
 const KEEP_RESULT: Duration = Duration::from_secs(3600);
 const REMOTE_ANSWER_CHARS: usize = 40_000;
@@ -129,11 +131,16 @@ struct Outward {
     app: String,
     tool: String,
     raw: JsonObject,
-    done: watch::Receiver<Option<CallToolResult>>,
+    done: watch::Receiver<Option<(CallToolResult, Instant)>>,
     /// O serviço já recebeu o pedido.
     sent: Arc<AtomicBool>,
-    task: AbortHandle,
-    at: Instant,
+}
+
+impl Outward {
+    /// Em curso, ou terminada há menos de `kept`.
+    fn within(&self, kept: Duration) -> bool {
+        self.done.borrow().as_ref().map_or_else(|| self.done.has_changed().is_ok(), |(_, ended)| ended.elapsed() < kept)
+    }
 }
 
 fn is_outward(tool: &str) -> bool { tool == "integration_call" || tool.starts_with("int__") }
@@ -303,17 +310,20 @@ impl Handler {
         self.apps().opened(&caller.id).into_iter().find(|o| o.session == session)
     }
 
-    /// Chama o serviço de fora numa tarefa própria. O mesmo pedido ainda sem resposta entregue é retomado, e não mandado de novo:
-    /// o app cuja conexão caiu repete a chamada.
+    /// Chama o serviço de fora numa tarefa própria. O mesmo pedido em curso, ou com a resposta recém-perdida, é retomado, e não mandado
+    /// de novo: o app cuja conexão caiu repete a chamada.
     async fn reach_out(&self, caller: &Caller, name: &str, raw: JsonObject, context: &RequestContext<RoleServer>) -> Result<CallToolResult, String> {
-        let waiting = self.outwards().iter().find(|(_, call)| call.app == caller.id && call.tool == name && call.raw == raw).map(|(id, _)| id.clone());
-        let id = waiting.unwrap_or_else(|| self.start(caller, name, raw));
+        let id = {
+            let mut all = self.outwards();
+            let same = all.iter().find(|(_, call)| call.app == caller.id && call.tool == name && call.raw == raw && call.within(RETRY)).map(|(id, _)| id.clone());
+            same.unwrap_or_else(|| self.start(&mut all, caller, name, raw))
+        };
         self.settled(caller, &id, APPROVAL_WAIT, context).await
     }
 
     fn outwards(&self) -> std::sync::MutexGuard<'_, HashMap<String, Outward>> { self.outward.lock().unwrap_or_else(PoisonError::into_inner) }
 
-    fn start(&self, caller: &Caller, name: &str, raw: JsonObject) -> String {
+    fn start(&self, all: &mut HashMap<String, Outward>, caller: &Caller, name: &str, raw: JsonObject) -> String {
         let (id, sent) = (random_hex(8), Arc::new(AtomicBool::new(false)));
         let (tell, done) = watch::channel(None);
         let (handler, who, tool, arguments, flag) = (self.clone(), caller.clone(), name.to_owned(), raw.clone(), sent.clone());
@@ -326,26 +336,27 @@ impl Handler {
                 () = crate::outside_apps::unlinked(handler.tools.st.clone(), who.id.clone()) => return,
             };
             if let Some((action, target)) = deed { handler.did(&who, action, target.as_deref(), result.is_error != Some(true)); }
-            tell.send_replace(Some(result));
+            tell.send_replace(Some((result, Instant::now())));
         };
-        let task = tokio::spawn(identity::as_app(caller.address.clone(), NO_TELEMETRY.scope((), call))).abort_handle();
-        let mut all = self.outwards();
-        all.retain(|_, call| call.done.has_changed().is_ok() || call.at.elapsed() < KEEP_RESULT);
-        all.insert(id.clone(), Outward { app: caller.id.clone(), tool: name.to_owned(), raw, done, sent, task, at: Instant::now() });
+        tokio::spawn(identity::as_app(caller.address.clone(), NO_TELEMETRY.scope((), call)));
+        all.retain(|_, call| call.within(KEEP_RESULT));
+        all.insert(id.clone(), Outward { app: caller.id.clone(), tool: name.to_owned(), raw, done, sent });
         id
     }
 
     async fn settled(&self, caller: &Caller, id: &str, wait: Duration, context: &RequestContext<RoleServer>) -> Result<CallToolResult, String> {
-        let found = self.outwards().get(id).filter(|call| call.app == caller.id).map(|call| (call.done.clone(), call.sent.clone(), call.task.clone()));
-        let Some((mut done, sent, task)) = found else {
+        let found = self.outwards().get(id).filter(|call| call.app == caller.id).map(|call| (call.done.clone(), call.sent.clone()));
+        let Some((mut done, sent)) = found else {
             return Err("integration_wait_unknown: essa chamada já foi entregue ou não existe; confira no serviço antes de repetir".into());
         };
-        let end = async { done.wait_for(Option::is_some).await.ok().and_then(|result| result.clone()) };
+        let end = async { done.wait_for(Option::is_some).await.ok().and_then(|ended| ended.as_ref().map(|(result, _)| result.clone())) };
         let result = tokio::select! {
+            biased;
+            // A conexão que cai também chega aqui: a chamada segue, e o app a retoma ao repetir.
+            () = context.ct.cancelled() => return Err(super::integration_cancel_message(sent.load(Ordering::SeqCst)).into()),
             result = end => result,
             () = tokio::time::sleep(wait) => return Ok(dict(json!({"status": "waiting", "id": id, "sent": sent.load(Ordering::SeqCst),
                 "note": "ainda sem resposta: a pessoa pode precisar aprovar no Hangar. NÃO repita a chamada; avise a pessoa e use integration_wait com este id"}))),
-            () = context.ct.cancelled() => { task.abort(); None }
         };
         let call = self.outwards().remove(id);
         if let Some(result) = result { return Ok(result); }
@@ -416,13 +427,13 @@ impl Handler {
                         if body["questions"].is_null() { body["note"] = json!("menu ou pedido de permissão: só a pessoa decide, no Hangar"); }
                         return out("asking", body);
                     }
-                    Some("dead") => return out("closed", json!({"note": "a sessão parou; leia o que ficou com `session_read`"})),
                     Some("working") => quiet = None,
-                    _ => {
+                    state => {
                         if let Some(key) = seen.key().filter(|key| before.as_deref() != Some(*key)) {
                             if let Err(error) = hangar_core::fs::off_runtime(|| self.apps().delivered(&caller.id, &target, key)) { refusal(error); }
                             return out("done", json!({"answer": seen.body["answer"]}));
                         }
+                        if state == Some("dead") { return out("closed", json!({"note": "a sessão parou; leia o que ficou com `session_read`"})); }
                         if quiet.get_or_insert_with(Instant::now).elapsed() >= QUIET {
                             return out("idle", json!({"note": "a sessão está parada e não há resposta nova; veja a conversa com `session_read` ou mande outra mensagem"}));
                         }
@@ -514,6 +525,22 @@ mod tests {
         for name in super::super::tool_names() {
             assert!(SESSION_ONLY.contains(&&*name) != OFFERED.contains(&&*name), "{name}: decida se os apps de fora a usam");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_is_resumed_while_it_runs_and_only_shortly_after_it_ends() {
+        let (tell, done) = watch::channel(None);
+        let call = Outward { app: "a".into(), tool: "integration_call".into(), raw: JsonObject::new(), done, sent: Arc::default() };
+        tokio::time::advance(KEEP_RESULT * 2).await;
+        assert!(call.within(RETRY), "esperando a aprovação");
+        tell.send_replace(Some((CallToolResult::success(vec![]), Instant::now())));
+        drop(tell);
+        assert!(call.within(RETRY));
+        tokio::time::advance(RETRY).await;
+        assert!(!call.within(RETRY) && call.within(KEEP_RESULT), "pedido igual, mais tarde, é outro; o resultado ainda pode ser buscado");
+        let (tell, done) = watch::channel(None);
+        drop(tell);
+        assert!(!Outward { done, ..call }.within(KEEP_RESULT), "a tarefa morreu sem resposta");
     }
 
     #[test]

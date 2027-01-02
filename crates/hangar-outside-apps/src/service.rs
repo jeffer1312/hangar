@@ -498,7 +498,9 @@ impl Service {
     }
 
     /// Os endereços dos apps ligados, para a recusa dizer quais existem.
-    pub fn addresses(&self) -> Vec<String> { self.lock().disk.apps.iter().map(|a| format!("{PREFIX}{}", a.handle)).collect() }
+    pub fn addresses(&self, device_active: impl Fn(&str) -> bool) -> Vec<String> {
+        self.lock().disk.apps.iter().filter(|a| a.valid(&device_active)).map(|a| format!("{PREFIX}{}", a.handle)).collect()
+    }
 
     pub fn is_address(target: &str) -> bool { target.trim().to_lowercase().starts_with(PREFIX) && !target.contains("::") }
 
